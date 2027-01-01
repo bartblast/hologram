@@ -41,6 +41,10 @@ export default class FileSystem {
   // The lock that a change of the app's files holds, the same one in all the tabs of the origin.
   static #LOCK_NAME = "hologram_files";
 
+  // The most bytes a name can have, as on the usual file systems of an OS. Chrome and Firefox take longer
+  // ones, and Safari doesn't.
+  static #MAX_NAME_SIZE = 255;
+
   // The times the BEAM gives are never before 1902-01-01 00:00:00 or after 9999-12-31 23:59:59, in
   // seconds since the epoch.
   static #MAX_TIME = 253402300799;
@@ -168,30 +172,51 @@ export default class FileSystem {
     return change;
   }
 
-  // Replaces the content of a file with the bytes, or makes the file when it's missing.
-  static writeFile(path, bytes) {
+  // Replaces the content of a file with the bytes, or makes the file when it's missing. A write that fails
+  // leaves the file as it was, and doesn't leave a new one.
+  //
+  // With append, the bytes go after the old content. With keep, they go over the start of it, and what is
+  // after them stays. With exclusive, a file that is there is an error.
+  static writeFile(
+    path,
+    bytes,
+    {append = false, exclusive = false, keep = false} = {},
+  ) {
     return $.#change([path], async (absolutePath) => {
       const entry = await $.#locateEntry(absolutePath);
 
       if (entry.special) {
-        throw $.#error("eisdir");
+        throw $.#error(exclusive ? "eexist" : "eisdir");
       }
-
-      $.#checkWritable(entry);
 
       // As on Linux, where a path that ends with a slash can't be the one of a new file either.
       if (entry.trailingSlash) {
         throw $.#error("eisdir");
       }
 
-      const directory = await $.#open(entry.directory, {create: true});
+      $.#checkName(entry);
 
-      if ((await $.#entryKind(directory, entry.name)) === "directory") {
+      const kind = await $.#entryKind(
+        await $.#open(entry.directory),
+        entry.name,
+      );
+
+      if (kind && exclusive) {
+        throw $.#error("eexist");
+      }
+
+      if (kind === "directory") {
         throw $.#error("eisdir");
       }
 
-      await $.#writeEntry(directory, entry.name, (writable) =>
-        writable.write(bytes),
+      // Linux too gives the errors for what is there before the one for a read-only place.
+      $.#checkWritable(entry);
+
+      await $.#writeEntry(
+        await $.#open(entry.directory, {create: true}),
+        entry.name,
+        {append, isNew: !kind, keep},
+        (writable) => $.#writeBytes(writable, bytes),
       );
 
       return Type.nil();
@@ -267,6 +292,18 @@ export default class FileSystem {
       if (!(error instanceof DOMException)) {
         throw error;
       }
+    }
+  }
+
+  // Throws unless an entry can have the name (see #locateEntry()).
+  static #checkName({name}) {
+    if ($.#isTooLong(name)) {
+      throw $.#error("enametoolong");
+    }
+
+    // OPFS would take an invalid byte as U+FFFD.
+    if (!name.isWellFormed()) {
+      throw $.#error("einval");
     }
   }
 
@@ -352,7 +389,7 @@ export default class FileSystem {
         return "directory";
       }
 
-      if (error.name === "NotFoundError" || error.reason === "enoent") {
+      if ($.#isMissingError(error)) {
         return null;
       }
 
@@ -438,11 +475,39 @@ export default class FileSystem {
   // Calls the method of a directory that gives the handle of an entry. The options are the ones of OPFS.
   static async #handle(directory, method, name, options) {
     try {
+      // No entry has a name with an invalid byte, and OPFS would look for one with U+FFFD in its place.
+      if (!name.isWellFormed()) {
+        throw $.#error("enoent");
+      }
+
       return await directory[method](name, options);
     } catch (error) {
       // The browser doesn't accept the name.
-      throw error instanceof TypeError ? $.#error("einval") : error;
+      const isRefused = error instanceof TypeError;
+
+      // Only a name that leads nowhere is too long, as a dropped file can have a longer one, when the
+      // user's OS allows it.
+      if ((isRefused || $.#isMissingError(error)) && $.#isTooLong(name)) {
+        // In a dropped folder that was deleted, no name is found.
+        await directory.checkFolder?.();
+
+        throw $.#error("enametoolong");
+      }
+
+      throw isRefused ? $.#error("einval") : error;
     }
+  }
+
+  // Tells whether the error is the one for an entry that isn't there, of the browser or our own.
+  static #isMissingError(error) {
+    return error.name === "NotFoundError" || error.reason === "enoent";
+  }
+
+  static #isTooLong(name) {
+    // A lone surrogate stands for one byte.
+    const text = name.replace(/\p{Surrogate}/gu, "?");
+
+    return new TextEncoder().encode(text).length > $.#MAX_NAME_SIZE;
   }
 
   // Walks the path from the root, one component at a time, as POSIX does. Gives whether it leads to
@@ -479,11 +544,6 @@ export default class FileSystem {
 
       const directory = await $.#open(handles.at(-1) ?? $.#rootHandle());
 
-      // No entry has a name with an invalid byte, and OPFS would look for one with U+FFFD in its place.
-      if (!name.isWellFormed()) {
-        throw $.#error("enoent");
-      }
-
       let handle;
 
       if (index === components.length - 1) {
@@ -509,7 +569,8 @@ export default class FileSystem {
 
   // Walks an absolute path up to its last component, which doesn't have to exist, for an operation that
   // changes it. Gives the handle of the directory it's in, still to be opened (see #open()), its name,
-  // the names from the root with its own, and whether the path ends with a slash.
+  // the names from the root with its own, and whether the path ends with a slash. The name isn't checked
+  // yet (see #checkName()).
   //
   // A path that ends with "." or "..", or is "/", leads to a directory but doesn't name it, and each
   // operation has an error of its own for that. It's walked as a whole, and gives that last component as
@@ -534,11 +595,6 @@ export default class FileSystem {
     );
 
     await handle.checkFolder?.();
-
-    // OPFS would take an invalid byte as U+FFFD.
-    if (!name.isWellFormed()) {
-      throw $.#error("einval");
-    }
 
     return {directory: handle, name, names: [...names, name], trailingSlash};
   }
@@ -606,17 +662,54 @@ export default class FileSystem {
     return $.#memoryHandle(new Map([[$.#TOP_NAME, top]]));
   }
 
+  // Writes the bytes to a writable of OPFS.
+  static async #writeBytes(writable, bytes) {
+    try {
+      await writable.write(bytes);
+    } catch (error) {
+      // Chrome can give an AbortError in place of a QuotaExceededError.
+      throw error.name === "AbortError" ? $.#error("enospc") : error;
+    }
+  }
+
   // Writes a file of OPFS, which is made when it's missing. The function gets the writable and writes the
-  // content to it. The browser replaces the old content only when the writable closes.
-  static async #writeEntry(directory, name, fill) {
+  // content to it, after the old content with append, and over the start of it with keep. The browser
+  // replaces the old content only when the writable closes, so a write that fails leaves it as it was.
+  // With isNew, the file wasn't there before, and a write that fails removes it.
+  static async #writeEntry(directory, name, {append, isNew, keep}, fill) {
     const handle = await $.#handle(directory, "getFileHandle", name, {
       create: true,
     });
 
-    const writable = await handle.createWritable();
+    let writable;
 
-    await fill(writable);
-    await writable.close();
+    try {
+      // Safari has it since version 26.
+      if (!handle.createWritable) {
+        throw $.#error("enotsup");
+      }
+
+      writable = await handle.createWritable({
+        keepExistingData: append || keep,
+      });
+
+      if (append) {
+        const {size} = await handle.getFile();
+        await writable.seek(size);
+      }
+
+      await fill(writable);
+      await writable.close();
+    } catch (error) {
+      // The error to give is the first one, not one of the cleanup.
+      await writable?.abort().catch(() => {});
+
+      if (isNew) {
+        await directory.removeEntry(name).catch(() => {});
+      }
+
+      throw error;
+    }
   }
 }
 

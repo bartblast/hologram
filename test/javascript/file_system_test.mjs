@@ -139,6 +139,79 @@ describe("FileSystem", () => {
       });
     }
 
+    describe("with a name that is too long", () => {
+      const LONGEST = `${"ż".repeat(127)}a`;
+      const TOO_LONG = "ż".repeat(128);
+
+      it("the longest name that isn't", async () => {
+        opfs.files.get("hologram_files").set(LONGEST, "a");
+
+        assert.deepStrictEqual(
+          await FileSystem.readFile(LONGEST),
+          ok(Bitstring.fromBytes([97])),
+        );
+
+        assert.deepStrictEqual(
+          await FileSystem.readFile(`dir/${LONGEST}`),
+          error("enoent"),
+        );
+      });
+
+      for (const [label, path, reason] of [
+        ["last", TOO_LONG, "enametoolong"],
+        ["with a slash", `${TOO_LONG}/`, "enametoolong"],
+        ["before the last", `dir/${TOO_LONG}/a.txt`, "enametoolong"],
+        ["before ..", `${TOO_LONG}/../a.txt`, "enametoolong"],
+        ["in the root directory", `/${TOO_LONG}`, "enametoolong"],
+        ["in the drops", `${DROPS}/${TOO_LONG}`, "enametoolong"],
+        ["in a missing directory", `nonexistent/${TOO_LONG}`, "enoent"],
+        ["in a file", `a.txt/${TOO_LONG}`, "enotdir"],
+        // The stand-in refuses a backslash, as Chrome does.
+        ["with a backslash", `\\${"a".repeat(255)}`, "enametoolong"],
+        // An invalid byte counts as one.
+        ["256 invalid bytes", "\u{DCFF}".repeat(256), "enametoolong"],
+        ["255 invalid bytes", "\u{DCFF}".repeat(255), "enoent"],
+      ]) {
+        it(label, async () => {
+          assert.deepStrictEqual(
+            await FileSystem.readFile(path),
+            error(reason),
+          );
+
+          assert.deepStrictEqual(await FileSystem.info(path), error(reason));
+
+          assert.deepStrictEqual(
+            await FileSystem.listDirectory(path),
+            error(reason),
+          );
+
+          assert.deepStrictEqual(
+            await FileSystem.setWorkingDirectory(path),
+            error(reason),
+          );
+        });
+      }
+
+      it("dropped entries can be read", async () => {
+        DroppedFileRegistry.put(
+          "id_1",
+          droppedFolder(TOO_LONG, [new File(["a"], TOO_LONG)]),
+        );
+
+        const path = `${DROPS}/id_1/${TOO_LONG}`;
+
+        assert.deepStrictEqual(
+          await FileSystem.readFile(`${path}/${TOO_LONG}`),
+          ok(Bitstring.fromBytes([97])),
+        );
+
+        assert.deepStrictEqual(
+          await FileSystem.readFile(`${path}/${TOO_LONG}a`),
+          error("enametoolong"),
+        );
+      });
+    });
+
     it("start at the working directory when they aren't absolute", async () => {
       ERTS.workingDirectory = `${FILES}/dir/sub`;
 
@@ -681,6 +754,12 @@ describe("FileSystem", () => {
 
         assert.deepStrictEqual(await FileSystem.info(path), error("enoent"));
 
+        // A name that is too long isn't the error when its directory is gone.
+        assert.deepStrictEqual(
+          await FileSystem.readFile(`${path}/${"a".repeat(256)}`),
+          error("enoent"),
+        );
+
         assert.deepStrictEqual(
           await FileSystem.listDirectory(path),
           error("enoent"),
@@ -902,8 +981,8 @@ describe("FileSystem", () => {
   describe("writeFile()", () => {
     const bytes = (text) => new TextEncoder().encode(text);
 
-    const write = (path, text = "new") =>
-      FileSystem.writeFile(path, bytes(text));
+    const write = (path, text = "new", opts) =>
+      FileSystem.writeFile(path, bytes(text), opts);
 
     const assertContent = async (path, text) =>
       assert.deepStrictEqual(
@@ -935,6 +1014,8 @@ describe("FileSystem", () => {
       "dir/new.txt",
       "//$hologram/./files//dir/sub/../new.txt",
       "zażółć 😀.txt",
+      // The longest name, of 255 bytes
+      `${"ż".repeat(127)}a`,
     ]) {
       it(`makes ${path}`, async () => {
         assert.deepStrictEqual(await write(path), ok(Type.nil()));
@@ -992,7 +1073,10 @@ describe("FileSystem", () => {
           droppedFile(new File(["note"], "notes.txt")),
         );
 
-        DroppedFileRegistry.put("id_2", droppedFolder("photos", []));
+        DroppedFileRegistry.put(
+          "id_2",
+          droppedFolder("photos", [new File(["a"], "a.png")]),
+        );
       });
 
       const failing = [
@@ -1028,19 +1112,39 @@ describe("FileSystem", () => {
         ["new\\txt", "einval"],
         ["nonexistent/new\u{DCFF}", "enoent"],
         ["new\u{DCFF}/new.txt", "enoent"],
+        // Names that are too long
+        ["ż".repeat(128), "enametoolong"],
+        [`${"ż".repeat(128)}/`, "eisdir"],
+        ["new\u{DCFF}/", "eisdir"],
+        [`${"ż".repeat(128)}/.`, "enametoolong"],
+        [`${"ż".repeat(128)}/new.txt`, "enametoolong"],
+        [`/${"ż".repeat(128)}`, "enametoolong"],
+        ["\u{DCFF}".repeat(256), "enametoolong"],
+        ["\u{DCFF}".repeat(255), "einval"],
+        [`nonexistent/${"ż".repeat(128)}`, "enoent"],
+        [`a.txt/${"ż".repeat(128)}`, "enotdir"],
         // Read-only places
         ["/new.txt", "eacces"],
-        ["/new.txt/", "eacces"],
-        ["/$hologram", "erofs"],
+        ["/$hologram/drops/new\u{DCFF}", "einval"],
+        [`${DROPS}/${"ż".repeat(128)}`, "enametoolong"],
         ["/$hologram/new.txt", "erofs"],
-        [FILES, "erofs"],
-        [`${FILES}/`, "erofs"],
-        [DROPS, "erofs"],
         [`${DROPS}/new.txt`, "erofs"],
-        [`${DROPS}/id_1`, "erofs"],
         [`${DROPS}/id_1/notes.txt`, "erofs"],
         [`${DROPS}/id_1/new.txt`, "erofs"],
+        [`${DROPS}/id_2/photos/a.png`, "erofs"],
         [`${DROPS}/id_2/photos/new.txt`, "erofs"],
+        // A directory in a read-only place
+        ["/$hologram", "eisdir"],
+        [FILES, "eisdir"],
+        [DROPS, "eisdir"],
+        [`${DROPS}/id_1`, "eisdir"],
+        [`${DROPS}/id_2/photos`, "eisdir"],
+        // A slash at the end in a read-only place
+        ["/new.txt/", "eisdir"],
+        [`/${"ż".repeat(128)}/`, "eisdir"],
+        [`${FILES}/`, "eisdir"],
+        [`${DROPS}/new.txt/`, "eisdir"],
+        [`${DROPS}/id_1/notes.txt/`, "eisdir"],
         ["/nonexistent/new.txt", "enoent"],
         [`${DROPS}/nonexistent/new.txt`, "enoent"],
         [`${DROPS}/id_1/notes.txt/new.txt`, "enotdir"],
@@ -1097,13 +1201,18 @@ describe("FileSystem", () => {
             ["dir/new.txt", "enotsup"],
             [".", "eisdir"],
             ["/new.txt", "eacces"],
-            [FILES, "erofs"],
+            [FILES, "eisdir"],
             [`${DROPS}/new.txt`, "erofs"],
           ]) {
             assert.deepStrictEqual(await write(path), error(reason));
           }
 
           assert.deepStrictEqual(await tree(), TREE);
+
+          opfs.files.delete("hologram_files");
+
+          assert.deepStrictEqual(await write("new.txt"), error("enotsup"));
+          assert.isFalse(opfs.files.has("hologram_files"));
         });
       }
     });
@@ -1196,25 +1305,244 @@ describe("FileSystem", () => {
       await assertContent(`${FILES}/new.txt`, "second");
     });
 
-    it("gives the error of the browser", async () => {
-      const root = await navigator.storage.getDirectory();
-
-      setStorage({
-        getDirectory: async () => ({
-          ...root,
-          getDirectoryHandle: async (...args) => ({
-            ...(await root.getDirectoryHandle(...args)),
-            getFileHandle: async () => ({
-              createWritable: async () => ({
-                write: () =>
-                  Promise.reject(new DOMException("", "QuotaExceededError")),
-              }),
-            }),
-          }),
-        }),
+    describe("options", () => {
+      beforeEach(() => {
+        DroppedFileRegistry.put(
+          "id_1",
+          droppedFile(new File(["note"], "notes.txt")),
+        );
       });
 
-      assert.deepStrictEqual(await write("a.txt"), error("enospc"));
+      for (const [label, opts, text, expected] of [
+        ["append", {append: true}, "new", "bbnew"],
+        ["append no bytes", {append: true}, "", "bb"],
+        ["keep, with more bytes", {keep: true}, "new", "new"],
+        ["keep, with fewer bytes", {keep: true}, "x", "xb"],
+        ["keep, with no bytes", {keep: true}, "", "bb"],
+        ["append and keep", {append: true, keep: true}, "x", "bbx"],
+      ]) {
+        it(`${label}, on a file that is there`, async () => {
+          assert.deepStrictEqual(
+            await write("dir/b.txt", text, opts),
+            ok(Type.nil()),
+          );
+
+          await assertContent("dir/b.txt", expected);
+        });
+
+        it(`${label}, on a new file`, async () => {
+          assert.deepStrictEqual(
+            await write("dir/new.txt", text, opts),
+            ok(Type.nil()),
+          );
+
+          await assertContent("dir/new.txt", text);
+        });
+      }
+
+      it("append counts bytes, not characters", async () => {
+        await write("new.txt", "ż😀");
+        await write("new.txt", "ł", {append: true});
+
+        await assertContent("new.txt", "ż😀ł");
+      });
+
+      it("appends of the same time are all kept", async () => {
+        await Promise.all(
+          ["1", "2", "3"].map((text) => write("a.txt", text, {append: true})),
+        );
+
+        await assertContent("a.txt", "a123");
+      });
+
+      it("append on a directory", async () => {
+        assert.deepStrictEqual(
+          await write("dir", "new", {append: true}),
+          error("eisdir"),
+        );
+      });
+
+      for (const opts of [
+        {exclusive: true},
+        {append: true, exclusive: true},
+        {exclusive: true, keep: true},
+      ]) {
+        it(`${Object.keys(opts).join(" and ")}, on a new file`, async () => {
+          assert.deepStrictEqual(
+            await write("new.txt", "new", opts),
+            ok(Type.nil()),
+          );
+
+          await assertContent("new.txt", "new");
+        });
+
+        for (const [path, reason] of [
+          ["a.txt", "eexist"],
+          ["dir", "eexist"],
+          [".", "eexist"],
+          ["dir/..", "eexist"],
+          ["/", "eexist"],
+          ["a.txt/", "eisdir"],
+          ["new.txt/", "eisdir"],
+          ["nonexistent/new.txt", "enoent"],
+          // What is there counts before the place is read-only.
+          [FILES, "eexist"],
+          [`${DROPS}/id_1`, "eexist"],
+          [`${DROPS}/id_1/notes.txt`, "eexist"],
+          [`${DROPS}/id_1/notes.txt/`, "eisdir"],
+          [`${DROPS}/id_1/new.txt`, "erofs"],
+          ["/new.txt", "eacces"],
+        ]) {
+          it(`${Object.keys(opts).join(" and ")}, on ${path}`, async () => {
+            assert.deepStrictEqual(
+              await write(path, "new", opts),
+              error(reason),
+            );
+
+            assert.deepStrictEqual(await tree(), TREE);
+          });
+        }
+      }
+
+      it("only one of two exclusive writes makes the file", async () => {
+        const results = await Promise.all([
+          write("new.txt", "first", {exclusive: true}),
+          write("new.txt", "second", {exclusive: true}),
+        ]);
+
+        assert.deepStrictEqual(results, [ok(Type.nil()), error("eexist")]);
+        await assertContent("new.txt", "first");
+      });
+    });
+
+    describe("a write that fails", () => {
+      // Makes the files of OPFS the ones that the function gives for a handle of the stand-in.
+      const wrapFiles = (wrap) => {
+        const wrapDirectory = (directory) => ({
+          ...directory,
+          getDirectoryHandle: async (...args) =>
+            wrapDirectory(await directory.getDirectoryHandle(...args)),
+          getFileHandle: async (...args) =>
+            wrap(await directory.getFileHandle(...args)),
+        });
+
+        const {storage} = navigator;
+
+        setStorage({
+          getDirectory: async () => wrapDirectory(await storage.getDirectory()),
+        });
+      };
+
+      const fail = (name) => () => Promise.reject(new DOMException("", name));
+
+      // Makes the methods of each writable fail, with the name of an exception for each.
+      const failMethods = (names) =>
+        wrapFiles((handle) => ({
+          ...handle,
+          createWritable: async (...args) => {
+            const writable = await handle.createWritable(...args);
+
+            const methods = Object.entries(names).map(([method, name]) => [
+              method,
+              fail(name),
+            ]);
+
+            return {...writable, ...Object.fromEntries(methods)};
+          },
+        }));
+
+      const causes = [
+        [
+          "no createWritable",
+          "enotsup",
+          () => wrapFiles(({getFile}) => ({getFile})),
+        ],
+        [
+          "createWritable()",
+          "ebusy",
+          () =>
+            wrapFiles((handle) => ({
+              ...handle,
+              createWritable: fail("NoModificationAllowedError"),
+            })),
+        ],
+        ["write()", "enospc", () => failMethods({write: "QuotaExceededError"})],
+        [
+          // Chrome can give it when the quota is exceeded.
+          "write() with an AbortError",
+          "enospc",
+          () => failMethods({write: "AbortError"}),
+        ],
+        [
+          "close() with an AbortError",
+          "eio",
+          () => failMethods({close: "AbortError"}),
+        ],
+        ["close()", "enospc", () => failMethods({close: "QuotaExceededError"})],
+      ];
+
+      for (const [label, reason, cause] of causes) {
+        for (const opts of [{}, {append: true}, {keep: true}]) {
+          const mode = Object.keys(opts)[0] ?? "replace";
+
+          for (const path of ["a.txt", "dir/new.txt"]) {
+            it(`${label}, ${mode}, ${path}`, async () => {
+              cause();
+
+              assert.deepStrictEqual(
+                await write(path, "new", opts),
+                error(reason),
+              );
+
+              assert.deepStrictEqual(await tree(), TREE);
+            });
+          }
+        }
+      }
+
+      it("seek()", async () => {
+        failMethods({seek: "UnknownError"});
+
+        assert.deepStrictEqual(
+          await write("a.txt", "new", {append: true}),
+          error("eio"),
+        );
+
+        assert.deepStrictEqual(await tree(), TREE);
+      });
+
+      it("doesn't leave the writable open", async () => {
+        failMethods({write: "QuotaExceededError"});
+        await write("a.txt");
+
+        const root = await navigator.storage.getDirectory();
+        const files = await root.getDirectoryHandle("hologram_files");
+
+        // An open writable would block it.
+        await files.removeEntry("a.txt");
+      });
+
+      it("gives the first error when the cleanup fails too", async () => {
+        failMethods({abort: "UnknownError", write: "QuotaExceededError"});
+
+        // The writable stays open, so the new file can't be removed either.
+        assert.deepStrictEqual(await write("new.txt"), error("enospc"));
+      });
+
+      it("lets the next write work", async () => {
+        const {storage} = navigator;
+
+        failMethods({write: "QuotaExceededError"});
+        await write("new.txt", "first", {exclusive: true});
+        setStorage(storage);
+
+        assert.deepStrictEqual(
+          await write("new.txt", "second", {exclusive: true}),
+          ok(Type.nil()),
+        );
+
+        await assertContent("new.txt", "second");
+      });
     });
   });
 });
