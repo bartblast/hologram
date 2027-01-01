@@ -2760,7 +2760,7 @@ A global name registered in the browser, like `{:global, "counter"}`, belongs to
 
 ##### Messages Between Actions
 
-A component has no `handle_info/2`. An action gets a message only if it calls `receive`. Hologram drops the messages an action leaves behind when it ends, and the ones that come while none of the component's actions runs, like a late reply or a message from `Process.send_after/3`. The browser console shows a warning for each dropped message, except the ones left by an action that fails.
+A component has no `handle_info/2`. An action gets a message only if it calls `receive`. Hologram drops the messages an action leaves behind when it ends, and the ones that come while none of the component's actions runs, like a late reply or a message from `Process.send_after/3`. The browser console shows a warning for each dropped message, except the ones left by an action that fails or calls `exit/1`.
 
 To reach a component from a process at any time, run one of its actions with `Hologram.dispatch_action/3`, as shown below.
 
