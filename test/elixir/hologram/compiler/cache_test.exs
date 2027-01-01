@@ -586,7 +586,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().pending_pages == MapSet.new()
     end
 
-    test "keeps the call graph, the Erlang info PLT, the IR PLT, the module infos, the module metadata, the app versions and the bundle inputs" do
+    test "keeps the call graph, the Erlang info PLT, the IR PLT, the module infos, the module metadata, the reached applications and the bundle inputs" do
       %{
         call_graph: call_graph,
         erlang_info_plt: erlang_info_plt,

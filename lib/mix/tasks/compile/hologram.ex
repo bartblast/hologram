@@ -1503,11 +1503,13 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # The names of the applications the graph reaches, and the version of each. The names are a fact of the
-  # graph, so a compile that left it as it was keeps them. Any change of the graph can move the set: an
-  # edited function can start calling an application the graph didn't reach, or stop calling one nothing
-  # else reaches, whether or not a module was built or dropped. The versions are read on every compile,
-  # since one can change with no module edited, like when only the version in mix.exs changes.
+  # The names of the applications the graph reaches, and the version of each. The names come from the
+  # graph and from the applications loaded when it was last walked, so a compile that left the graph as
+  # it was keeps them, and an application first loaded later is named after the next change of the graph.
+  # Any change of the graph can move the set: an edited function can start calling an application the
+  # graph didn't reach, or stop calling one nothing else reaches, whether or not a module was built or
+  # dropped. The versions are read on every compile, since one can change with no module edited, like
+  # when only the version in mix.exs changes.
   defp build_app_versions(kept_apps, _call_graph, true) when kept_apps != nil do
     {kept_apps, Compiler.read_app_versions(kept_apps)}
   end
