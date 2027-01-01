@@ -4,9 +4,9 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineApplicationControl(),
-// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
-// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and the replacements in
-// start()).
+// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), definePropertyTests(),
+// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and
+// the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
@@ -54,8 +54,72 @@ const ETS_FORCE_TRAP = Type.atom("ets_force_trap");
 const REDUCTIONS_LEFT = Type.atom("reds_left");
 const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 
+// The atoms the property tests draw from in place of the BEAM's atom table. They have the kinds of names
+// that are easy to get wrong: an empty one, ones with spaces, quotes or upper case, Elixir's module names,
+// and ones with characters of two, three and four bytes in UTF-8. None starts with $, since ct_proper_ext
+// skips those.
+const PROPERTY_TEST_ATOMS = [
+  "",
+  " ",
+  "'",
+  "+",
+  "0",
+  "==",
+  "A",
+  "Elixir",
+  "Elixir.Enum",
+  "Elixir.Hologram.Page",
+  "Elixir.String.Chars",
+  "EXIT",
+  "Hello World",
+  "UPPER",
+  "[]",
+  "_",
+  "a",
+  "a b",
+  "a\nb",
+  "aa",
+  "ab",
+  "and",
+  "atom_with_a_name_that_is_much_longer_than_the_names_of_the_other_atoms",
+  "b",
+  "badarg",
+  "camelCase",
+  "error",
+  "erlang",
+  "false",
+  "foo",
+  "foo@bar",
+  "infinity",
+  "lists",
+  "nil",
+  "node@host",
+  "ok",
+  "true",
+  "undefined",
+  "with-dash",
+  "with.dot",
+  'with"quote',
+  "z",
+  "{}",
+  "é",
+  "ÿ",
+  "ż",
+  "привет",
+  "日本語",
+  "한국어",
+  "😀",
+].map((name) => Type.atom(name));
+
+// How many characters of what a failed case printed go in its result.
+const MAX_OUTPUT_LENGTH = 10_000;
+
 // The time zone Hologram.Test.StdlibRunner sets in the browser.
 const TIME_ZONE = "Europe/Warsaw";
+
+// What the random numbers of the property tests are seeded from (see definePropertyTests()): the case that
+// runs, and how many times PropEr has started a check in it.
+const propertySeed = {checks: 0, module: "", name: ""};
 
 // The client's folder for the app's files, the only one it can write to.
 const FILES_DIR = "/$hologram/files";
@@ -260,6 +324,34 @@ function linkRows(process) {
   );
 }
 
+// Returns the seed of the next check PropEr starts, as the three integers rand:seed/2 takes.
+function nextPropertySeed() {
+  const {checks, module, name} = propertySeed;
+  const hash = moduleProxy("erlang")["phash2/1"];
+
+  propertySeed.checks += 1;
+
+  return Type.tuple([
+    hash(Type.atom(module)),
+    hash(Type.atom(name)),
+    Type.integer(checks),
+  ]);
+}
+
+// Returns the atom of PROPERTY_TEST_ATOMS the binary refers to by its index in the atom table, as
+// <<131, 75, Index:24>>, or null for any other term.
+function tableAtom(binary) {
+  if (!Type.isBinary(binary)) {
+    return null;
+  }
+
+  const bytes = Bitstring.toBytes(binary);
+
+  return bytes.length === 5 && bytes[0] === 131 && bytes[1] === 75
+    ? PROPERTY_TEST_ATOMS[(bytes[2] << 16) | (bytes[3] << 8) | bytes[4]]
+    : null;
+}
+
 // Returns the monitors the process made, then the ones on it, as the BEAM's
 // {erl_monitor, type, direction, ref, other, name} tuples. The other is the PID on the monitor's other
 // side, or the monitored item when that isn't a process, like clock_service. The name is the one the
@@ -285,6 +377,47 @@ function monitorRows(process) {
       row(monitor, "target", monitor.owner.pid),
     ),
   ];
+}
+
+// Lets the property tests run with PropEr, on a page that has proper:quickcheck/1, which
+// ct_property_test:quickcheck/2 calls by a name known only at run time (see :called in
+// Hologram.Test.StdlibCase):
+// - ct_property_test:init_per_suite/1 looks for the tool and compiles the property modules in files, which
+//   the page has neither of. The runner has compiled the modules, so this one only names the tool.
+// - PropEr seeds its random numbers from the clock at the start of each check, unless the process has a seed.
+//   Here the seed comes from the suite, the case and the number of the check in the case, so that each run
+//   draws the same numbers, and the checks of different cases, or of one case, different ones. A property
+//   that reads the clock, like the ones of calendar_prop, can still get other values in each run, and so can
+//   the ones of ets_prop, which pick a key with erlang:unique_integer/0.
+// - ct_proper_ext draws atoms from the BEAM's atom table, by an index below the atom count that only the
+//   BEAM's external term format can look up. Here both answer from a fixed list. Only a page with
+//   ct_proper_ext gets these, so that other suites keep the real answers.
+function definePropertyTests() {
+  // A property module calls other functions of proper, so the module alone can be there without :called.
+  if ("quickcheck/1" in moduleProxy("proper")) {
+    replaceFunction("ct_property_test", "init_per_suite", 1, (config) =>
+      Type.cons(
+        Type.tuple([Type.atom("property_test_tool"), Type.atom("proper")]),
+        config,
+      ),
+    );
+
+    const restart = moduleProxy("proper_arith")["rand_restart/1"];
+
+    replaceFunction("proper_arith", "rand_restart", 1, (_clockSeed) =>
+      restart(nextPropertySeed()),
+    );
+  }
+
+  if (Interpreter.moduleJsName("ct_proper_ext") in globalThis) {
+    replaceSomeCalls("erlang", "system_info", 1, (item) =>
+      Interpreter.isStrictlyEqual(item, Type.atom("atom_count"))
+        ? Type.integer(PROPERTY_TEST_ATOMS.length)
+        : null,
+    );
+
+    replaceSomeCalls("erlang", "binary_to_term", 1, tableAtom);
+  }
 }
 
 // Replaces __protocol__/1 of the protocols with one that answers as if they weren't consolidated, since
@@ -353,6 +486,74 @@ function defineTimeZoneCommand() {
       ? Type.charlist("CET\n")
       : null,
   );
+}
+
+// Calls the function, and returns its result with all the text written to the standard output devices until
+// it settles. The text still goes to the console, with the line breaks handled as StandardDevices does, but
+// without the styles of ANSI codes, and with warnings as errors. The reports of crashed processes aren't
+// recorded, since the scheduler writes them to the console itself.
+async function recordOutput(fun) {
+  const {standardDevices} = ERTS;
+  let heldDevice = null;
+  let heldText = "";
+  let heldTimeout = null;
+  let output = "";
+
+  const print = (device, text) =>
+    device === "user" ? console.log("%s", text) : console.error("%s", text);
+
+  const flush = () => {
+    clearTimeout(heldTimeout);
+    heldTimeout = null;
+
+    if (heldText !== "") {
+      print(heldDevice, heldText);
+      heldText = "";
+    }
+  };
+
+  standardDevices.terminal = {
+    write(text, device) {
+      output += text;
+
+      if (heldDevice !== device) {
+        flush();
+        heldDevice = device;
+      }
+
+      const lines = (heldText + text).split("\n");
+      heldText = lines.pop();
+
+      if (lines.length > 0) {
+        print(device, lines.join("\n"));
+      }
+
+      // Shows an unfinished line also when the case never settles.
+      heldTimeout ??= setTimeout(flush, 0);
+    },
+  };
+
+  try {
+    const result = await fun();
+
+    return {output, result};
+  } finally {
+    flush();
+    standardDevices.terminal = null;
+  }
+}
+
+// Returns the text, without its start when it's too long, since what a case prints last is the closest to
+// its failure, like the smallest failing input PropEr finds.
+function cutOutput(text) {
+  if (text.length <= MAX_OUTPUT_LENGTH) {
+    return text;
+  }
+
+  // The cut can split a surrogate pair, which the runner couldn't decode.
+  const end = text.slice(-MAX_OUTPUT_LENGTH).toWellFormed();
+
+  return `[the first ${text.length - MAX_OUTPUT_LENGTH} characters are cut]\n${end}`;
 }
 
 // Gives the plain function an entry block, since pausable code enters a function it takes for a pausable
@@ -618,27 +819,33 @@ function moduleProxy(module) {
   );
 }
 
-// The tags of the {tag, reason} pairs an end callback can return to fail. Common Test takes only
-// {fail, _} from end_per_testcase, and all three from a scope's end callback.
-const CASE_FAILURE_TAGS = ["fail"];
-const SCOPE_FAILURE_TAGS = ["EXIT", "fail", "failed"];
+// The tags of the {tag, reason} pairs a step can return to fail. Common Test takes only {fail, _} from
+// end_per_testcase, and all three from a case and from a scope's end callback.
+const END_PER_TESTCASE_FAILURE_TAGS = ["fail"];
+const FAILURE_TAGS = ["EXIT", "fail", "failed"];
 
-// Calls the end callback when the suite has it. Returns its result as JSON when it raised, or
-// returned a pair with one of the tags or a value that isn't a term, and undefined otherwise.
+// Whether the step raised, or returned a pair with one of the tags or a value that isn't a term. Takes its
+// outcome and its result as JSON.
+function isFailure(outcome, json, failureTags) {
+  // Checked first, since isRecordTuple can throw on a value that isn't a term. Read from the JSON, since
+  // resultJson() gives a crash for a value JSON can't hold.
+  return (
+    !("ok" in JSON.parse(json)) ||
+    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2))
+  );
+}
+
+// Calls the end callback when the suite has it. Returns its result as JSON when it failed (see
+// isFailure()), and undefined otherwise.
 function* runEnd(callbacks, module, name, args, failureTags) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return undefined;
   }
 
   const outcome = yield {module, name, args};
-  const result = encodeOutcome(outcome);
+  const json = resultJson(encodeOutcome(outcome));
 
-  // Checked first, since isRecordTuple can throw on a value that isn't a term.
-  const isFailure =
-    !("ok" in result) ||
-    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2));
-
-  return isFailure ? resultJson(result) : undefined;
+  return isFailure(outcome, json, failureTags) ? json : undefined;
 }
 
 // Calls the init callback, whose last arg is the config, when the suite has it. Returns the config
@@ -828,7 +1035,7 @@ function* closeCommonTestScope(callbacks, module, group, config) {
       ? ["end_per_suite", [config]]
       : ["end_per_group", [Type.atom(group), config]];
 
-  const end = yield* runEnd(callbacks, module, name, args, SCOPE_FAILURE_TAGS);
+  const end = yield* runEnd(callbacks, module, name, args, FAILURE_TAGS);
 
   return JSON.stringify({end});
 }
@@ -852,7 +1059,8 @@ function* openCommonTestScope({callbacks, configs}, module, group) {
 
 // Runs the case as Common Test does, between init_per_testcase, which gets the config of the
 // innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
-// init_per_testcase returned, and don't run without one.
+// init_per_testcase returned, and don't run without one. Returns the result of each step that has
+// something to tell, as JSON, and whether the runner may count the case as failed.
 function* runCommonTestCase({callbacks, configs}, module, name) {
   const nameAtom = Type.atom(name);
 
@@ -864,7 +1072,7 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
   );
 
   if (result !== undefined) {
-    return JSON.stringify({init: result});
+    return {init: result, hasFailed: true};
   }
 
   const outcome = yield {module, name, args: [config]};
@@ -875,10 +1083,15 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
     module,
     "end_per_testcase",
     [nameAtom, config],
-    CASE_FAILURE_TAGS,
+    END_PER_TESTCASE_FAILURE_TAGS,
   );
 
-  return JSON.stringify({case: caseResult, end});
+  return {
+    case: caseResult,
+    end,
+    hasFailed:
+      end !== undefined || isFailure(outcome, caseResult, FAILURE_TAGS),
+  };
 }
 
 // The functions below take the state of the suite's run:
@@ -894,6 +1107,10 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 // - init: only when the init callback didn't return a config, or the setup callbacks no context.
 // - case: whenever the case ran.
 // - end: only when the end callback raised, or returned a failure or a value that isn't a term.
+//
+// For a case of a Common Test suite there is also output, which is plain text: what the case and the
+// callbacks around it printed, only when they printed something and one of them failed or skipped by a
+// throw or an exit, or when the init callback returned no config.
 //
 // Each one clears the state the scope or the case before it left, once, before its first step.
 
@@ -931,11 +1148,22 @@ export async function openScope(run, module, group) {
 export async function runCase(run, module, name) {
   clearProcessState();
 
-  return runSteps(
-    run.kind === "elixir"
-      ? runExUnitCase(run, module, name)
-      : runCommonTestCase(run, module, name),
+  if (run.kind === "elixir") {
+    return runSteps(runExUnitCase(run, module, name));
+  }
+
+  Object.assign(propertySeed, {checks: 0, module, name});
+
+  const {output, result} = await recordOutput(() =>
+    runSteps(runCommonTestCase(run, module, name)),
   );
+
+  const {hasFailed, ...steps} = result;
+
+  return JSON.stringify({
+    ...steps,
+    output: hasFailed && output !== "" ? cutOutput(output) : undefined,
+  });
 }
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
@@ -1007,6 +1235,7 @@ export function start(
   defineFileCompiler();
   defineInternalState();
   defineMemoryInfo();
+  definePropertyTests();
   defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimeZoneCommand();

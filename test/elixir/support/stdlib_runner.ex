@@ -54,7 +54,9 @@ defmodule Hologram.Test.StdlibRunner do
   # its module and name.
   @type case_entry :: atom | {module, atom}
 
-  # Why a case or a callback failed: a message, or that it gave no answer within that many ms.
+  # Why a case or a callback failed: a message, or that it gave no answer within that many ms. The
+  # message of a Common Test case ends with what the case printed, if anything. A case that gave no answer
+  # has none of it.
   @type failure :: String.t() | {:timeout, integer}
 
   # The groups are the names of the ones the case sits in, outermost first. A callback of the suite, of
@@ -208,6 +210,17 @@ defmodule Hologram.Test.StdlibRunner do
       :ok = BrowserSession.start_wallaby()
     end
   end
+
+  # Adds what the case printed to its failure message. The page also gives the text for some cases that
+  # count as skipped, which don't show it.
+  defp add_output({:failed, message} = status, output) when is_binary(output) do
+    case String.trim(output, "\n") do
+      "" -> status
+      text -> {:failed, "#{message}\n\nThe case printed:\n\n#{text}"}
+    end
+  end
+
+  defp add_output(status, _output), do: status
 
   defp add_result(state, result), do: %{state | results: [result | state.results]}
 
@@ -382,10 +395,16 @@ defmodule Hologram.Test.StdlibRunner do
           report_recovery(suite_case.module, suite_case.name, [], first_error, state)
         end
 
-        status =
+        {output, steps} =
           json
-          |> decode_answer()
+          |> Jason.decode!()
+          |> Map.pop("output")
+
+        status =
+          steps
+          |> decode_steps()
           |> status(state.kind)
+          |> add_output(output)
 
         add_result(state, case_result(suite_case, status, time_ms))
 
@@ -431,11 +450,16 @@ defmodule Hologram.Test.StdlibRunner do
     [%{id: 0, kind: :otp, module: module, group: nil, groups: []} | group_scopes]
   end
 
-  # Returns the result of each step the answer has: "init", "case" and "end" (see stdlib_page.mjs).
+  # Returns the result of each step the answer of openScope or closeScope has (see stdlib_page.mjs).
   defp decode_answer(json) do
     json
     |> Jason.decode!()
-    |> Map.new(fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
+    |> decode_steps()
+  end
+
+  # The steps are "init", "case" and "end".
+  defp decode_steps(steps) do
+    Map.new(steps, fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
   end
 
   # Reports like BrowserSession does, whose function for it is private and part of the library. CI
