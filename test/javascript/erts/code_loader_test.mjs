@@ -13,6 +13,7 @@ import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
+import Erlang_Global from "../../../assets/js/erlang/global.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -1263,6 +1264,24 @@ describe("CodeLoader", () => {
       Erlang_Ets["delete/1"](table);
 
       assert.deepStrictEqual(fixed, Type.boolean(false));
+
+      const formerLockCount = ERTS.globalNames.locks.size;
+      let lockResult = null;
+
+      loadFromRoot(() => {
+        Erlang["exit/2"](self(), Type.atom("kill"));
+
+        lockResult = Erlang_Global["set_lock_on_nodes/2"](
+          Type.tuple([Type.atom("my_resource"), Type.atom("my_requester")]),
+          Type.list([Type.atom(ERTS.nodeTable.CLIENT_NODE)]),
+        );
+
+        return Type.atom("ok");
+      });
+
+      assert.deepStrictEqual(lockResult, Type.boolean(true));
+      assert.equal(ERTS.globalNames.locks.size, formerLockCount);
+
       assert.equal(Scheduler.current(), root);
       assert.isNull(root.exitReason);
     });

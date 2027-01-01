@@ -353,6 +353,7 @@ function runOnLoad(name, file) {
         isKept = false;
         ERTS.etsTables.releaseOwnedBy(process.pid);
         ERTS.etsTables.releaseFixedBy(process.pid);
+        ERTS.globalNames.releaseOwnedBy(process.pid);
       } else {
         process.trapExit = false;
 

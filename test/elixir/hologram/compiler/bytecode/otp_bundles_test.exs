@@ -190,6 +190,23 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     refute {:global, :handle_call, 3} in reached_mfas
   end
 
+  test "a global lock is reached without the code of the server of global names" do
+    reached_mfas = reached_mfas([{:global, :trans, 4}])
+
+    needed_mfas = [
+      {:global, :del_lock, 2},
+      {:global, :set_lock_on_nodes, 2},
+      {:lists, :member, 2},
+      {:rand, :uniform, 1}
+    ]
+
+    assert needed_mfas -- reached_mfas == []
+
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+    refute {:gen_server, :multi_call, 3} in reached_mfas
+  end
+
   # The unit tests of the port stub logger:log/3, so they don't show whether it's reached. From
   # register_name/2 it's also reached through the default resolver.
   test "the logger is reached from the port that registers a global name" do
