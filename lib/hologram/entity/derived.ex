@@ -430,7 +430,6 @@ defmodule Hologram.Entity.Derived do
   One reaching a lazy type along to-one relationships alone isn't stated: it reads one row, which
   the client holds or not.
   """
-  # WARNING: must match isStatedField() in assets/js/query_check.mjs, or a value stated here isn't read.
   @spec stated_field?(module, atom) :: boolean
   def stated_field?(entity_type, name) do
     if value_field?(entity_type, name) do

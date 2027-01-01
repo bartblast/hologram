@@ -3037,14 +3037,6 @@ describe("QueryKernel", () => {
         assert.deepEqual(counts(QueryKernel.runIds(counted, ["r1"])), [1]);
       });
 
-      it("ignores a value given for a field the server doesn't state", () => {
-        globalThis.Hologram.sync.lazyTypes = [];
-
-        const nodes = answer(counted, ["r1"], stating({r1: 42}));
-
-        assert.deepEqual(counts(nodes), [1]);
-      });
-
       it("reads a value stated before the tab was served across models", () => {
         SyncStream.servedDataModelDigest = "d2";
 

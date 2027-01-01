@@ -28,24 +28,6 @@ import Model from "./model.mjs";
 // lazy_refusal/1 and, for unsyncedRefusal, validate_synced_types!/3 in Hologram.Template.Renderer,
 // messages included.
 export default class QueryCheck {
-  // Based on Hologram.Entity.Derived.stated_field?/2
-  //
-  // Whether the given name is a derived field of the given type holding a value that the server states,
-  // rather than one computed from the held rows: a value computed from a set - a to-many, an inverse or
-  // a quantifier's source - with a lazy type at its end or further along what is read through it, in the
-  // field's own definition or in one of a derived field it reads. The held rows can't tell a complete
-  // set of a lazy type from part of one.
-  //
-  // WARNING: must match Hologram.Entity.Derived.stated_field?/2, or a value the server states isn't read.
-  static isStatedField(type, name) {
-    return (
-      LocalDatabase.hasLazyTypes() &&
-      Model.isEntityType(type) &&
-      Model.derivedField(type, name)?.kind === "scalar" &&
-      QueryCheck.#derivedReadsLazySet({inSet: false, type}, name, [])
-    );
-  }
-
   // Why browser code can't read the given normalized query term outside a derived field, as the rest
   // of a sentence about it, or null when it can: it reads a lazy type, whose rows the browser holds
   // only as its derived fields loaded them.
@@ -171,86 +153,6 @@ export default class QueryCheck {
     });
   }
 
-  // Whether the clauses read a set of a lazy type (see isStatedField) from the first of the given rows,
-  // the others being the rows above it, nearest first. A row is given by its type and whether a set led
-  // to it.
-  static #clausesReadLazySet(clauses, rows, walked) {
-    return clauses.some((clause) => {
-      if (Array.isArray(clause)) {
-        const [name, _operator, operand] = clause;
-
-        return [name, QueryCheck.#operandName(operand)]
-          .filter((each) => each !== null)
-          .some((each) => {
-            const {path, row} = QueryCheck.#startOf(each, rows);
-
-            return QueryCheck.#nameReadsLazySet(path, row, walked);
-          });
-      }
-
-      if (Object.hasOwn(clause, "or")) {
-        return clause.or.some((alternative) =>
-          QueryCheck.#clausesReadLazySet(alternative, rows, walked),
-        );
-      }
-
-      const {path, row} = QueryCheck.#startOf(clause.source, rows);
-      const source = QueryCheck.#followed(path, row, walked);
-
-      return (
-        source.readsLazySet ||
-        QueryCheck.#clausesReadLazySet(
-          clause.filter,
-          [source.row, ...rows],
-          walked,
-        )
-      );
-    });
-  }
-
-  // Whether a derived field's definition reads a set of a lazy type from the row it is computed for.
-  static #definitionReadsLazySet(definition, row, walked) {
-    if ("query" in definition) {
-      const {filter, sort, source} = definition.query;
-      const set = QueryCheck.#followed(source.chain, row, walked);
-
-      return (
-        set.readsLazySet ||
-        QueryCheck.#clausesReadLazySet(filter, [set.row, row], walked) ||
-        sort.some(([name]) =>
-          QueryCheck.#nameReadsLazySet([name], set.row, walked),
-        )
-      );
-    }
-
-    if ("if" in definition) {
-      return (
-        QueryCheck.#clausesReadLazySet(definition.if, [row], walked) ||
-        QueryCheck.#definitionReadsLazySet(definition.then, row, walked) ||
-        QueryCheck.#definitionReadsLazySet(definition.else, row, walked)
-      );
-    }
-
-    if ("concat" in definition) {
-      return definition.concat.some((operand) =>
-        QueryCheck.#definitionReadsLazySet(operand, row, walked),
-      );
-    }
-
-    if ("condition" in definition) {
-      return QueryCheck.#clausesReadLazySet(
-        definition.condition,
-        [row],
-        walked,
-      );
-    }
-
-    return (
-      "name" in definition &&
-      QueryCheck.#nameReadsLazySet([definition.name].flat(), row, walked)
-    );
-  }
-
   // The types a derived field's definition reads, from the row of the given type it is computed for:
   // its queries' types and the rows along their sources, and what the names, conditions and
   // branches it is built from read on that row.
@@ -308,19 +210,6 @@ export default class QueryCheck {
     return [];
   }
 
-  // Whether the definition of the named derived field of the given row reads a set of a lazy type. A
-  // field reached again inside its own reads adds nothing.
-  static #derivedReadsLazySet(row, name, walked) {
-    const key = `${row.type}/${name}`;
-    const {definition} = Model.derivedField(row.type, name);
-
-    return (
-      !walked.includes(key) &&
-      !!definition &&
-      QueryCheck.#definitionReadsLazySet(definition, row, [key, ...walked])
-    );
-  }
-
   // What reading the named derived field of the given type reads: the rows it holds and what its
   // definition reads. Each field is walked once, so fields reading each other end.
   static #derivedTypes(type, name, walk) {
@@ -345,54 +234,6 @@ export default class QueryCheck {
       : [];
 
     return [...rowTypes, ...definitionTypes];
-  }
-
-  // The row the given chain leads to from the given one, or null when the model doesn't tell, and whether
-  // a set of a lazy type is read on the way. Every inverse counts as a set, one holding a single row
-  // too, since its row is found among the rows of its type the way a set's are. So does a derived field
-  // holding rows, since its queries read sets.
-  static #followed(chain, row, walked) {
-    let current = row;
-
-    for (const name of chain) {
-      if (current === null || !Model.isEntityType(current.type)) {
-        return {readsLazySet: false, row: null};
-      }
-
-      const derived = Model.derivedField(current.type, name);
-
-      if (
-        derived !== null &&
-        QueryCheck.#derivedReadsLazySet(current, name, walked)
-      ) {
-        return {readsLazySet: true, row: null};
-      }
-
-      const inverse = Model.own(Model.inverses(current.type), name);
-
-      const relationship =
-        inverse ?? Model.own(Model.relationships(current.type), name);
-
-      const type = derived?.entity ?? relationship?.type;
-
-      if (type === undefined) {
-        return {readsLazySet: false, row: null};
-      }
-
-      const inSet =
-        current.inSet ||
-        derived !== null ||
-        inverse !== undefined ||
-        relationship.toMany;
-
-      if (inSet && LocalDatabase.isLazyType(type)) {
-        return {readsLazySet: true, row: null};
-      }
-
-      current = {inSet, type};
-    }
-
-    return {readsLazySet: false, row: current};
   }
 
   // The types each relationship of the given chain leads to from the given type, and what a derived
@@ -432,21 +273,6 @@ export default class QueryCheck {
 
     return QueryCheck.readTypes(term).filter((type) =>
       LocalDatabase.isLazyType(type),
-    );
-  }
-
-  // Whether reading the name the given path ends with reads a set of a lazy type: on the way to the row
-  // it is read on, or in the definition of the derived field it names.
-  static #nameReadsLazySet(path, row, walked) {
-    const name = path[path.length - 1];
-    const end = QueryCheck.#followed(path.slice(0, -1), row, walked);
-
-    return (
-      end.readsLazySet ||
-      (end.row !== null &&
-        Model.isEntityType(end.row.type) &&
-        Model.derivedField(end.row.type, name)?.kind === "scalar" &&
-        QueryCheck.#derivedReadsLazySet(end.row, name, walked))
     );
   }
 
@@ -512,6 +338,11 @@ export default class QueryCheck {
   // The types the clauses reach from a row of the first given type, the others being the types of the
   // rows above it, nearest first.
   static #reachedTypes(clauses, rowTypes, walk) {
+    const start = (name) =>
+      name !== null && typeof name === "object" && !Array.isArray(name)
+        ? {path: [name.name].flat(), type: rowTypes[name.outer]}
+        : {path: [name].flat(), type: rowTypes[0]};
+
     return clauses.flatMap((clause) => {
       if (Array.isArray(clause)) {
         const [name, _operator, operand] = clause;
@@ -519,7 +350,7 @@ export default class QueryCheck {
         return [name, QueryCheck.#operandName(operand)]
           .filter((each) => each !== null)
           .flatMap((each) => {
-            const {path, row: type} = QueryCheck.#startOf(each, rowTypes);
+            const {path, type} = start(each);
             const hops = path.slice(0, -1);
 
             return [
@@ -539,7 +370,7 @@ export default class QueryCheck {
         );
       }
 
-      const {path, row: type} = QueryCheck.#startOf(clause.source, rowTypes);
+      const {path, type} = start(clause.source);
       const relatedType = QueryCheck.#pathTarget(type, path);
 
       return [
@@ -674,14 +505,6 @@ export default class QueryCheck {
     }
 
     return [...prefixes[source.outer], ...source.name];
-  }
-
-  // The names a clause's name or source is written with, as a path, and the one of the given rows it is
-  // read on, the filtered row first and the ones above it after, nearest first.
-  static #startOf(name, rows) {
-    return name !== null && typeof name === "object" && !Array.isArray(name)
-      ? {path: [name.name].flat(), row: rows[name.outer]}
-      : {path: [name].flat(), row: rows[0]};
   }
 
   // The terms a term includes, in name order. A derived field holding a value is included with

@@ -36,9 +36,8 @@ import StringOrder from "./string_order.mjs";
 // field holds its value, or its rows - a list, or one row or null - each row embedding what its
 // definition and the include ask for. A derived enum compares and orders by its value's position
 // among the declared ones. An integer a float field reads is widened, the way the database casts
-// it, and an integer beside a float compares as a float for the same reason. A derived field the
-// server states the values of (see QueryCheck.isStatedField) reads as the value it stated for the
-// row, and is computed only for a row it stated none for.
+// it, and an integer beside a float compares as a float for the same reason. A derived field reads
+// as the value the server stated for the row, and is computed only when it stated none.
 //
 // Hologram.Query.Interpreter is the reference it is pinned to, case for case, and that one is
 // pinned to the database executor in turn. What is written twice is this small frozen surface,
@@ -649,9 +648,13 @@ export default class QueryKernel {
 
     const derived = Model.derivedField(entityType, name);
 
-    const stated = QueryKernel.#isStated(entityType, name, context)
-      ? QueryKernel.#statedValue(row, entityType, name, context)
-      : undefined;
+    const stated = QueryKernel.#statedValue(
+      row,
+      entityType,
+      name,
+      derived.type,
+      context,
+    );
 
     const own = {
       ...context,
@@ -1173,17 +1176,6 @@ export default class QueryKernel {
     return Number(term.skip ?? 0) > 0;
   }
 
-  // Whether the server states the named derived field's values, worked out once per run.
-  static #isStated(entityType, name, context) {
-    const key = `${entityType}/${name}`;
-
-    if (!context.statedMemo.has(key)) {
-      context.statedMemo.set(key, QueryCheck.isStatedField(entityType, name));
-    }
-
-    return context.statedMemo.get(key);
-  }
-
   // How many rows the term answers at most.
   static #limit(term) {
     if (term.cardinality === "one") {
@@ -1448,7 +1440,6 @@ export default class QueryKernel {
       onlySure: false,
       pageRows: null,
       pageWide: null,
-      statedMemo: new Map(),
       tracksUnsure: false,
       values,
     };
@@ -1871,15 +1862,24 @@ export default class QueryKernel {
     });
   }
 
-  // The value the server stated of the named derived field for the row, as the field holds it, or
-  // undefined when it stated none.
-  static #statedValue(row, entityType, name, {values}) {
-    const byId = Model.own(values, entityType) ?? {};
-    const byName = Model.own(byId, row.id) ?? {};
+  // The value the server stated of the named derived field for the row, as a field of the given type
+  // holds it, or undefined when it stated none. Most queries have no stated values at all.
+  static #statedValue(row, entityType, name, type, {values}) {
+    const byId = Model.own(values, entityType);
+
+    if (byId === undefined) {
+      return undefined;
+    }
+
+    const byName = Model.own(byId, row.id);
+
+    if (byName === undefined) {
+      return undefined;
+    }
+
     const value = Model.own(byName, name);
 
-    return Model.derivedField(entityType, name).type === "integer" &&
-      typeof value === "string"
+    return type === "integer" && typeof value === "string"
       ? BigInt(value)
       : value;
   }
