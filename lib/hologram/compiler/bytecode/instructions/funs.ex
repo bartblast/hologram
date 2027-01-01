@@ -160,15 +160,22 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   end
 
   # A function left out of the output (implemented in C, skipped or in another bundle) has no JS
-  # name, so its proxy entry is read at call time.
+  # name, so its proxy entry is read at call time. A hand port that waits for a promise needs an
+  # entry block, so a fun of it can wait too: a block that goes on at the port's own one.
   defp lambda(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
       {Context.local_function(context, mfa), Context.put_call(context, {:local, {name, arity}})}
     else
       key = JsCode.encode_as_string("#{name}/#{arity}")
+      function = "#{JsCode.encode_as_class_name(module)}[#{key}]"
+      wrapper = "(...args) => #{function}(...args)"
 
-      {"(...args) => #{JsCode.encode_as_class_name(module)}[#{key}](...args)",
-       Context.put_call(context, mfa)}
+      js =
+        if Context.waiting_port?(context, mfa),
+          do: "Object.assign(#{wrapper}, {entry: () => #{function}.entry})",
+          else: wrapper
+
+      {js, Context.put_call(context, mfa)}
     end
   end
 end

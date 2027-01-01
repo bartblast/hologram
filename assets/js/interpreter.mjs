@@ -1242,6 +1242,35 @@ export default class Interpreter {
     return fun;
   }
 
+  // Registers a port that waits: a JS function that takes terms and returns a promise of a term. The
+  // module is given by its atom text, also an Elixir one. A process that calls the port waits for the
+  // promise, while the other processes go on, and an error the promise is rejected with is thrown
+  // where the process waits. In code that can't wait, and in a build without pausable execution, a
+  // call raises before the port runs.
+  //
+  // What the port does before its first await runs as a part of the calling process. After it,
+  // another process can be the running one, so the port has to read what it needs of its process, and
+  // raise errors that need a stacktrace, before that.
+  static defineWaitingPort(moduleExName, functionName, arity, port) {
+    if (ERTS.scheduler === null) {
+      // Without the scheduler all the code runs in the root process.
+      return Interpreter.defineErlangFunction(
+        moduleExName,
+        functionName,
+        arity,
+        () =>
+          Interpreter.raisePortCantWaitError(moduleExName, functionName, arity),
+      );
+    }
+
+    return Interpreter.definePausableFunction(
+      moduleExName,
+      functionName,
+      arity,
+      ERTS.scheduler.portEntry(moduleExName, functionName, arity, port),
+    );
+  }
+
   // Deps: [:maps.get/2]
   static dotOperator(left, right) {
     // if left argument is a module, treat the operator as a remote function call
@@ -1914,6 +1943,15 @@ export default class Interpreter {
     );
   }
 
+  // Raises for a call of a port that waits (see defineWaitingPort()) in code that can't wait. It names
+  // the port, since in a build without client stacktraces nothing else tells which call it was.
+  static raisePortCantWaitError(moduleExName, functionName, arity) {
+    const module = Interpreter.inspect(Type.atom(moduleExName));
+    const name = Interpreter.inspectAtomAs("remote_call", functionName);
+
+    Interpreter.raiseCantWaitHereError(`wait for ${module}.${name}/${arity}`);
+  }
+
   // This and raiseMatchError() raise the BEAM's raw reasons, which catch clauses match, and which
   // normalize to CaseClauseError and MatchError for rescue.
   // Deps: [:erlang.error/1]
@@ -2244,12 +2282,14 @@ export default class Interpreter {
     }
   }
 
-  // Derives the error message through the transpiled Exception.message/1 -
-  // the same code the server runs - so exceptions with derived messages
-  // (message/1 callbacks) produce identical text on both sides.
+  // Returns the text to show for the exception's message, always a JS string. The
+  // message is derived through the transpiled Exception.message/1 - the same code
+  // the server runs - so exceptions with derived messages (message/1 callbacks)
+  // produce identical text on both sides. Only a message that isn't valid UTF-8
+  // differs: it has U+FFFD for each invalid sequence, which the server keeps.
   // Deps: [Exception.message/1]
   static resolveErrorMessage(struct) {
-    return Bitstring.toText(Elixir_Exception["message/1"](struct));
+    return Bitstring.toDisplayText(Elixir_Exception["message/1"](struct));
   }
 
   // Sets the lambda and the name of a compiled fun made before its code was known, like a restored
@@ -3017,7 +3057,11 @@ export default class Interpreter {
         // error is raised there.
         if (popsFrameOnExit && result instanceof Promise) {
           popsFrameOnExit = false;
-          return result.finally(() => CallStack.pop());
+
+          // A process that waits is switched out by then, so CallStack has the
+          // frames of another one. The frame is popped from its own process's.
+          const frames = CallStack.frames();
+          return result.finally(() => frames.pop());
         }
 
         return result;

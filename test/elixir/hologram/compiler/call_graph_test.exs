@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SerializationUtils
+  alias Hologram.Commons.StringUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -1727,6 +1728,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds an edge from Path.wildcard/2 to every function of the module it gives to :filelib",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      functions = Path.Wildcard.__info__(:functions)
+      assert functions != []
+
+      for {function, arity} <- functions do
+        assert has_edge?(call_graph, {Path, :wildcard, 2}, {Path.Wildcard, function, arity})
+      end
+    end
+
     test "adds the edges of the functions that evaluate Elixir code", %{
       empty_call_graph: call_graph
     } do
@@ -2106,6 +2119,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       refute has_edge?(call_graph, {:lists, :reverse, 2}, callback_call_vertex())
+    end
+
+    test "adds an edge to the callback call vertex from no other vertex", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      vertices =
+        for {from_vertex, to_vertex} <- edges(call_graph),
+            to_vertex == callback_call_vertex(),
+            do: from_vertex
+
+      assert Enum.sort(vertices) == Enum.sort(pausable_ported_erlang_mfas())
     end
 
     test "adds an edge from the option vertex of a ported function's rule to what the port calls",
@@ -5907,6 +5933,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     assert is_list(result)
     assert {{Date, :new, 4}, {Calendar.ISO, :valid_date?, 3}} in result
+    assert {{Path, :wildcard, 2}, {Path.Wildcard, :list_dir, 1}} in result
   end
 
   test "edges/1", %{empty_call_graph: call_graph} do
@@ -5967,6 +5994,75 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert undeclared_deps == []
       assert missing_deps == []
+    end
+  end
+
+  describe "file_system_mfas/0" do
+    # A port missing from the list would run on a page that has no script with the class.
+    test "lists every port that uses the class, directly or through other functions" do
+      erlang_js_dir = Path.join(Reflection.root_dir(), "assets/js/erlang")
+
+      file_ports_js =
+        erlang_js_dir
+        |> Path.join("file.mjs")
+        |> File.read!()
+        |> StringUtils.normalize_newlines()
+
+      ported_functions =
+        ~r"// Start ([a-z_]+)/(\d+)\n"
+        |> Regex.scan(file_ports_js, capture: :all_but_first)
+        |> Enum.map(fn [name, arity] ->
+          {:file, String.to_existing_atom(name), String.to_integer(arity)}
+        end)
+
+      functions_naming_class =
+        Enum.filter(ported_functions, fn {:file, name, arity} ->
+          js = Compiler.get_erlang_function_js(:file, name, arity, erlang_js_dir)
+          js =~ "ERTS.fileSystem"
+        end)
+
+      callers_by_function = Enum.group_by(erlang_mfa_edges(), &elem(&1, 1), &elem(&1, 0))
+
+      # Each round adds the callers of what the round before added, until none is new.
+      functions_using_class =
+        functions_naming_class
+        |> Stream.iterate(fn functions ->
+          callers = Enum.flat_map(functions, &Map.get(callers_by_function, &1, []))
+          Enum.uniq(functions ++ callers)
+        end)
+        |> Stream.chunk_every(2, 1)
+        |> Enum.find_value(fn [functions, next_functions] ->
+          if functions == next_functions, do: functions
+        end)
+
+      ports_using_class =
+        Enum.reject(functions_using_class, fn {_module, name, _arity} ->
+          name
+          |> Atom.to_string()
+          |> String.starts_with?("_")
+        end)
+
+      assert Enum.sort(ports_using_class) == file_system_mfas()
+    end
+
+    # The test above reads the ports of the file module only.
+    test "no other JavaScript file uses the class" do
+      js_dir = Path.join(Reflection.root_dir(), "assets/js")
+
+      files_naming_class =
+        [js_dir, "**", "*.mjs"]
+        |> Path.join()
+        |> Path.wildcard()
+        |> Enum.filter(fn path ->
+          not String.contains?(path, "/node_modules/") and File.read!(path) =~ "ERTS.fileSystem"
+        end)
+        |> Enum.map(&Path.relative_to(&1, js_dir))
+
+      assert files_naming_class == ["erlang/file.mjs"]
+    end
+
+    test "lists only ports that wait for a promise" do
+      assert file_system_mfas() -- waiting_ported_mfas() == []
     end
   end
 
@@ -12741,6 +12837,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.filter(1..2, &reaches?.({Module5, :my_fun, &1})) == [2]
     end
 
+    test "reaches String.to_charlist/1 from the callers of IO.warn/2, but not of IO.warn/1 and IO.warn_once/3",
+         %{full_call_graph: full_call_graph, module_info_plt: module_info_plt} do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {IO, :warn, 1})
+        |> add_edge({Module5, :my_fun, 2}, {IO, :warn, 2})
+        |> add_edge({Module5, :my_fun, 3}, {IO, :warn_once, 3})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {String, :to_charlist, 1} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [2]
+    end
+
     test "reaches String.replace/4 only from the callers of String.replace/3 that can need it", %{
       full_call_graph: full_call_graph,
       module_info_plt: module_info_plt
@@ -16670,5 +16784,20 @@ defmodule Hologram.Compiler.CallGraphTest do
                }
              }
     end
+  end
+
+  test "waiting_ported_mfas/0" do
+    assert waiting_ported_mfas() == [
+             {:file, :altname, 1},
+             {:file, :list_dir, 1},
+             {:file, :list_dir_all, 1},
+             {:file, :read_file, 1},
+             {:file, :read_file, 2},
+             {:file, :read_file_info, 1},
+             {:file, :read_file_info, 2},
+             {:file, :read_link_info, 1},
+             {:file, :read_link_info, 2},
+             {:file, :set_cwd, 1}
+           ]
   end
 end

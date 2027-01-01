@@ -104,6 +104,9 @@ import WaitingCall from "./waiting_call.mjs";
 //    its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block
 //    makes as a block. All of these are used like the ones in 10, but on the BEAM they aren't
 //    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
+// 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
+//    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
+//    block of a compiled function that can pause, and it gets a call stack frame as in 8.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -114,7 +117,8 @@ import WaitingCall from "./waiting_call.mjs";
 // the BEAM gives, and drops everything that holds the process. A process that failed with an error,
 // a throw or an error of the runtime logs a crash report (see logCrash()). One that returned, failed with an exit
 // or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
-// the error.
+// the error. Only that error has its report built (see HologramBoxedError), as nobody reads the one of
+// any other process.
 //
 // link() links two processes, and a process that ends sends each process it's linked to an exit
 // signal with its exit reason. exitSignal() sends one directly. What a signal does, as on the BEAM:
@@ -288,7 +292,9 @@ import WaitingCall from "./waiting_call.mjs";
 // Hologram.JSError with the stacktrace of the wait. A boxed error keeps the stacktrace it has already,
 // and an error of the runtime fails the process. A message doesn't end the wait and stays in the
 // mailbox. A promise that settles once the wait is over, because the process has ended or reset()
-// dropped it, does nothing.
+// dropped it, does nothing. Scheduler.awaitTerm(promise, next) is the same for a promise of the
+// runtime's own that gives a term. It doesn't box the value, and an error that isn't a boxed one fails
+// the process.
 //
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process. A call from JS outside the
@@ -905,31 +911,106 @@ function frameMarker(stack) {
 }
 
 // The text a crash report gives for a boxed error, in the format of Elixir's Logger. A throw nobody
-// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw.
+// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw. The text is worked
+// out here, outside the process, as the server's Logger does, so it's read from a new error: the thrown
+// one can have parts that were worked out inside the process.
 function formatCrash(error) {
-  try {
-    const reported =
-      Type.atomToString(error.kind) === "throw"
-        ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          new HologramBoxedError(nocatchReason(error.value))
-        : error;
+  const isThrow = Type.atomToString(error.kind) === "throw";
+  const {stacktrace} = error;
+  const previous = HologramBoxedError.deferring;
 
-    return Interpreter.formatBoxedError({
+  // Nobody reads the report of the new error, or of one raised while the text is worked out.
+  HologramBoxedError.deferring = true;
+
+  try {
+    const reported = HologramBoxedError.underived(
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      type: reported.type,
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      text: reported.text,
-      // Without the limit of crashStacktrace(), but empty in the same case.
-      stacktrace: globalThis.Hologram.config.stacktraces
-        ? error.stacktrace
-        : Type.list(),
-    });
-  } catch {
-    // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
-    // stop the loop, so the report gives what the error already says about itself.
+      isThrow ? nocatchReason(error.value) : error.value,
+    );
+
+    reported.stacktrace = stacktrace;
+    reported.maxTraceDepth = error.maxTraceDepth;
+    reported.rederive();
+
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    return `** (${error.type}) ${error.text}`;
+    const {type, text} = reported;
+
+    try {
+      return Interpreter.formatBoxedError({
+        type,
+        text,
+        // Without the limit of crashStacktrace(), but empty in the same case.
+        stacktrace: globalThis.Hologram.config.stacktraces
+          ? stacktrace
+          : Type.list(),
+      });
+    } catch {
+      // Formatting the stacktrace runs transpiled Elixir, which can raise on a term that resists it.
+      return `** (${type}) ${text}`;
+    }
+  } finally {
+    HologramBoxedError.deferring = previous;
   }
+}
+
+// The awaitPromise() and awaitTerm() of the scheduler. subscribe() is called with wake(), and makes the
+// promise call it once with a function that gives the term, or throws. That function is called when the
+// process runs again, so its errors are thrown to the continuations.
+function awaitSettled(next, subscribe) {
+  if (!canPause()) {
+    raiseCantPause("wait for a promise");
+  }
+
+  const process = state.process;
+
+  // Tells this wait from a later one of the same process.
+  const token = {};
+
+  // What the first call of wake() was given when it came before the process waits.
+  let early = null;
+  let isWaiting = false;
+
+  const wake = (takeValue) => {
+    if (!isWaiting) {
+      early ??= takeValue;
+      return;
+    }
+
+    if (process.awaiting !== token) {
+      return;
+    }
+
+    process.next = (stack) => {
+      // On the stack while something can throw, so that a continuation that catches errors has its
+      // label, and a frame marker pops its frame.
+      stack.push(next);
+      return finishPlainCall(takeValue());
+    };
+
+    Scheduler.resume(process);
+  };
+
+  // Before the process is marked, so a then() that throws does it while the process still runs.
+  try {
+    subscribe(wake);
+  } catch (error) {
+    // As with await in JS, what then() throws after it called back changes nothing. An exit signal
+    // and an error of the runtime still go on.
+    if (early === null || !HologramBoxedError.is(error)) {
+      throw error;
+    }
+  }
+
+  const paused = Scheduler.pause(next);
+  process.awaiting = token;
+  isWaiting = true;
+
+  // A promise's own then() can call back before it returns.
+  if (early !== null) {
+    wake(early);
+  }
+
+  return paused;
 }
 
 // Calls the lambda of a compiled fun that Interpreter.canCallFun() accepted with the args. The
@@ -1221,9 +1302,9 @@ function pauseTimers(process) {
   process.receiveTimer?.pause(now);
 }
 
-// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with. An
-// exit signal gives an exit error with its reason, since a ProcessExit isn't reported when nothing
-// catches it.
+// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with,
+// which runProcess() has settled. An exit signal gives an exit error with its reason, since a
+// ProcessExit isn't reported when nothing catches it.
 function processOutcome(process) {
   switch (process.status) {
     case "done":
@@ -1254,8 +1335,9 @@ function runAppJs(fn) {
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
 //
 // The deferring flag is on while the blocks run (see HologramBoxedError), so an error that a
-// continuation catches doesn't build its report. It's written directly in the finally block, since a
-// call there could overflow the JS stack and leave it on.
+// continuation catches doesn't build its report. Neither does the error thrown here: the caller
+// settles it when somebody gets it. The flag is written directly in the finally block, since a call
+// there could overflow the JS stack and leave it on.
 function runBlocks(process, block, base) {
   const stack = process.stack;
   const previousDeferring = HologramBoxedError.deferring;
@@ -1276,7 +1358,7 @@ function runBlocks(process, block, base) {
         block = unwind(process, error, base);
 
         if (block === null) {
-          throw HologramBoxedError.settle(error, previousDeferring);
+          throw error;
         }
       }
     }
@@ -1321,10 +1403,10 @@ function runProcess(process) {
     process.next = null;
     process.status = "running";
 
-    // The loop runs with the deferring flag off, so an error thrown here has its report built, and
-    // the crash log can read it. An error whose report can't be built is already replaced by what
-    // building it raised. Only start() can be called with the flag on, and then the code that turned it
-    // on builds the report.
+    // The error of a process made by start() gets its report here, since its caller gets the error. It's
+    // built while the process is switched in, as message/1 can read what belongs to the process, and
+    // before failProcess(), as code in it can catch errors only while the process is running. When
+    // start() was called with the deferring flag on, the code that turned it on builds the report.
     try {
       const returned = runBlocks(process, block, 0);
 
@@ -1337,6 +1419,14 @@ function runProcess(process) {
         );
       }
     } catch (error) {
+      if (process.onEnd !== null) {
+        try {
+          HologramBoxedError.settleEnding(error, HologramBoxedError.deferring);
+        } catch {
+          // JS code changed the error so that it can't be read. The process has to end all the same.
+        }
+      }
+
       failProcess(process, error);
     }
 
@@ -1628,41 +1718,7 @@ export default class Scheduler {
   // app's JS throws in the promise's own then() or while the value is boxed. The block returns what
   // this returns. Raises in the root process and in a call from JS, which can't wait.
   static awaitPromise(promise, next) {
-    if (!canPause()) {
-      raiseCantPause("wait for a promise");
-    }
-
-    const process = state.process;
-
-    // Tells this wait from a later one of the same process.
-    const token = {};
-
-    // What the first call of wake() was given when it came before the process waits.
-    let early = null;
-    let isWaiting = false;
-
-    const wake = (takeValue) => {
-      if (!isWaiting) {
-        early ??= takeValue;
-        return;
-      }
-
-      if (process.awaiting !== token) {
-        return;
-      }
-
-      process.next = (stack) => {
-        // On the stack while something can throw, so that a continuation that catches errors has its
-        // label, and a frame marker pops its frame.
-        stack.push(next);
-        return finishPlainCall(takeValue());
-      };
-
-      Scheduler.resume(process);
-    };
-
-    // Before the process is marked, so a then() that throws does it while the process still runs.
-    try {
+    return awaitSettled(next, (wake) =>
       runAppJs(() =>
         promise.then(
           (value) => wake(() => runAppJs(() => JsInterop.box(value))),
@@ -1671,25 +1727,22 @@ export default class Scheduler {
               throw JsError.wrap(error);
             }),
         ),
-      );
-    } catch (error) {
-      // As with await in JS, what then() throws after it called back changes nothing. An exit signal
-      // and an error of the runtime still go on.
-      if (early === null || !HologramBoxedError.is(error)) {
-        throw error;
-      }
-    }
+      ),
+    );
+  }
 
-    const paused = Scheduler.pause(next);
-    process.awaiting = token;
-    isWaiting = true;
-
-    // A promise's own then() can call back before it returns.
-    if (early !== null) {
-      wake(early);
-    }
-
-    return paused;
+  // For blocks: awaitPromise() for a promise of the runtime's own that gives a term, which goes to x[0]
+  // as it is. What it's rejected with is thrown as it is too.
+  static awaitTerm(promise, next) {
+    return awaitSettled(next, (wake) =>
+      promise.then(
+        (term) => wake(() => term),
+        (error) =>
+          wake(() => {
+            throw error;
+          }),
+      ),
+    );
   }
 
   // The entry block of Task.await/1: makes the process wait for the promise of the task, and returns its
@@ -1766,6 +1819,9 @@ export default class Scheduler {
       }
 
       return x[0];
+    } catch (error) {
+      // runBlocks() has put the flag back.
+      throw HologramBoxedError.settle(error, HologramBoxedError.deferring);
     } finally {
       // Near the JS stack limit the unwinding can overflow too, which leaves entries of the call
       // behind. No function is called before both stacks are cut, since that could overflow as well.
@@ -2163,6 +2219,22 @@ export default class Scheduler {
       serial,
       NodeTable.clientCreation,
     ]);
+  }
+
+  // Makes the entry block of a port that waits: a JS function that takes terms and returns a
+  // promise of a term. The process waits for the promise. In code that can't wait it raises an error
+  // that names the port, before it calls the port, so the port changes nothing then.
+  static portEntry(moduleExName, functionName, arity, port) {
+    return (stack) => {
+      if (!canPause()) {
+        Interpreter.raisePortCantWaitError(moduleExName, functionName, arity);
+      }
+
+      // The port runs before the pop, so an error it throws finds the caller's continuation.
+      const promise = port(...state.x.slice(0, arity));
+
+      return Scheduler.awaitTerm(promise, stack.pop());
+    };
   }
 
   // The number of live processes: the root process, the standard output devices and the spawned ones.

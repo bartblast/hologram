@@ -22,6 +22,7 @@ registerWebApis();
 describe("BootData", () => {
   const fieldNames = [
     "assetManifest",
+    "buildDigest",
     "chunksDigest",
     "csrfToken",
     "identityTag",
@@ -39,6 +40,7 @@ describe("BootData", () => {
   const bootDataJson = (instanceId) =>
     JSON.stringify({
       assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
+      buildDigest: "my_build_digest",
       chunks: ["CCCCCCCC"],
       chunksDigest: "my_chunks_digest",
       csrfToken: "my_csrf_token",
@@ -182,6 +184,7 @@ describe("BootData", () => {
         "hologram/runtime.js": "/hologram/runtime-AAAA.js",
       });
 
+      assert.equal(globalThis.Hologram.buildDigest, "my_build_digest");
       assert.equal(globalThis.Hologram.chunksDigest, "my_chunks_digest");
       assert.equal(globalThis.Hologram.csrfToken, "my_csrf_token");
       assert.equal(globalThis.Hologram.identityTag, "my_identity_tag");

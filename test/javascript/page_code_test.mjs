@@ -10,7 +10,9 @@ import {
 } from "./support/helpers.mjs";
 
 import BackForward from "../../assets/js/back_forward.mjs";
+import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
+import Inspector from "../../assets/js/inspector.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -25,25 +27,30 @@ describe("PageCode", () => {
   const pageModule = Type.alias("Hologram.Test.Fixtures.PageCodePage");
 
   let originalAssetManifest,
+    originalBuildDigest,
     originalChunkDigests,
     originalChunksDigest,
     originalFailureHandler,
     originalMountedChunkDigests,
+    originalPageBuild,
     originalSharedPageCodeDigests;
 
   // The tests set the statuses and paths of scripts and the digests the mount waits for, and all of
   // them are shared with the other test files.
   beforeEach(() => {
     originalAssetManifest = globalThis.Hologram.assetManifest;
+    originalBuildDigest = globalThis.Hologram.buildDigest;
     originalChunkDigests = PageCode.chunkDigests;
     originalChunksDigest = globalThis.Hologram.chunksDigest;
     originalFailureHandler = ScriptRegistry.failureHandler;
 
     originalMountedChunkDigests = PageCode.mountedChunkDigests;
+    originalPageBuild = PageCode.pageBuild;
     originalSharedPageCodeDigests = ScriptRegistry.sharedPageCodeDigests;
 
     PageCode.chunkDigests = new Set();
     PageCode.mountedChunkDigests = new Map();
+    PageCode.pageBuild = null;
     ScriptRegistry.sharedPageCodeDigests = new Set();
 
     ScriptRegistry.failureHandler = (digest) =>
@@ -52,9 +59,11 @@ describe("PageCode", () => {
 
   afterEach(() => {
     globalThis.Hologram.assetManifest = originalAssetManifest;
+    globalThis.Hologram.buildDigest = originalBuildDigest;
     PageCode.chunkDigests = originalChunkDigests;
     globalThis.Hologram.chunksDigest = originalChunksDigest;
     PageCode.mountedChunkDigests = originalMountedChunkDigests;
+    PageCode.pageBuild = originalPageBuild;
     ScriptRegistry.failureHandler = originalFailureHandler;
     ScriptRegistry.sharedPageCodeDigests = originalSharedPageCodeDigests;
 
@@ -94,6 +103,43 @@ describe("PageCode", () => {
     });
   };
 
+  // Both digests of the build of the last page the server described are read the same way.
+  const itReadsPageBuildDigest = (method, field) => {
+    it("returns the document's digest before a navigation", () => {
+      globalThis.Hologram[field] = "document_digest";
+
+      assert.equal(PageCode[method](), "document_digest");
+    });
+
+    it("is null before a navigation when the boot data brought none", () => {
+      globalThis.Hologram[field] = undefined;
+
+      assert.isNull(PageCode[method]());
+    });
+
+    it("returns the digest of the last payload taken, also one of an older build", () => {
+      globalThis.Hologram[field] = "document_digest";
+
+      PageCode.takePageBuild({[field]: "newer_digest"});
+      assert.equal(PageCode[method](), "newer_digest");
+
+      PageCode.takePageBuild({[field]: "document_digest"});
+      assert.equal(PageCode[method](), "document_digest");
+    });
+
+    it("is null after a payload that names none", () => {
+      globalThis.Hologram[field] = "document_digest";
+
+      PageCode.takePageBuild({});
+
+      assert.isNull(PageCode[method]());
+    });
+  };
+
+  describe("buildDigest()", () => {
+    itReadsPageBuildDigest("buildDigest", "buildDigest");
+  });
+
   it("chunkBundlePath()", () => {
     assert.equal(
       PageCode.chunkBundlePath("AAAAAAAA"),
@@ -104,6 +150,17 @@ describe("PageCode", () => {
   describe("chunksDigest()", () => {
     it("returns the digest the boot data brought", () => {
       globalThis.Hologram.chunksDigest = "my_chunks_digest";
+
+      assert.equal(PageCode.chunksDigest(), "my_chunks_digest");
+    });
+
+    it("is still the document's after a navigation", () => {
+      globalThis.Hologram.chunksDigest = "my_chunks_digest";
+
+      PageCode.takePageBuild({
+        buildDigest: "other_build_digest",
+        chunksDigest: "other_chunks_digest",
+      });
 
       assert.equal(PageCode.chunksDigest(), "my_chunks_digest");
     });
@@ -180,6 +237,22 @@ describe("PageCode", () => {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.equal(globalThis.Hologram.sync.type, Type);
       assert.isUndefined(globalThis.Hologram.pendingDataModel);
+    });
+
+    // The rest of what the scripts take is in the statement each of them starts with (see @script_deps
+    // in lib/hologram/compiler.ex).
+    it("hands over the classes that a single script takes", async () => {
+      stubReadyState("interactive");
+
+      const define = sinon.stub();
+      globalThis.Hologram.pendingDataModel = define;
+
+      await PageCode.defineDataModel();
+
+      sinon.assert.calledOnceWithExactly(
+        define,
+        sinon.match({DroppedFileRegistry, Inspector}),
+      );
     });
 
     // A bundle that ran before the document finished loading has left its function behind.
@@ -628,6 +701,10 @@ describe("PageCode", () => {
       PageCode.pageBundlePath(pageModule, "AAAAAAAA"),
       "/hologram/page-Hologram.Test.Fixtures.PageCodePage-AAAAAAAA.js",
     );
+  });
+
+  describe("pageChunksDigest()", () => {
+    itReadsPageBuildDigest("pageChunksDigest", "chunksDigest");
   });
 
   describe("requestChunks()", () => {

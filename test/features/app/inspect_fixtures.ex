@@ -1,5 +1,5 @@
-# The structs the inspect page prints in the browser. No fields are in alphabetical order, so a text
-# with them in the order of defstruct can't come from sorted keys.
+# The structs the inspect and processes pages use in the browser. No fields are in alphabetical
+# order, so a text with them in the order of defstruct can't come from sorted keys.
 
 defmodule HologramFeatureTests.InspectFixtures.DerivedStruct do
   @derive {Inspect, except: [:secret]}
@@ -18,6 +18,10 @@ defmodule HologramFeatureTests.InspectFixtures.RaisingStruct do
   defstruct [:value]
 end
 
+defmodule HologramFeatureTests.InspectFixtures.ThrowingStruct do
+  defstruct [:value]
+end
+
 defimpl Inspect, for: HologramFeatureTests.InspectFixtures.ImplementedStruct do
   import Inspect.Algebra
 
@@ -29,5 +33,11 @@ end
 defimpl Inspect, for: HologramFeatureTests.InspectFixtures.RaisingStruct do
   def inspect(_struct, _opts) do
     raise ArgumentError, "my message"
+  end
+end
+
+defimpl Inspect, for: HologramFeatureTests.InspectFixtures.ThrowingStruct do
+  def inspect(_struct, _opts) do
+    throw(:my_failure)
   end
 end

@@ -503,20 +503,6 @@ describe("ActionLock", () => {
       assert.deepStrictEqual(asyncPorts.sort(), listed.sort());
     });
 
-    it("has no port that is itself an async function", () => {
-      const asyncFunctionPorts = portModuleNames().flatMap((moduleName) =>
-        Object.entries(globalThis[moduleName])
-          .filter(
-            ([key, value]) =>
-              !key.includes("@async/") &&
-              value?.constructor?.name === "AsyncFunction",
-          )
-          .map(([key, _value]) => `${moduleName}.${key}`),
-      );
-
-      assert.deepStrictEqual(asyncFunctionPorts, []);
-    });
-
     for (const [name, args] of Object.entries(helpers)) {
       it(`Interpreter.${name}() settles within microtasks`, async () => {
         assert.equal(

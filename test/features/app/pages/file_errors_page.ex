@@ -29,13 +29,9 @@ defmodule HologramFeatureTests.FileErrorsPage do
 
   def action(:expand_path, _params, component) do
     result =
-      try do
-        "my_dir/my_file.txt"
-        |> wrap_term()
-        |> Path.expand()
-      rescue
-        error in File.Error -> "File.Error: " <> File.Error.message(error)
-      end
+      "my_dir/my_file.txt"
+      |> wrap_term()
+      |> Path.expand()
 
     put_state(component, :result, result)
   end
