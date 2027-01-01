@@ -702,6 +702,25 @@ defmodule Hologram.Compiler.CallGraphTest do
     |> Enum.sort()
   end
 
+  # What list_reached_ported_mfas/2 lists for the given modules, all of them built.
+  defp reached_ported_mfas(modules) do
+    modules
+    |> reach_full()
+    |> reached_ported_mfas(modules)
+  end
+
+  # Walks the call graph for the pages and for the chunks, the way the compile task does, and lists the
+  # reached ported functions.
+  defp reached_ported_mfas(call_graph, modules) do
+    build_modules = &reach_build(call_graph, modules, &1)
+    components = for {module, {%{component?: true}, _functions}} <- modules, do: module
+
+    build_reach(call_graph, build_modules)
+    chunk_reach = build_chunk_reach(call_graph, [ReachTest.Page], components, build_modules)
+
+    list_reached_ported_mfas(call_graph, chunk_reach)
+  end
+
   # The chunk MFAs of reach_modules/0 with the given modules, where the runtime holds a shared function
   # and, behind it, two that aren't shared.
   defp list_chunk_mfas_with_unshared(client_protocols, modules) do
@@ -10631,6 +10650,115 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "list_reached_ported_mfas/2" do
+    test "lists a ported function that reached client code calls" do
+      modules = reach_modules_with_server_calls([], [{Code, :ensure_compiled, 1}])
+
+      assert {Code, :ensure_compiled, 1} in reached_ported_mfas(modules)
+    end
+
+    test "leaves out a ported function that only unreached code calls" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Unreached2,
+          {%{}, [{:fun, 0, [{Code, :ensure_compiled, 1}]}]}
+        )
+
+      call_graph = reach_full(modules)
+
+      assert has_edge?(call_graph, {ReachTest.Unreached2, :fun, 0}, {Code, :ensure_compiled, 1})
+      refute {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "leaves out a ported function that only server code calls" do
+      modules = reach_modules_with_server_calls([{Code, :ensure_compiled, 1}])
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page])
+
+      assert {ReachTest.Server, :load, 0} in reach_state(call_graph).server_vertices
+      refute {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "leaves out a ported function that only a server-only function client code reaches calls" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{Hologram.DB, :sql, 3}])
+        |> Map.put(Hologram.DB, {%{}, [{:sql, 3, [{Code, :ensure_compiled, 1}]}]})
+
+      call_graph = reach_full(modules)
+      result = reached_ported_mfas(call_graph, modules)
+
+      assert {Hologram.DB, :sql, 3} in reach_state(call_graph).reached_vertices
+      refute {Code, :ensure_compiled, 1} in result
+    end
+
+    test "leaves out a ported function that only another ported function calls" do
+      modules =
+        []
+        |> reach_modules_with_server_calls([{Code, :ensure_compiled, 1}])
+        |> Map.put(Code, {%{}, [{:ensure_compiled, 1, [{Task, :await, 1}]}]})
+
+      call_graph = reach_full(modules)
+      result = reached_ported_mfas(call_graph, modules)
+
+      assert has_edge?(call_graph, {Code, :ensure_compiled, 1}, {Task, :await, 1})
+      assert {Code, :ensure_compiled, 1} in result
+      refute {Task, :await, 1} in result
+    end
+
+    test "lists a ported function that reached client code calls through a gated call" do
+      caller = {ReachTest.Page, :template, 0}
+      gated_call = gated_call_vertex(:pretty_print, caller, {Code, :ensure_compiled, 1})
+
+      modules = reach_modules()
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      add_edges(call_graph, [{caller, gated_call}, {gated_call, {Code, :ensure_compiled, 1}}])
+
+      assert {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "lists a ported function that only the code of a chunk calls" do
+      modules =
+        Map.put(
+          reach_modules(),
+          ReachTest.Proto.TypeB,
+          reach_impl(ReachTest.TypeB, [{Code, :ensure_compiled, 1}])
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+
+      refute {ReachTest.Proto.TypeB, :fun, 1} in reach_state(call_graph).reached_vertices
+      assert {Code, :ensure_compiled, 1} in reached_ported_mfas(call_graph, modules)
+    end
+
+    test "lists the ported functions among the runtime's entries, which need no caller" do
+      modules = reach_modules()
+      call_graph = reach_full(modules)
+      result = reached_ported_mfas(call_graph, modules)
+
+      assert list_callers(call_graph, [{Macro, :inspect_atom, 3}]) == MapSet.new()
+      assert {Macro, :inspect_atom, 3} in result
+
+      # The entries that aren't ported are left out.
+      assert result -- manually_ported_elixir_mfas() == []
+    end
+
+    test "sorts the functions and lists each once" do
+      result =
+        []
+        |> reach_modules_with_server_calls([{Task, :await, 1}, {Code, :ensure_compiled, 1}])
+        |> Map.put(
+          ReachTest.Layout,
+          {%{component?: true}, [{:template, 0, [{Code, :ensure_compiled, 1}]}]}
+        )
+        |> reached_ported_mfas()
+
+      assert {Task, :await, 1} in result
+      assert result == Enum.sort(result)
+      assert result == Enum.uniq(result)
+    end
+  end
+
   describe "list_runtime_entry_mfas/0" do
     test "returns the MFAs used by the client runtime, pages and components" do
       result = list_runtime_entry_mfas()
@@ -10639,6 +10767,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {String.Chars, :to_string, 1} in result
 
       assert {Hologram.Router.Helpers, :page_path, 1} in result
+
+      # Called through a global by the interpreter and by the port of :logger.
+      assert {Exception, :format_stacktrace, 1} in result
 
       # What the model and the entity port reach through a module proxy, which no client-reachable
       # code names for the compiler to follow.
@@ -10749,6 +10880,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       bundle_runtime_mfas: result
     } do
       ported_mfas = [
+        {Exception, :format_stacktrace, 1},
         {FunctionClauseError, :message, 1},
         {IO, :warn, 1},
         {Kernel, :inspect, 2},

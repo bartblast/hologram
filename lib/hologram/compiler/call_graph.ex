@@ -1436,6 +1436,8 @@ defmodule Hologram.Compiler.CallGraph do
     ],
     interpreter_class: [
       {Enum, :to_list, 1},
+      # Renders the stacktrace of an uncaught error, for :logger too.
+      {Exception, :format_stacktrace, 1},
       {Macro, :inspect_atom, 3},
       # Interpreter.applySync, the apply/3 of compiled code outside waiting code.
       {:erlang, :apply, 3},
@@ -2916,6 +2918,53 @@ defmodule Hologram.Compiler.CallGraph do
     else
       reach
     end
+  end
+
+  @doc """
+  Lists the manually ported Elixir functions the client code of the app can call, sorted: the ones among
+  the runtime's entries (see `list_runtime_entry_mfas/0`), and the ones with a caller that the client
+  walk of build_reach/2 or of build_chunk_reach/4 reached. What only server code calls doesn't count, and
+  neither do the calls a server-only function makes (see `server_only_mfas/1`), since the client code
+  that reaches one never runs its body.
+
+  Takes what build_chunk_reach/4 returned, and reads the reach build_reach/2 kept, so both must have
+  walked the graph since it last changed. The graph must still hold the ported functions (see
+  `remove_manually_ported_mfas/1`).
+
+  A ported function that only another ported one calls isn't listed: the walks don't go through ported
+  functions, and the JavaScript of the one imports that of the other.
+  """
+  @spec list_reached_ported_mfas(t, chunk_reach) :: [mfa]
+  def list_reached_ported_mfas(%{pid: pid} = call_graph, chunk_reach) do
+    # The chunks' reach is compared outside the agent, so that it isn't copied there.
+    calls =
+      Agent.get(
+        pid,
+        fn %{graph: graph, reach: reach} ->
+          for ported_mfa <- @manually_ported_elixir_mfas,
+              {from_vertex, _ported_mfa} <- Digraph.incoming_edges(graph, ported_mfa) do
+            caller = calling_vertex(from_vertex)
+            {ported_mfa, caller, MapSet.member?(reach.reached_vertices, caller)}
+          end
+        end,
+        :infinity
+      )
+
+    chunk_vertices = chunk_reach.reach.reached_vertices
+    server_only_mfas = server_only_mfas(call_graph)
+
+    called_mfas =
+      for {ported_mfa, caller, reached?} <- calls,
+          reached? or MapSet.member?(chunk_vertices, caller),
+          not MapSet.member?(server_only_mfas, caller) do
+        ported_mfa
+      end
+
+    list_runtime_entry_mfas()
+    |> Enum.filter(&(&1 in @manually_ported_elixir_mfas))
+    |> Enum.concat(called_mfas)
+    |> Enum.uniq()
+    |> Enum.sort()
   end
 
   @doc """

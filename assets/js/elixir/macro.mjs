@@ -2,6 +2,7 @@
 
 import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
+import ManuallyPortedElixirStringTokenizer from "./string/tokenizer.mjs";
 import Type from "../type.mjs";
 
 // The operators and special forms the server quotes only as the name of a remote call.
@@ -28,7 +29,9 @@ const classify = (name) => {
   if (OPERATORS.has(name)) return "identifier";
   if (Inspector.isAliasName(name)) return "alias";
 
-  const result = Elixir_String_Tokenizer["tokenize/1"](Type.charlist(name));
+  const result = ManuallyPortedElixirStringTokenizer["tokenize/1"](
+    Type.charlist(name),
+  );
 
   // An error, or a name with characters left after the identifier
   if (
