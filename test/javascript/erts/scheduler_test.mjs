@@ -14180,9 +14180,11 @@ describe("Scheduler", () => {
     const pausing = pausable(pauser);
 
     let process;
+    let onDroppedMessage;
 
     beforeEach(() => {
-      process = Scheduler.createResident();
+      onDroppedMessage = sinon.spy();
+      process = Scheduler.createResident(onDroppedMessage);
     });
 
     // Awaits the promise, which has to be rejected, and returns the error.
@@ -14253,7 +14255,7 @@ describe("Scheduler", () => {
 
       it("raises when busy", () => {
         const error = thrownBy(() =>
-          Scheduler.start(() => Scheduler.createResident(), []),
+          Scheduler.start(() => Scheduler.createResident(onDroppedMessage), []),
         );
 
         assert.instanceOf(error, HologramInterpreterError);
@@ -14869,6 +14871,403 @@ describe("Scheduler", () => {
           HologramInterpreterError,
           "can't run a function in a process that is exited, not idle",
         );
+      });
+    });
+
+    describe("dropped messages", () => {
+      const message1 = Type.atom("my_message_1");
+      const message2 = Type.atom("my_message_2");
+
+      const droppedMessages = () =>
+        onDroppedMessage.args.map(([message]) => message);
+
+      function assertNotReceived() {
+        assert.isUndefined(
+          Scheduler.runIn(process, () => Scheduler.peekMessage(), []),
+        );
+      }
+
+      it("reports the ones left at the end of a turn, once the loop has ended", () => {
+        const seen = [];
+
+        onDroppedMessage = sinon.spy(() =>
+          seen.push([
+            Scheduler.isBusy(),
+            Scheduler.current().pid,
+            process.status,
+          ]),
+        );
+
+        process = Scheduler.createResident(onDroppedMessage);
+
+        Scheduler.runIn(process, () => {
+          Scheduler.send(process.pid, message1);
+          Scheduler.send(process.pid, message2);
+        }, []);
+
+        assert.deepStrictEqual(droppedMessages(), [message1, message2]);
+
+        assert.deepStrictEqual(seen, [
+          [false, ERTS.INIT_PID, "idle"],
+          [false, ERTS.INIT_PID, "idle"],
+        ]);
+
+        assertNotReceived();
+        sinon.assert.calledTwice(onDroppedMessage);
+      });
+
+      it("doesn't report a message that the turn received", async () => {
+        const promise = Scheduler.runIn(
+          process,
+          pausable(receiver((term) => term === message2)),
+          [],
+        );
+
+        Scheduler.send(process.pid, message1);
+        Scheduler.send(process.pid, message2);
+        await promise;
+
+        assert.deepStrictEqual(droppedMessages(), [message1]);
+      });
+
+      it("reports the ones left by a turn that stopResident() was called in", () => {
+        Scheduler.runIn(process, () => {
+          Scheduler.send(process.pid, message1);
+          Scheduler.stopResident(process, reason);
+        }, []);
+
+        assertEnded("exited", reason);
+        assert.deepStrictEqual(droppedMessages(), [message1]);
+      });
+
+      it("doesn't report the ones left by a turn that fails", async () => {
+        assert.throws(() =>
+          Scheduler.runIn(process, () => {
+            Scheduler.send(process.pid, message1);
+            throw new Error("my error");
+          }, []),
+        );
+
+        await nextMacrotask();
+
+        sinon.assert.notCalled(onDroppedMessage);
+        assert.isNull(process.onDroppedMessage);
+      });
+
+      it("reports the ones sent while idle in a microtask, in order", async () => {
+        const ref = ERTS.uniqueReference();
+        const name = Type.atom("my_name");
+        Scheduler.alias(process, ref, "explicit_unalias", false);
+        Scheduler.register(name, process);
+
+        Scheduler.send(process.pid, message1);
+        Scheduler.sendToAlias(ref, message2);
+        Scheduler.sendToName(name, reason);
+
+        sinon.assert.notCalled(onDroppedMessage);
+        await nextMacrotask();
+
+        assert.deepStrictEqual(droppedMessages(), [message1, message2, reason]);
+        assertNotReceived();
+      });
+
+      it("reports one sent by another process while idle once the loop has ended", () => {
+        Scheduler.spawn(() => {
+          Scheduler.send(process.pid, message1);
+          sinon.assert.notCalled(onDroppedMessage);
+          return state.stack.pop();
+        }, []);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(droppedMessages(), [message1]);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("reports one sent while idle also when the process ends before the report", async () => {
+        Scheduler.send(process.pid, message1);
+        Scheduler.stopResident(process, reason);
+        await nextMacrotask();
+
+        assert.deepStrictEqual(droppedMessages(), [message1]);
+      });
+
+      it("reports the DOWN of a monitor that fires while idle", async () => {
+        const target = spawnWaiting(pauser);
+        const ref = ERTS.uniqueReference();
+
+        Scheduler.runIn(
+          process,
+          () =>
+            Scheduler.monitor(
+              process,
+              target,
+              ref,
+              Type.atom("process"),
+              target.pid,
+            ),
+          [],
+        );
+
+        Scheduler.exitSignal(ERTS.INIT_PID, target, reason, "exit");
+        await nextMacrotask();
+
+        assert.deepStrictEqual(droppedMessages(), [
+          Type.tuple([
+            Type.atom("DOWN"),
+            ref,
+            Type.atom("process"),
+            target.pid,
+            reason,
+          ]),
+        ]);
+
+        assertNotReceived();
+      });
+
+      it("reports the EXIT of a linked process when it traps exits", async () => {
+        process.trapExit = true;
+        const linked = spawnLinked();
+
+        Scheduler.exitSignal(ERTS.INIT_PID, linked, reason, "exit");
+        await nextMacrotask();
+
+        assertIdle();
+
+        assert.deepStrictEqual(droppedMessages(), [
+          Type.tuple([Type.atom("EXIT"), linked.pid, reason]),
+        ]);
+
+        assertNotReceived();
+      });
+
+      it("reports the message of a timer that fires while idle", async () => {
+        Scheduler.runIn(
+          process,
+          () =>
+            Scheduler.startTimer(
+              ERTS.uniqueReference(),
+              process.pid,
+              message1,
+              performance.now() + 1,
+            ),
+          [],
+        );
+
+        sinon.assert.notCalled(onDroppedMessage);
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        assert.deepStrictEqual(droppedMessages(), [message1]);
+        assertNotReceived();
+      });
+
+      it("doesn't report the ones left by a turn that an exit signal ends", async () => {
+        const promise = Scheduler.runIn(process, pausing, []);
+        Scheduler.send(process.pid, message1);
+        Scheduler.exitSignal(ERTS.INIT_PID, process, kill, "exit");
+
+        assertExit(await rejectionOf(promise), Type.atom("killed"));
+        sinon.assert.notCalled(onDroppedMessage);
+      });
+
+      it("reports a message that the function itself makes another process drop", () => {
+        const other = Scheduler.createResident(() =>
+          Scheduler.send(process.pid, message2),
+        );
+
+        Scheduler.runIn(other, () => Scheduler.send(other.pid, message1), []);
+
+        assert.deepStrictEqual(droppedMessages(), [message2]);
+      });
+
+      it("keeps the order when the function runs another turn, and ends each report before the next", () => {
+        const log = [];
+
+        onDroppedMessage = sinon.spy((message) => {
+          log.push(["start", message]);
+
+          if (message === message1) {
+            Scheduler.runIn(
+              process,
+              () => Scheduler.send(process.pid, reason),
+              [],
+            );
+          }
+
+          log.push(["end", message]);
+        });
+
+        process = Scheduler.createResident(onDroppedMessage);
+
+        Scheduler.runIn(process, () => {
+          Scheduler.send(process.pid, message1);
+          Scheduler.send(process.pid, message2);
+        }, []);
+
+        assert.deepStrictEqual(log, [
+          ["start", message1],
+          ["end", message1],
+          ["start", message2],
+          ["end", message2],
+          ["start", reason],
+          ["end", reason],
+        ]);
+      });
+
+      it("stops when the function calls reset(), and reports later messages again", async () => {
+        onDroppedMessage = sinon.spy(() => Scheduler.reset());
+        process = Scheduler.createResident(onDroppedMessage);
+
+        Scheduler.send(process.pid, message1);
+        Scheduler.send(process.pid, message2);
+        await nextMacrotask();
+
+        assert.deepStrictEqual(droppedMessages(), [message1]);
+
+        process = Scheduler.createResident(onDroppedMessage);
+        Scheduler.send(process.pid, reason);
+        await nextMacrotask();
+
+        assert.deepStrictEqual(droppedMessages(), [message1, reason]);
+      });
+
+      it("still returns a promise from a call that paused when the function ends its process", async () => {
+        const other = Scheduler.createResident(() =>
+          Scheduler.exitSignal(ERTS.INIT_PID, process, kill, "exit"),
+        );
+
+        const promise = Scheduler.runIn(
+          process,
+          pausable(() => {
+            Scheduler.send(other.pid, message1);
+            return Scheduler.pause(identity);
+          }),
+          [],
+        );
+
+        assertEnded("exited", Type.atom("killed"));
+        assertExit(await rejectionOf(promise), Type.atom("killed"));
+      });
+
+      it("calls the function with the deferring flag off, and puts the flag back", () => {
+        const seen = [];
+
+        process = Scheduler.createResident(() =>
+          seen.push(HologramBoxedError.deferring),
+        );
+
+        HologramBoxedError.deferring = true;
+
+        try {
+          Scheduler.runIn(
+            process,
+            () => Scheduler.send(process.pid, message1),
+            [],
+          );
+
+          assert.isTrue(HologramBoxedError.deferring);
+        } finally {
+          HologramBoxedError.deferring = false;
+        }
+
+        assert.deepStrictEqual(seen, [false]);
+      });
+
+      it("doesn't report the ones dropped before reset()", async () => {
+        Scheduler.send(process.pid, message1);
+        Scheduler.reset();
+        await nextMacrotask();
+
+        sinon.assert.notCalled(onDroppedMessage);
+      });
+
+      describe("when the function throws", () => {
+        const error = new Error("boom");
+
+        beforeEach(() => {
+          onDroppedMessage = sinon.stub().throws(error);
+          process = Scheduler.createResident(onDroppedMessage);
+        });
+
+        it("doesn't fail the sender or the next report, and logs the error", () => {
+          const sender = Scheduler.spawn(() => {
+            Scheduler.send(process.pid, message1);
+            Scheduler.send(process.pid, message2);
+            x[0] = 123;
+            return state.stack.pop();
+          }, []);
+
+          Scheduler.run();
+
+          assert.strictEqual(sender.status, "done");
+          assert.strictEqual(sender.result, 123);
+          assert.deepStrictEqual(droppedMessages(), [message1, message2]);
+          sinon.assert.calledTwice(consoleErrorStub);
+
+          sinon.assert.alwaysCalledWithExactly(
+            consoleErrorStub,
+            "The onDroppedMessage of process #PID<0.4.0> raised an exception\n",
+            error,
+          );
+        });
+
+        it("logs an error that came without its report with the report", () => {
+          const underived = HologramBoxedError.underived(reason);
+          onDroppedMessage.throws(underived);
+
+          Scheduler.runIn(
+            process,
+            () => Scheduler.send(process.pid, message1),
+            [],
+          );
+
+          sinon.assert.calledOnce(consoleErrorStub);
+          assert.strictEqual(consoleErrorStub.firstCall.args[1], underived);
+          assert.isTrue(Object.hasOwn(underived, "message"));
+        });
+
+        it("logs an error whose report can't be built", () => {
+          const frozen = Object.freeze(HologramBoxedError.underived(reason));
+          onDroppedMessage.throws(frozen);
+
+          Scheduler.runIn(
+            process,
+            () => Scheduler.send(process.pid, message1),
+            [],
+          );
+
+          sinon.assert.calledOnce(consoleErrorStub);
+          assert.strictEqual(consoleErrorStub.firstCall.args[1], frozen);
+        });
+
+        it("returns the result of the turn, also when console.error throws", () => {
+          consoleErrorStub.throws(new Error("console error"));
+
+          const result = Scheduler.runIn(process, () => {
+            Scheduler.send(process.pid, message1);
+            return 123;
+          }, []);
+
+          assert.strictEqual(result, 123);
+          sinon.assert.calledOnce(onDroppedMessage);
+          assertIdle();
+        });
+
+        it("delivers the exit signals after the message", async () => {
+          process.trapExit = true;
+          const target = spawnWaiting(pauser);
+          const linked = spawnWaiting(pauser);
+          Scheduler.link(target, process);
+          Scheduler.link(target, linked);
+
+          Scheduler.exitSignal(ERTS.INIT_PID, target, reason, "exit");
+
+          assert.strictEqual(linked.status, "exited");
+          assert.deepStrictEqual(linked.exitReason, reason);
+
+          await nextMacrotask();
+          sinon.assert.calledOnce(onDroppedMessage);
+        });
       });
     });
 

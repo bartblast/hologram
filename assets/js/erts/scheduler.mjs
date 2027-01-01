@@ -334,6 +334,13 @@ import WaitingCall from "./waiting_call.mjs";
 // receive's timer and the call stack are dropped, and a message that comes between turns is dropped too,
 // since no receive is there to take it. The origin, switchIn and switchOut are given for each turn.
 //
+// The caller of createResident() gives a function that is called with each dropped message: one left at
+// the end of a turn or one that comes between turns, which can also be a DOWN, an EXIT or the message of
+// a timer. It's called in the root process, once the loop has ended or else in a microtask, so it never
+// runs in the middle of a send or of the exit signals of a process that ends. The messages come in the
+// order they were dropped in. An error it throws is logged with console.error. It isn't called for the
+// messages left by a process that an error or an exit ends during a turn.
+//
 // An error, an exit (also a normal one) or an exit signal during a turn ends a resident process like any
 // other, and an exit signal ends it between turns too. stopResident() ends it from outside, whether it
 // traps exits or not, once the turn it's in is over. A turn given to a suspended process waits until its
@@ -475,6 +482,15 @@ let calling = false;
 // A run() is scheduled on a microtask and hasn't started yet.
 let drainScheduled = false;
 
+// The messages that resident processes dropped and that weren't reported yet, oldest first. An entry is
+// {pid, message, onDroppedMessage}: the PID and the function of the process, which can have ended since,
+// and the message. While there are any, the loop runs, reportDroppedMessages() does, or a microtask is
+// scheduled to call it.
+let droppedMessages = [];
+
+// A reportDroppedMessages() is in progress.
+let reportingDropped = false;
+
 function drain() {
   // reset() or a direct run() since the microtask was queued leaves nothing for it to do.
   if (drainScheduled) {
@@ -484,8 +500,8 @@ function drain() {
 
 // Adds the message to the mailbox of a live process, and wakes the process when it waits for a
 // message. An ordinary message goes last, and a priority one behind the other priority ones, ahead of
-// the ordinary ones. A native process handles the message at once instead, and an idle one drops it. Terms
-// are immutable, so the message isn't copied.
+// the ordinary ones. A native process handles the message at once instead, and an idle one drops it.
+// Terms are immutable, so the message isn't copied.
 function deliver(process, message, isPriority = false) {
   if (process.handler !== null) {
     process.handler(message);
@@ -494,6 +510,7 @@ function deliver(process, message, isPriority = false) {
 
   // A resident process between turns has no receive that could take it, and the next turn mustn't see it.
   if (process.status === "idle") {
+    dropMessage(process, message);
     return;
   }
 
@@ -517,6 +534,19 @@ function dropMonitorAlias({owner, key}) {
 
   if (mode === "demonitor" || mode === "reply_demonitor") {
     dropAlias(owner, key);
+  }
+}
+
+// Records a message that a resident process drops, for reportDroppedMessages(). Calls nothing of the
+// process's maker here, since an error of it would reach the sender, or leave the exit signals after the
+// message undelivered.
+function dropMessage(process, message) {
+  const {pid, onDroppedMessage} = process;
+  droppedMessages.push({pid, message, onDroppedMessage});
+
+  // Otherwise endLoop() reports it, the report in progress, or the microtask that is scheduled already.
+  if (!running && !reportingDropped && droppedMessages.length === 1) {
+    queueMicrotask(reportDroppedMessages);
   }
 }
 
@@ -609,6 +639,7 @@ function closeProcess(process, status, reason, signals) {
   process.flags = null;
   process.switchIn = null;
   process.switchOut = null;
+  process.onDroppedMessage = null;
   process.mailbox = null;
   processTable.delete(process.id);
   Scheduler.releaseHeldBy(process.pid);
@@ -762,8 +793,8 @@ function endProcess(process, status, reason) {
 }
 
 // Ends the turn of a resident process that isn't switched in, and gives the turn's result to the caller of
-// runIn(). Drops what belongs to the turn: the messages it left, with the cursor and the markers, its
-// receive timer and its call stack. Then ends the process when stopResident() asked for it meanwhile.
+// runIn(). Drops what belongs to the turn: the messages it left, which get reported, with the cursor and
+// the markers, its receive timer and its call stack. Then ends the process when stopResident() asked for it meanwhile.
 function endTurn(process) {
   const {onEnd, result} = process;
 
@@ -773,6 +804,11 @@ function endTurn(process) {
   process.waitingForMessage = false;
   process.awaiting = null;
   process.result = null;
+
+  for (const message of process.mailbox.toArray()) {
+    dropMessage(process, message);
+  }
+
   process.mailbox = new Mailbox();
   dropReceiveTimer(process);
   process.frames = [];
@@ -814,7 +850,7 @@ function createProcess(entry, args) {
 
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
 // run, as start() does, or when the loop threw. enqueue() left them to this loop, or run() took over
-// their microtask, so they get one here.
+// their microtask, so they get one here. Then reports the messages dropped meanwhile. Never throws.
 function endLoop() {
   running = false;
   state.process = null;
@@ -824,6 +860,8 @@ function endLoop() {
   if (queueHead < queue.length) {
     scheduleDrain();
   }
+
+  reportDroppedMessages();
 }
 
 // Puts a runnable process in the queue. Does nothing for one that is there already, and for a
@@ -1528,6 +1566,7 @@ function runForCaller(
   {origin = Scheduler.originForSpawn(), switchIn = null, switchOut = null},
 ) {
   let outcome = null;
+  let isOver = false;
 
   const ended = new Promise((resolve) => {
     process.onEnd = (given) => {
@@ -1546,6 +1585,9 @@ function runForCaller(
     try {
       // The process can wait, wherever this is called.
       Interpreter.withNoWaitPlace(null, () => runProcess(process));
+
+      // Read before endLoop(), which can call code that ends a process that paused.
+      isOver = outcome !== null;
     } finally {
       endLoop();
     }
@@ -1553,9 +1595,55 @@ function runForCaller(
 
   // An exit signal can end the process while other code runs, so its error is made only in the promise's
   // microtask. The error of an exit then has its report built, and no frames of the other code.
-  return outcome === null
-    ? ended.then(() => outcomeResult(outcome))
-    : outcomeResult(outcome);
+  return isOver
+    ? outcomeResult(outcome)
+    : ended.then(() => outcomeResult(outcome));
+}
+
+// Gives the messages that resident processes dropped to the functions of their makers. Runs outside the
+// loop. Such a function can run the loop itself, and the messages dropped there wait for their turn here,
+// so the order stays. Never throws, also when console.error does.
+function reportDroppedMessages() {
+  if (reportingDropped) {
+    return;
+  }
+
+  reportingDropped = true;
+
+  try {
+    // Read again each time, since reset() replaces the list.
+    while (droppedMessages.length > 0) {
+      reportDroppedMessage(droppedMessages.shift());
+    }
+  } finally {
+    reportingDropped = false;
+  }
+}
+
+// Reports one entry of droppedMessages. Never throws.
+function reportDroppedMessage({pid, message, onDroppedMessage}) {
+  try {
+    // As in logIgnoredExit(), the deferring flag can be on here.
+    HologramBoxedError.withoutDeferring(() => {
+      try {
+        onDroppedMessage(message);
+      } catch (error) {
+        // An error can come here without its report also with the flag off.
+        try {
+          HologramBoxedError.settle(error, false);
+        } catch {
+          // JS code changed the error so that it can't be read. It's logged all the same.
+        }
+
+        console.error(
+          `The onDroppedMessage of process ${inspectPid(pid)} raised an exception\n`,
+          error,
+        );
+      }
+    });
+  } catch {
+    // There is nowhere left to report it.
+  }
 }
 
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
@@ -2201,8 +2289,8 @@ export default class Scheduler {
   }
 
   // For JS code outside the loop: makes a resident process, which runs nothing until runIn(), and returns
-  // it (see the header). Raises when isBusy().
-  static createResident() {
+  // it. onDroppedMessage is called with each message it drops (see the header). Raises when isBusy().
+  static createResident(onDroppedMessage) {
     if (Scheduler.isBusy()) {
       throw new HologramInterpreterError(
         "can't make a resident process while other code of the scheduler runs",
@@ -2211,6 +2299,7 @@ export default class Scheduler {
 
     const process = createProcess(null, []);
     process.isResident = true;
+    process.onDroppedMessage = onDroppedMessage;
     process.status = "idle";
     process.x = null;
 
@@ -2679,6 +2768,7 @@ export default class Scheduler {
     running = false;
     calling = false;
     drainScheduled = false;
+    droppedMessages = [];
     state.process = null;
     state.stack = null;
     state.x.length = 0;

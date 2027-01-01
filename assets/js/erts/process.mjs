@@ -22,6 +22,8 @@ import Mailbox from "./mailbox.mjs";
 // - isResident: whether it stays between the calls of JS code, made by Scheduler.createResident(). Each
 //   call is a turn, and its first function returning ends only the turn.
 // - stopReason: null, or the reason term a resident process ends with once its turn is over.
+// - onDroppedMessage: null, or for a resident process, the function its maker gave to be called with each
+//   message it drops. Null once it has ended.
 // - isQueued: whether it's in the scheduler's queue. Stays true when Scheduler.reset() empties the
 //   queue, since nothing runs the process after that.
 // - result: the value it ended with when done. Null until then. A resident process has the result of its
@@ -94,6 +96,7 @@ export default class Process {
     this.status = "runnable";
     this.isResident = false;
     this.stopReason = null;
+    this.onDroppedMessage = null;
     this.isQueued = false;
     this.result = null;
     this.error = null;

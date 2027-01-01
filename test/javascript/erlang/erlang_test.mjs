@@ -37471,7 +37471,7 @@ describe("Erlang", () => {
       // Client-only
       it("a resident process between turns", () => {
         assertInfo(
-          Scheduler.createResident().pid,
+          Scheduler.createResident(() => {}).pid,
           "status",
           Type.atom("waiting"),
         );

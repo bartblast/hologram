@@ -29,6 +29,7 @@ describe("Process", () => {
     assert.strictEqual(process.status, "runnable");
     assert.isFalse(process.isResident);
     assert.isNull(process.stopReason);
+    assert.isNull(process.onDroppedMessage);
     assert.isFalse(process.isQueued);
     assert.isNull(process.result);
     assert.isNull(process.error);
