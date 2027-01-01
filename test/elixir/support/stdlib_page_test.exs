@@ -520,6 +520,8 @@ defmodule Hologram.Test.StdlibPageTest do
         absent: [],
         "my name: <1>": Type.boolean(true),
         my_path: Type.bitstring("a/b"),
+        my_path_with_dots: Type.bitstring("a/./c/../b/."),
+        my_path_with_slash: Type.bitstring("a/b/"),
         off: Type.boolean(false),
       };
 
@@ -560,7 +562,15 @@ defmodule Hologram.Test.StdlibPageTest do
       """
 
       calls =
-        for name <- ["absent", "off", "my name: <1>", "my name: <1>", "my_path"],
+        for name <- [
+              "absent",
+              "off",
+              "my name: <1>",
+              "my name: <1>",
+              "my_path",
+              "my_path_with_dots",
+              "my_path_with_slash"
+            ],
             do: ["runCase", name]
 
       answers =
@@ -572,11 +582,22 @@ defmodule Hologram.Test.StdlibPageTest do
       dir = "tmp/stdlib_page_test_suite"
       named = {"/$hologram/files/#{dir}/my-name---1-", "tmp/ #{dir}/ #{dir}/my-name---1-/"}
 
-      assert [nil, {false, ""}, ^named, ^named, {path, paths}] =
+      assert [
+               nil,
+               {false, ""},
+               ^named,
+               ^named,
+               {path, paths},
+               {path_with_dots, _paths_with_dots},
+               {path_with_slash, _paths_with_slash}
+             ] =
                for(%{"case" => {:ok, result}} <- answers, do: result)
 
       assert path == "/$hologram/files/#{dir}/my_path/a/b"
       assert String.ends_with?(paths, "#{dir}/my_path/ #{dir}/my_path/a/ #{dir}/my_path/a/b/")
+
+      assert path_with_dots == "/$hologram/files/#{dir}/my_path_with_dots/a/b"
+      assert path_with_slash == "/$hologram/files/#{dir}/my_path_with_slash/a/b"
     end
   end
 

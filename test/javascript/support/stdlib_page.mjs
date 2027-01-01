@@ -619,15 +619,24 @@ async function seedRandomNumbers(module, name) {
 
 // The path ExUnit gives a test for its files, in the folder of the app's files instead of the project's.
 // It leaves out the hash that ExUnit adds to tell apart the names that are the same once escaped, since
-// the tests run one after another and each gets an empty folder.
+// the tests run one after another and each gets an empty folder. Like Path.expand/1, it drops trailing
+// slashes and resolves the dots in the tag's path.
 function tmpDirPath(module, name, extraPath) {
   const names = [module.replace(/^Elixir\./, ""), name].map((part) =>
     part.replace(/[ [~#%&*{}\\:<>?/+|"\]]/g, "-"),
   );
 
-  return [FILES_DIR, "tmp", ...names, extraPath]
-    .filter((part) => part !== "")
-    .join("/");
+  const parts = [];
+
+  for (const part of ["tmp", ...names, ...extraPath.split("/")]) {
+    if (part === "..") {
+      parts.pop();
+    } else if (part !== "" && part !== ".") {
+      parts.push(part);
+    }
+  }
+
+  return [FILES_DIR, ...parts].join("/");
 }
 
 // Makes the folder that the tmp_dir tag asks for and puts its path in the context, as ExUnit does.
