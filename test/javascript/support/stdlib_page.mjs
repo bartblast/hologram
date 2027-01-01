@@ -967,8 +967,8 @@ function* withTmpDir(module, name, context) {
 }
 
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. One
-// thing ExUnit does is left out: capture_log has no effect, since it needs log handlers, which the
-// client doesn't have yet (#3219).
+// thing ExUnit does is left out: capture_log has no effect, since it adds a log handler of its own,
+// which a test can't do on the client yet (#3219).
 function* testContext(module, name, context) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
   const config = yield* callOrThrow(module, "__ex_unit__", [

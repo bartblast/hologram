@@ -692,8 +692,6 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
-  # The expected results are written out instead of taken from the BEAM, whose own erl_signal_server
-  # has OTP's erl_signal_handler.
   # The expected results are written out instead of taken from the BEAM, whose own elixir_sup has
   # children and ends the whole node when it ends.
   describe "elixir_sup" do
@@ -788,6 +786,8 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
+  # The expected results are written out instead of taken from the BEAM, whose own erl_signal_server
+  # has OTP's erl_signal_handler.
   describe "erl_signal_server" do
     defp run_js_with_erl_signal_server(source, calls, tmp_dir) do
       source

@@ -21,7 +21,8 @@ defmodule Hologram.Conformance.Elixir.TaskTest do
          ]},
         {"defines a module, which the client can't do yet (#3287)",
          [:"test generates child_spec/1"]},
-        {"read the logger's settings, which the client doesn't have yet (#3219)",
+        {"change the logger's filters, which needs the logger's server, which the client " <>
+           "doesn't have yet (#3219)",
          [
            :"test default :logger reporter logs a terminated task",
            :"test default :logger reporter logs a terminated task with a process label"
