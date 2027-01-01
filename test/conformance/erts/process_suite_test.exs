@@ -38,7 +38,6 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            [
              :otp_4725,
              :process_info_garbage_collection,
-             :process_info_label,
              :process_info_other,
              :process_info_other_msg,
              :process_info_parent,

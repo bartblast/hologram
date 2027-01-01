@@ -9465,10 +9465,12 @@ const Erlang = {
   // Deps: [:erlang._process_flag_value/2]
 
   // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
-  // initial_call, reductions and stack_size, which are the same for every process here.
-  // The links come in the order they were made, while the BEAM gives them in the order of its own
-  // link table.
+  // initial_call and stack_size, which are the same for every process here.
+  // TODO: in #2311, give the real reductions, which are 0 for every process here.
+  // The links and the monitors, both ways, come in the order they were made, while the BEAM gives them
+  // in the order of its own tables.
   // last_calls is false also with the save_calls flag set, which the client only keeps.
+  // binary and magic_ref are always empty, since the browser has no reference-counted binaries to list.
   // Start process_info/2
   "process_info/2": (pid, itemOrItems) => {
     const scheduler = ERTS.scheduler;
@@ -9482,21 +9484,11 @@ const Erlang = {
     // Valid on the BEAM, but not ported.
     const otherItems = [
       "backtrace",
-      "binary",
-      "catchlevel",
       "current_location",
       "garbage_collection_info",
-      "label",
-      "magic_ref",
       "memory",
-      "monitored_by",
-      "monitors",
       "parent",
-      "priority_messages",
-      "sequential_trace_token",
-      "suspending",
       "total_heap_size",
-      "trace",
     ];
 
     const lookupProcess = () => {
@@ -9516,8 +9508,11 @@ const Erlang = {
         groupLeader: ERTS.groupLeader,
         links: null,
         mailbox: {length: 0, toArray: () => []},
+        monitoredBy: null,
+        monitors: null,
         registeredName: null,
         status: "running",
+        suspending: null,
         trapExit: false,
       };
     };
@@ -9533,8 +9528,19 @@ const Erlang = {
     const flagGetter = (name) => (process) =>
       ERTS.systemFlags.processFlag(process, name);
 
+    // The sensitive flag hides the messages and the dictionary, but not the label, which is kept there.
+    const isSensitive = (process) =>
+      Type.isTrue(ERTS.systemFlags.processFlag(process, "sensitive"));
+
+    const visibleDictionaryOf = (process) =>
+      isSensitive(process) ? null : dictionaryOf(process);
+
     const getters = {
       async_dist: flagGetter("async_dist"),
+      binary: (_process) => Type.list(),
+      // An approximation (see Scheduler.catchLevel()).
+      catchlevel: (process) =>
+        Type.integer(scheduler === null ? 0 : scheduler.catchLevel(process)),
       current_function: (_process) => Type.atom("undefined"),
       // Empty with client stacktraces off, since there are no frames then.
       current_stacktrace: (process) => {
@@ -9553,7 +9559,7 @@ const Erlang = {
       dictionary: (process) =>
         Type.list(
           ERTS.processDictionary
-            .entries(dictionaryOf(process))
+            .entries(visibleDictionaryOf(process))
             .map((entry) => Type.tuple(entry)),
         ),
       error_handler: flagGetter("error_handler"),
@@ -9573,18 +9579,45 @@ const Erlang = {
       heap_size: (_process) => Type.integer(0),
       initial_call: (_process) =>
         Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
+      label: (process) =>
+        ERTS.processDictionary.get(
+          Type.atom("$process_label"),
+          dictionaryOf(process),
+        ) ?? Type.atom("undefined"),
       last_calls: (_process) => Type.boolean(false),
       links: (process) =>
         Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
+      magic_ref: (_process) => Type.list(),
       max_heap_size: flagGetter("max_heap_size"),
       message_queue_data: flagGetter("message_queue_data"),
-      message_queue_len: (process) => Type.integer(process.mailbox.length),
-      messages: (process) => Type.list(process.mailbox.toArray()),
+      // As on the BEAM, the length is that of the hidden messages only when they're asked for too.
+      message_queue_len: (process, items) =>
+        Type.integer(
+          isSensitive(process) && items.some(isMessagesItem)
+            ? 0
+            : process.mailbox.length,
+        ),
+      messages: (process) =>
+        Type.list(isSensitive(process) ? [] : process.mailbox.toArray()),
       min_bin_vheap_size: flagGetter("min_bin_vheap_size"),
       min_heap_size: flagGetter("min_heap_size"),
+      monitored_by: (process) =>
+        Type.list([...(process.monitoredBy ?? [])].map(({owner}) => owner.pid)),
+      monitors: (process) =>
+        Type.list(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          [...(process.monitors?.values() ?? [])].map(({type, item}) =>
+            Type.tuple([type, item]),
+          ),
+        ),
       priority: flagGetter("priority"),
+      priority_messages: (process) =>
+        Type.boolean(
+          scheduler !== null && scheduler.takesPriorityMessages(process),
+        ),
       reductions: (_process) => Type.integer(0),
       registered_name: (process) => process.registeredName ?? Type.list(),
+      sequential_trace_token: (_process) => Type.list(),
       stack_size: (_process) => Type.integer(0),
       // The root process always has the running status, but it has nothing to run while another
       // process runs.
@@ -9601,8 +9634,19 @@ const Erlang = {
           process.status === "running" ? "waiting" : process.status,
         );
       },
+      // No suspend is ever pending, the last element of the tuple, since each takes effect at once.
+      suspending: (process) =>
+        Type.list(
+          [...(process.suspending ?? [])].map(([{pid}, count]) =>
+            Type.tuple([pid, Type.integer(count), Type.integer(0)]),
+          ),
+        ),
+      trace: (_process) => Type.integer(0),
       trap_exit: (process) => Type.boolean(process.trapExit),
     };
+
+    const isMessagesItem = (item) =>
+      Type.isAtom(item) && Type.atomToString(item) === "messages";
 
     const isPortedAtom = (item) =>
       Type.isAtom(item) && Object.hasOwn(getters, Type.atomToString(item));
@@ -9647,7 +9691,7 @@ const Erlang = {
       if (isDictionaryKeyItem(item)) {
         const value = ERTS.processDictionary.get(
           Type.tupleGet(item, 1),
-          dictionaryOf(process),
+          visibleDictionaryOf(process),
         );
 
         return Type.tuple([item, value ?? Type.atom("undefined")]);
@@ -9662,7 +9706,10 @@ const Erlang = {
         );
       }
 
-      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
+      return Type.tuple([
+        item,
+        getters[Type.atomToString(item)](process, items),
+      ]);
     });
 
     if (isList) {

@@ -6,7 +6,7 @@ defmodule Hologram.Conformance.ERTS.SystemInfoSuiteTest do
       failing: [
         {"starts another node, which the client can't do", [:atom_limit, :ets_limit]},
         {"calls the logger process, which the client doesn't have", [:system_logger]},
-        {"lists the processes, which the client can't do yet (#2312)", [:process_count]}
+        {"lists the processes, which the client can't do yet (#3338)", [:process_count]}
       ]
     )
   end

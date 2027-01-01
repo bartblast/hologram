@@ -2036,6 +2036,19 @@ export default class Scheduler {
     return timeLeft;
   }
 
+  // The number of functions on the live process's stack that can handle the errors of the function they
+  // called. The runtime's own one isn't counted. The BEAM counts the active catches instead, so this
+  // misses a try of the running function itself, which isn't on the stack, and counts a function with
+  // a try also when it made the call outside it.
+  static catchLevel(process) {
+    return process.stack.filter(
+      (entry) =>
+        typeof entry === "function" &&
+        entry.catches === true &&
+        entry !== settleWaitingCall,
+    ).length;
+  }
+
   // For receive: drops the current process's marker of the reference, if it has one
   // (recv_marker_clear).
   static clearMarker(ref) {
@@ -2766,6 +2779,20 @@ export default class Scheduler {
     }
 
     return isTaken;
+  }
+
+  // Whether the live process can get a priority message: it has an alias, a link or a monitor made with
+  // the priority option.
+  static takesPriorityMessages(process) {
+    const aliases = [...(process.aliases ?? [])].map((key) =>
+      processAliases.get(key),
+    );
+
+    return [
+      ...aliases,
+      ...(process.links?.values() ?? []),
+      ...(process.monitors?.values() ?? []),
+    ].some(({priority}) => priority);
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the

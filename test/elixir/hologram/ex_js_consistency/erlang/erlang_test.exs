@@ -20930,6 +20930,87 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_info(pid, :group_leader, leader)
     end
 
+    # The client has no reference-counted binaries, so only the shape of the binary item is compared.
+    defp assert_constants(pid) do
+      assert {:binary, binaries} = :erlang.process_info(pid, :binary)
+      assert is_list(binaries)
+
+      assert_info(pid, :magic_ref, [])
+      assert_info(pid, :sequential_trace_token, [])
+      assert_info(pid, :trace, 0)
+    end
+
+    test "binary, magic_ref, sequential_trace_token and trace: the process itself" do
+      run_in_new_process(fn -> assert_constants(self()) end)
+    end
+
+    test "binary, magic_ref, sequential_trace_token and trace: a waiting process" do
+      assert_constants(spawn_waiting_process())
+    end
+
+    defp own_catchlevel, do: :erlang.process_info(self(), :catchlevel)
+
+    # The new process is spawned directly, since run_in_new_process/1 can catch errors.
+    test "catchlevel: the process itself" do
+      test_pid = self()
+
+      spawn_link(fn -> send(test_pid, {:without_try, own_catchlevel()}) end)
+
+      spawn_link(fn ->
+        result =
+          try do
+            own_catchlevel()
+          rescue
+            error -> error
+          end
+
+        send(test_pid, {:in_try, result})
+      end)
+
+      assert_receive {:without_try, {:catchlevel, 0}}
+      assert_receive {:in_try, {:catchlevel, 1}}
+    end
+
+    test "catchlevel: a waiting process" do
+      assert_info(spawn_waiting_process(), :catchlevel, 0)
+
+      pid =
+        spawn_link(fn ->
+          try do
+            Process.sleep(:infinity)
+          rescue
+            error -> error
+          end
+        end)
+
+      wait_for_status(pid, :waiting)
+
+      assert_info(pid, :catchlevel, 1)
+    end
+
+    test "label: the process itself" do
+      run_in_new_process(fn ->
+        assert_info(self(), :label, :undefined)
+
+        Process.put(:"$process_label", :a)
+        assert_info(self(), :label, :a)
+      end)
+    end
+
+    test "label: a waiting process" do
+      assert_info(spawn_waiting_process(), :label, :undefined)
+
+      pid =
+        spawn_link(fn ->
+          Process.put(:"$process_label", :b)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(pid, :waiting)
+
+      assert_info(pid, :label, :b)
+    end
+
     test "last_calls: the process itself" do
       assert_info(self(), :last_calls, false)
     end
@@ -21046,6 +21127,81 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Enum.sort(links) == Enum.sort([test_pid, pid_2])
     end
 
+    # The order of the monitors differs, so they're sorted here.
+    defp sorted_info(pid, item) do
+      {^item, values} = :erlang.process_info(pid, item)
+      assert :erlang.process_info(pid, [item]) == [{item, values}]
+
+      Enum.sort(values)
+    end
+
+    test "monitors and monitored_by: the process itself" do
+      pid = spawn_waiting_process()
+
+      run_in_new_process(fn ->
+        assert_info(self(), :monitors, [])
+
+        ref = Process.monitor(pid)
+        assert_info(self(), :monitors, process: pid)
+        assert_info(pid, :monitored_by, [self()])
+
+        Process.demonitor(ref)
+        assert_info(self(), :monitors, [])
+      end)
+    end
+
+    test "monitors and monitored_by: a waiting process with many monitors" do
+      pid_2 = spawn_waiting_process()
+      pid_3 = spawn_waiting_process()
+
+      pid =
+        spawn_link(fn ->
+          for target <- [pid_2, pid_3, pid_2], do: Process.monitor(target)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(pid, :waiting)
+
+      assert sorted_info(pid, :monitors) ==
+               Enum.sort(process: pid_2, process: pid_3, process: pid_2)
+
+      assert_info(pid, :monitored_by, [])
+      assert_info(pid_2, :monitored_by, [pid, pid])
+      assert_info(pid_3, :monitored_by, [pid])
+    end
+
+    test "monitors and monitored_by: a monitor made with a registered name" do
+      pid = spawn_waiting_process()
+      Process.register(pid, :my_process_info_name_3)
+
+      run_in_new_process(fn ->
+        :erlang.monitor(:process, :my_process_info_name_3)
+
+        assert_info(self(), :monitors, process: {:my_process_info_name_3, node()})
+        assert_info(pid, :monitored_by, [self()])
+      end)
+
+      end_process(pid)
+    end
+
+    test "monitors and monitored_by: a monitor of the time offset" do
+      run_in_new_process(fn ->
+        :erlang.monitor(:time_offset, :clock_service)
+
+        assert_info(self(), :monitors, time_offset: :clock_service)
+      end)
+    end
+
+    test "monitors and monitored_by: leave out a monitor of the process itself" do
+      run_in_new_process(fn ->
+        {:monitored_by, monitored_by} = :erlang.process_info(self(), :monitored_by)
+        Process.monitor(self())
+
+        assert_info(self(), :monitors, [])
+        assert_info(self(), :monitored_by, monitored_by)
+      end)
+    end
+
     test "messages and message_queue_len: the process itself" do
       assert_info(self(), :messages, [])
       assert_info(self(), :message_queue_len, 0)
@@ -21086,6 +21242,46 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert_info(self(), :messages, [:a])
       assert_info(self(), :message_queue_len, 1)
+    end
+
+    test "priority_messages: the process itself" do
+      run_in_new_process(fn ->
+        assert_info(self(), :priority_messages, false)
+
+        ref = :erlang.alias([:priority])
+        assert_info(self(), :priority_messages, true)
+
+        :erlang.unalias(ref)
+        assert_info(self(), :priority_messages, false)
+      end)
+    end
+
+    test "priority_messages: a waiting process" do
+      pid_2 = spawn_waiting_process()
+
+      pid =
+        spawn_link(fn ->
+          :erlang.link(pid_2, [:priority])
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(pid, :waiting)
+
+      assert_info(pid, :priority_messages, true)
+      assert_info(pid_2, :priority_messages, false)
+    end
+
+    test "priority_messages: a process with a priority monitor" do
+      pid = spawn_waiting_process()
+
+      run_in_new_process(fn ->
+        ref = :erlang.monitor(:process, pid, [:priority])
+        assert_info(self(), :priority_messages, true)
+        assert_info(pid, :priority_messages, false)
+
+        :erlang.demonitor(ref)
+        assert_info(self(), :priority_messages, false)
+      end)
     end
 
     test "registered_name: the process itself" do
@@ -21167,6 +21363,99 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "suspending: the process itself" do
+      pid = spawn_waiting_process()
+      pid_2 = spawn_waiting_process()
+
+      run_in_new_process(fn ->
+        assert_info(self(), :suspending, [])
+
+        for target <- [pid, pid, pid_2], do: :erlang.suspend_process(target)
+        assert sorted_info(self(), :suspending) == Enum.sort([{pid, 2, 0}, {pid_2, 1, 0}])
+
+        for target <- [pid, pid_2], do: :erlang.resume_process(target)
+        assert_info(self(), :suspending, [{pid, 1, 0}])
+      end)
+    end
+
+    test "suspending: a waiting process" do
+      pid_2 = spawn_waiting_process()
+
+      pid =
+        spawn_link(fn ->
+          :erlang.suspend_process(pid_2)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(pid, :waiting)
+
+      assert_info(pid, :suspending, [{pid_2, 1, 0}])
+      assert_info(pid_2, :suspending, [])
+    end
+
+    defp make_sensitive do
+      Process.put(:a, 1)
+      Process.put(:"$process_label", :b)
+      Process.flag(:sensitive, true)
+    end
+
+    defp assert_hidden(pid) do
+      send(pid, :a)
+
+      assert_info(pid, :messages, [])
+      assert_info(pid, :dictionary, [])
+      assert_info(pid, {:dictionary, :a}, :undefined)
+      assert_info(pid, {:dictionary, :"$process_label"}, :undefined)
+
+      # The other items stay, like these ones
+      assert_info(pid, :label, :b)
+      assert_info(pid, :message_queue_len, 1)
+    end
+
+    test "the items of a sensitive process: the process itself" do
+      run_in_new_process(fn ->
+        make_sensitive()
+        assert_hidden(self())
+      end)
+    end
+
+    test "the items of a sensitive process: a waiting process" do
+      pid =
+        spawn_link(fn ->
+          make_sensitive()
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(pid, :waiting)
+
+      assert_hidden(pid)
+    end
+
+    test "the items of a sensitive process: has a message_queue_len of 0 only in a list with messages" do
+      run_in_new_process(fn ->
+        send(self(), :a)
+        make_sensitive()
+
+        assert :erlang.process_info(self(), [:message_queue_len, :messages]) ==
+                 [message_queue_len: 0, messages: []]
+
+        assert :erlang.process_info(self(), [:messages, :message_queue_len]) ==
+                 [messages: [], message_queue_len: 0]
+
+        assert :erlang.process_info(self(), [:message_queue_len, :trap_exit]) ==
+                 [message_queue_len: 1, trap_exit: false]
+      end)
+    end
+
+    test "the items of a sensitive process: come back once the flag is off" do
+      run_in_new_process(fn ->
+        make_sensitive()
+        Process.flag(:sensitive, false)
+
+        assert_info(self(), {:dictionary, :a}, 1)
+      end)
+    end
+
     test "trap_exit: the process itself" do
       assert_info(self(), :trap_exit, false)
 
@@ -21206,6 +21495,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       items = [
         :async_dist,
+        :binary,
+        :catchlevel,
         :current_function,
         :current_stacktrace,
         :dictionary,
@@ -21215,19 +21506,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         :group_leader,
         :heap_size,
         :initial_call,
+        :label,
         :last_calls,
         :links,
+        :magic_ref,
         :max_heap_size,
         :message_queue_data,
         :message_queue_len,
         :messages,
         :min_bin_vheap_size,
         :min_heap_size,
+        :monitored_by,
+        :monitors,
         :priority,
+        :priority_messages,
         :reductions,
         :registered_name,
+        :sequential_trace_token,
         :stack_size,
         :status,
+        :suspending,
+        :trace,
         :trap_exit
       ]
 

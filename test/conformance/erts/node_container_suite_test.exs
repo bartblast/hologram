@@ -16,7 +16,7 @@ defmodule Hologram.Conformance.ERTS.NodeContainerSuiteTest do
            :round_trip_eq
          ]},
         {"needs a port, and the client has none", [:cmp, :term_to_binary_to_term_eq]},
-        {"lists the processes, which the client can't do yet (#2312)", [:ref_eq]},
+        {"lists the processes, which the client can't do yet (#3338)", [:ref_eq]},
         {"looks at the BEAM's internal state, which the client doesn't have",
          [:ets_refc, :magic_ref, :match_spec_refc, :pid_wrap, :port_wrap, :timer_refc]},
         {"expects a node that nothing refers to any more to leave the known nodes, which the " <>

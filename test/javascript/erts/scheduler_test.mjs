@@ -3139,6 +3139,63 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("takesPriorityMessages()", () => {
+    function spawnPaused() {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    it("is false for a process with no alias, link or monitor", () => {
+      assert.isFalse(Scheduler.takesPriorityMessages(spawnPaused()));
+    });
+
+    it("is true while the process has an alias made with the priority option", () => {
+      const process = spawnPaused();
+      Scheduler.alias(process, ERTS.uniqueReference(), "reply", false);
+      assert.isFalse(Scheduler.takesPriorityMessages(process));
+
+      const ref = ERTS.uniqueReference();
+      Scheduler.alias(process, ref, "explicit_unalias", true);
+      assert.isTrue(Scheduler.takesPriorityMessages(process));
+
+      Scheduler.unalias(process, ref);
+      assert.isFalse(Scheduler.takesPriorityMessages(process));
+    });
+
+    it("is true while the process has its side of a link made with the priority option", () => {
+      const process = spawnPaused();
+      const linked = spawnPaused();
+
+      Scheduler.link(process, linked, true);
+      assert.isTrue(Scheduler.takesPriorityMessages(process));
+      assert.isFalse(Scheduler.takesPriorityMessages(linked));
+
+      Scheduler.link(process, linked);
+      assert.isFalse(Scheduler.takesPriorityMessages(process));
+    });
+
+    it("is true while the process has a monitor made with the priority option", () => {
+      const owner = spawnPaused();
+      const target = spawnPaused();
+      const ref = ERTS.uniqueReference();
+
+      Scheduler.monitor(owner, target, ref, Type.atom("process"), target.pid, {
+        alias: "explicit_unalias",
+        priority: true,
+      });
+
+      assert.isTrue(Scheduler.takesPriorityMessages(owner));
+      assert.isFalse(Scheduler.takesPriorityMessages(target));
+
+      // The alias stays, but without the priority
+      Scheduler.demonitor(owner, ref);
+      assert.strictEqual(owner.aliases.size, 1);
+      assert.isFalse(Scheduler.takesPriorityMessages(owner));
+    });
+  });
+
   describe("registered names", () => {
     const message = Type.atom("my_message");
     const name = Type.atom("my_name");
@@ -5877,6 +5934,35 @@ describe("Scheduler", () => {
         sinon.assert.notCalled(finish);
         assert.deepStrictEqual(CallStack.frames(), []);
       });
+    });
+
+    it("catchLevel() leaves out the runtime's function that settles a WaitingCall", async () => {
+      const levels = [];
+
+      const logLevel = () =>
+        levels.push(Scheduler.catchLevel(Scheduler.current()));
+
+      const waitingCall = new WaitingCall(
+        (scheduler) => {
+          logLevel();
+
+          return scheduler.awaitPromise(Promise.resolve(1), (stack) => {
+            logLevel();
+            return stack.pop();
+          });
+        },
+        () => term,
+        () => term,
+      );
+
+      sinon.stub(globalThis.Elixir_IO, "inspect/1").returns(waitingCall);
+
+      assert.deepStrictEqual(await startBlock("inspect1", [term]), {
+        returned: term,
+      });
+
+      // The one that counts is the block's caller
+      assert.deepStrictEqual(levels, [1, 1]);
     });
 
     describe("a WaitingCall with a recover", () => {
@@ -9236,6 +9322,23 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "done");
       assert.strictEqual(process.result.caught, error);
       assert.isFalse(skipped.called);
+    });
+  });
+
+  describe("catchLevel()", () => {
+    it("is 0 for the root process", () => {
+      assert.strictEqual(Scheduler.catchLevel(Scheduler.current()), 0);
+    });
+
+    it("is the number of functions on the process's stack that catch errors", () => {
+      const process = Scheduler.spawn((stack) => {
+        stack.push(buildCatcher(), identity, buildCatcher());
+        return Scheduler.pause(() => stack.pop());
+      }, []);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(Scheduler.catchLevel(process), 2);
     });
   });
 
