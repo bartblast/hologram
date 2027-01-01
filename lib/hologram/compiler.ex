@@ -544,6 +544,7 @@ defmodule Hologram.Compiler do
   @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
   def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
     module_info_plt = build_module_info_plt!(PLT.start(), nil)
+    put_unlisted_page_infos!(module_info_plt, page_modules)
 
     # The walk starts from every page the PLT flags, so only the given ones keep the flag.
     for page <- PLT.keys(module_info_plt, %{page?: true}) -- page_modules do
@@ -7631,6 +7632,25 @@ defmodule Hologram.Compiler do
       end
 
     put_module_info(new_plt, module, info)
+  end
+
+  # Puts the infos of the given pages that the PLT doesn't hold, like a page compiled outside the
+  # project, since a module with no entry there is added to the call graph without its functions (see
+  # list_beam_infos/2). Without a dump time no old entry is read, so the PLT stands in for the old one.
+  defp put_unlisted_page_infos!(module_info_plt, page_modules) do
+    consolidated_beams = Reflection.list_consolidated_beams()
+    umbrella? = Reflection.umbrella?()
+
+    for page <- page_modules, not PLT.member?(module_info_plt, page) do
+      rebuild_module_info_plt_entry!(
+        page,
+        module_info_plt,
+        nil,
+        module_info_plt,
+        consolidated_beams,
+        umbrella?
+      )
+    end
   end
 
   defp read_attributes(beam_source) do
