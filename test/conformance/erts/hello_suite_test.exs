@@ -5,8 +5,8 @@ defmodule Hologram.Conformance.ERTS.HelloSuiteTest do
     assert_suite_passes({:erts, "hello_SUITE"}, tmp_dir,
       failing: [
         {"waits for a message, which a case can't do until it runs in its own process (#2996), " <>
-           "and past that reads a source file (#1532), compiles it and loads the code (#2330), " <>
-           "which the client can't do yet", [:hello]}
+           "and past that needs a source file, which the page doesn't have, and compiles it and " <>
+           "loads the code, which the client can't do yet (#2330)", [:hello]}
       ]
     )
   end

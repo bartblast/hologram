@@ -1147,6 +1147,70 @@ describe("Elixir_IO", () => {
         }
       });
 
+      it("keyword list with a relative file that isn't in its shortest form", () => {
+        for (const [path, expected] of [
+          ["./lib//a.ex", "lib/a.ex"],
+          ["lib/../a.ex", "a.ex"],
+          ["../../lib/a.ex", "../../lib/a.ex"],
+          ["lib/../../a.ex", "../a.ex"],
+          ["lib/..", "."],
+          ["", "."],
+        ]) {
+          assertWarning(
+            keyword({file: bitstring(path), line: integer(7)}),
+            `my warning\n└─ ${expected}:7: (file)`,
+          );
+        }
+      });
+
+      // The Elixir twin builds its paths from the working directory of the test VM.
+      it("keyword list with an absolute file", () => {
+        const assertFile = (path, expected) =>
+          assertWarning(
+            keyword({file: bitstring(path), line: integer(7)}),
+            `my warning\n└─ ${expected}:7: (file)`,
+          );
+
+        // A file of the OS, like the one in __ENV__
+        assertFile("/my_app/lib/a.ex", "/my_app/lib/a.ex");
+        assertFile("/$hologram/files/a.ex", "a.ex");
+
+        try {
+          ERTS.workingDirectory = "/my_app";
+          assertFile("/my_app/lib/a.ex", "lib/a.ex");
+          assertFile("/my_app/../my_app//lib/./a.ex", "lib/a.ex");
+          assertFile("/my_app", ".");
+          assertFile("/my_app_2/a.ex", "/my_app_2/a.ex");
+          assertFile("/other/../../a.ex", "/a.ex");
+
+          ERTS.workingDirectory = "/";
+          assertFile("/my_app/lib/a.ex", "my_app/lib/a.ex");
+          assertFile("/", ".");
+        } finally {
+          ERTS.workingDirectory = "/$hologram/files";
+        }
+      });
+
+      it("keyword list with a file whose invalid UTF-8 is gone in the shortest form", () => {
+        const assertFile = (bytes, expected) =>
+          assertWarning(
+            keyword({file: Bitstring.fromBytes(bytes), line: integer(7)}),
+            `my warning\n└─ ${expected}:7: (file)`,
+          );
+
+        // "a\xFF/../ż"
+        assertFile([97, 255, 47, 46, 46, 47, 197, 188], "ż");
+
+        try {
+          ERTS.workingDirectory = "/ż";
+
+          // "/ż/\xFF/../a"
+          assertFile([47, 197, 188, 47, 255, 47, 46, 46, 47, 97], "a");
+        } finally {
+          ERTS.workingDirectory = "/$hologram/files";
+        }
+      });
+
       it("Macro.Env", () => {
         for (const [data, expected] of [
           [{module, function: funArity}, "MyModule.my_fun/2"],
@@ -1279,19 +1343,42 @@ describe("Elixir_IO", () => {
         );
       });
 
-      // The protocol raises UnicodeConversionError on the server, and is a stand-in here.
-      it("gives a file with invalid UTF-8 to String.Chars", () => {
-        const invalidFile = Bitstring.fromBytes([255]);
+      // The compiled function raises UnicodeConversionError, and is a stand-in here.
+      it("gives a file with invalid UTF-8 to String.to_charlist/1", () => {
+        const toCharlist = sinon.stub().throws(new Error("invalid file"));
+        const originalString = globalThis.Elixir_String;
+        globalThis.Elixir_String = {"to_charlist/1": toCharlist};
 
-        const toString = sinon
-          .stub(globalThis.Elixir_String_Chars, "to_string/1")
-          .returns(message);
+        const assertGiven = (fileBytes, relativePathBytes) => {
+          const relativePath = Bitstring.fromBytes(relativePathBytes);
+
+          // The port has already looked for the text of its own path, which the term remembers.
+          Bitstring.toText(relativePath);
+
+          toCharlist.resetHistory();
+
+          assert.throws(
+            () => warn(list(), keyword({file: Bitstring.fromBytes(fileBytes)})),
+            "invalid file",
+          );
+
+          sinon.assert.calledOnceWithExactly(toCharlist, relativePath);
+        };
 
         try {
-          warn(list(), keyword({file: invalidFile}));
-          sinon.assert.calledOnceWithExactly(toString, list([invalidFile]));
+          assertGiven([255], [255]);
+          assertGiven([97, 255], [97, 255]);
+
+          // The first byte of a character of two bytes
+          assertGiven([97, 0xc5], [97, 0xc5]);
+
+          // "a//\xFF//b/./c", which is made relative first
+          assertGiven(
+            [97, 47, 47, 255, 47, 47, 98, 47, 46, 47, 99],
+            [97, 47, 255, 47, 98, 47, 99],
+          );
         } finally {
-          toString.restore();
+          globalThis.Elixir_String = originalString;
         }
       });
 

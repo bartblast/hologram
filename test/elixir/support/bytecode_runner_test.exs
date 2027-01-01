@@ -1253,6 +1253,38 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       assert loop_pid != root_pid
     end
 
+    test ":listed waits for a port that replaces a function of another module", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(bytecode_runner_test_listed_port).
+      -export([f/1]).
+      f(X) -> {bytecode_runner_test_listed_port_other:port(X)}.
+      """
+
+      other_source = """
+      -module(bytecode_runner_test_listed_port_other).
+      -export([port/1]).
+      port(X) -> X.
+      """
+
+      setup_js = """
+      Interpreter.defineWaitingPort("bytecode_runner_test_listed_port_other", "port", 1, async (_term) => {
+        return Type.atom("ported");
+      });
+      """
+
+      port_mfa = {:bytecode_runner_test_listed_port_other, :port, 1}
+
+      assert run_js(compile_erlang(source), [{:f, [:a]}], tmp_dir,
+               other_modules: [compile_erlang(other_source)],
+               pausable: :listed,
+               ported: [port_mfa],
+               setup_js: setup_js,
+               waiting_ports: [port_mfa]
+             ) == [{:ok, {:ported}}]
+    end
+
     test ":listed leaves out async functions", %{tmp_dir: tmp_dir} do
       source = """
       -module(bytecode_runner_test_listed_async).
@@ -1332,6 +1364,61 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
       assert run_js(compile_erlang(source), [{:f, []}, {:f, []}], tmp_dir, pausable: :all) ==
                [{:ok, :done}, {:ok, :done}]
+    end
+
+    test "a process that promises wake ends its call", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_pausable_promise).
+      -export([f/1, g/1]).
+      f(Term) -> {bytecode_runner_test_js:later(Term), bytecode_runner_test_js:later(b)}.
+      g(Term) -> {bytecode_runner_test_js:fails(Term), b}.
+      """
+
+      # No timer is pending while the process waits for later/1.
+      setup_js = """
+      Interpreter.defineWaitingPort("bytecode_runner_test_js", "later", 1, async (term) => {
+        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+        return term;
+      });
+
+      Interpreter.defineWaitingPort("bytecode_runner_test_js", "fails", 1, async (_term) => {
+        throw new Error("my_message");
+      });
+      """
+
+      assert run_js(compile_erlang(source), [{:f, [:a]}, {:g, [:a]}, {:f, [:c]}], tmp_dir,
+               pausable: :all,
+               setup_js: setup_js,
+               waiting_ports: [
+                 {:bytecode_runner_test_js, :later, 1},
+                 {:bytecode_runner_test_js, :fails, 1}
+               ]
+             ) == [{:ok, {:a, :b}}, {:crash, "Error: my_message"}, {:ok, {:c, :b}}]
+    end
+
+    test "a process that another process's promise wakes ends its call", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_pausable_other_promise).
+      -export([f/0]).
+      f() ->
+        Self = self(),
+        spawn(fun() -> Self ! bytecode_runner_test_js:later(a) end),
+        receive Term -> Term end.
+      """
+
+      # No timer is pending while the spawned process waits for later/1.
+      setup_js = """
+      Interpreter.defineWaitingPort("bytecode_runner_test_js", "later", 1, async (term) => {
+        for (let i = 0; i < 10_000; i++) await new Promise((resolve) => setImmediate(resolve));
+        return term;
+      });
+      """
+
+      assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
+               pausable: :all,
+               setup_js: setup_js,
+               waiting_ports: [{:bytecode_runner_test_js, :later, 1}]
+             ) == [{:ok, :a}]
     end
 
     test "a process left waiting crashes its call only", %{tmp_dir: tmp_dir} do

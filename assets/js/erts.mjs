@@ -103,6 +103,11 @@ export default class ERTS {
     return EtsTables;
   }
 
+  // The class for the client's files (see file_system.mjs), behind the ports of the file module,
+  // set by the class's own script (see Hologram.Compiler.build_file_system_js/1). Only the pages
+  // and the chunks with a port that uses the class load the script, before the port can run.
+  static fileSystem = null;
+
   // Lazy getter for the same reason as etsTables.
   static get globalNames() {
     return GlobalNames;
@@ -222,6 +227,11 @@ export default class ERTS {
   // The client's OS environment, behind :os.getenv/1, :os.putenv/2 and the like.
   static osEnv = OsEnv;
 
+  // Gives the origin (see erts/process.mjs) of the page that code outside the processes, like a template
+  // or a client init/2, runs for at the moment. Set when the page's runtime starts, and null in a
+  // worker. Not imported in the scheduler, which would put the page's code in a worker.
+  static pageOrigin = null;
+
   // The version of the server's PCRE2 as :re.version/0 gives it, like "10.48 2026-08-31".
   // Assigned by the runtime bundle.
   static pcre2Version = null;
@@ -294,6 +304,12 @@ export default class ERTS {
   // build with the pool and null otherwise. Public because the entry file sets it. Not imported in this
   // file, which would put it in every build.
   static workerPool = null;
+
+  // The working directory of the file module: an absolute path without ".", ".." and repeated
+  // slashes. It starts at the directory of the app's files. Each tab has its own, and it isn't checked
+  // again when another tab removes the directory. It's kept here because get_cwd/0 works without the
+  // script with the file system's class.
+  static workingDirectory = "/$hologram/files";
 
   // Builds a ref that was read from text or bytes. It can be a copy of a ref the browser made, so the
   // entry of that one, if there is any, is made to live as long as the copy too. A copy of an ETS

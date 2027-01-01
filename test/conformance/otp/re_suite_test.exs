@@ -8,7 +8,9 @@ defmodule Hologram.Conformance.OTP.ReSuiteTest do
       # re_infinite_loop reaches the match limit four times, which takes longer than the default limit.
       case_timeout: 50_000,
       failing: [
-        {"reads files of the suite, which the client can't do yet (#1532)", [:old_pcre1, :pcre2]},
+        {"read files of the suite, which a case can't do until it runs in its own process " <>
+           "(#2996), and past that need the files, which the page doesn't have",
+         [:old_pcre1, :pcre2]},
         {"expects a binary built by a comprehension to have no spare room in memory, and the " <>
            "client keeps some", [:sub_binaries]},
         {"traces calls, which the client can't do yet (#2329)", [:yield_on_subject_validation]}

@@ -330,6 +330,102 @@ const Erlang_Erts_Internal = {
   // End _has_valid_beam_tables/1
   // Deps: []
 
+  // Parses a text as an integer in a base from 2 to 36, like erlang.erl's big_binary_to_int/2. Returns
+  // the integer, badarg for a text that isn't one, or system_limit for an integer past the BEAM's size
+  // limit or a text erlang.erl refuses by its size.
+  // Start _parse_integer/2
+  "_parse_integer/2": (binary, base) => {
+    const baseValue = Type.integerToBigInt(base);
+    const baseNum = Number(baseValue);
+    const bytes = Bitstring.toBytes(binary);
+
+    const digitValue = (byte) => {
+      if (byte >= 48 && byte <= 57) {
+        return byte - 48;
+      }
+
+      if (byte >= 97 && byte <= 122) {
+        return byte - 87;
+      }
+
+      if (byte >= 65 && byte <= 90) {
+        return byte - 55;
+      }
+
+      return 36;
+    };
+
+    const isNegative = bytes[0] === 45;
+    const digitsStart = isNegative || bytes[0] === 43 ? 1 : 0;
+
+    if (digitsStart === bytes.length) {
+      return Type.atom("badarg");
+    }
+
+    let significantStart = digitsStart;
+
+    while (bytes[significantStart] === 48) {
+      ++significantStart;
+    }
+
+    // The sizes erlang.erl refuses before it looks at the characters
+    if (
+      bytes.length - significantStart >
+      (baseNum < 10 ? 4_194_304 : 1_262_611)
+    ) {
+      return Type.atom("system_limit");
+    }
+
+    let digits = "";
+
+    for (let i = digitsStart; i < bytes.length; ++i) {
+      if (digitValue(bytes[i]) >= baseNum) {
+        return Type.atom("badarg");
+      }
+
+      digits += String.fromCharCode(bytes[i]);
+    }
+
+    let value;
+
+    if (baseNum === 10) {
+      value = BigInt(digits);
+    } else if (baseNum === 2 || baseNum === 8 || baseNum === 16) {
+      const prefix = {2: "0b", 8: "0o", 16: "0x"}[baseNum];
+      value = BigInt(prefix + digits);
+    } else {
+      // The largest chunk whose value still fits in a safe integer.
+      let chunkLength = 1;
+
+      while (baseNum ** (chunkLength + 1) <= Number.MAX_SAFE_INTEGER) {
+        ++chunkLength;
+      }
+
+      value = 0n;
+
+      for (let i = 0; i < digits.length; i += chunkLength) {
+        const chunk = digits.slice(i, i + chunkLength);
+
+        value =
+          value * baseValue ** BigInt(chunk.length) +
+          BigInt(
+            [...chunk].reduce(
+              (acc, digit) => acc * baseNum + parseInt(digit, 36),
+              0,
+            ),
+          );
+      }
+    }
+
+    if (Type.isPastIntegerLimit(value)) {
+      return Type.atom("system_limit");
+    }
+
+    return Type.integer(isNegative ? -value : value);
+  },
+  // End _parse_integer/2
+  // Deps: []
+
   // Start atomics_new/2
   "atomics_new/2": (size, opts) => {
     const raise = (reason) =>
@@ -470,8 +566,9 @@ const Erlang_Erts_Internal = {
 
   // Start binary_to_integer/2
   "binary_to_integer/2": (binary, base) => {
-    // Returns big only for an integer past the BEAM's size limit or a text erlang.erl refuses by its
-    // size, so the caller raises system_limit. The client parses any smaller integer exactly.
+    // The BEAM returns big for any text whose digits may not fit in a machine word, valid or not, and
+    // erlang.erl then parses it in Erlang code. The client parses a valid one right away, and returns
+    // big only when that code raises, since the error comes from another line than for badarg.
     const badarg = Type.atom("badarg");
 
     if (!Type.isBinary(binary) || !Type.isInteger(base)) {
@@ -484,95 +581,26 @@ const Erlang_Erts_Internal = {
       return badarg;
     }
 
-    const baseNum = Number(baseValue);
-    const bytes = Bitstring.toBytes(binary);
+    const result = Erlang_Erts_Internal["_parse_integer/2"](binary, base);
 
-    const digitValue = (byte) => {
-      if (byte >= 48 && byte <= 57) {
-        return byte - 48;
-      }
-
-      if (byte >= 97 && byte <= 122) {
-        return byte - 87;
-      }
-
-      if (byte >= 65 && byte <= 90) {
-        return byte - 55;
-      }
-
-      return 36;
-    };
-
-    const isNegative = bytes[0] === 45;
-    const digitsStart = isNegative || bytes[0] === 43 ? 1 : 0;
-
-    if (digitsStart === bytes.length) {
-      return badarg;
+    if (Type.isInteger(result)) {
+      return result;
     }
 
-    let significantStart = digitsStart;
+    const bytes = Bitstring.toBytes(binary);
+    let significantStart = bytes[0] === 43 || bytes[0] === 45 ? 1 : 0;
 
     while (bytes[significantStart] === 48) {
       ++significantStart;
     }
 
-    // The sizes erlang.erl refuses before it looks at the characters
-    if (
-      bytes.length - significantStart >
-      (baseNum < 10 ? 4_194_304 : 1_262_611)
-    ) {
-      return Type.atom("big");
-    }
-
-    let digits = "";
-
-    for (let i = digitsStart; i < bytes.length; ++i) {
-      if (digitValue(bytes[i]) >= baseNum) {
-        return badarg;
-      }
-
-      digits += String.fromCharCode(bytes[i]);
-    }
-
-    let value;
-
-    if (baseNum === 10) {
-      value = BigInt(digits);
-    } else if (baseNum === 2 || baseNum === 8 || baseNum === 16) {
-      const prefix = {2: "0b", 8: "0o", 16: "0x"}[baseNum];
-      value = BigInt(prefix + digits);
-    } else {
-      // The largest chunk whose value still fits in a safe integer.
-      let chunkLength = 1;
-
-      while (baseNum ** (chunkLength + 1) <= Number.MAX_SAFE_INTEGER) {
-        ++chunkLength;
-      }
-
-      value = 0n;
-
-      for (let i = 0; i < digits.length; i += chunkLength) {
-        const chunk = digits.slice(i, i + chunkLength);
-
-        value =
-          value * baseValue ** BigInt(chunk.length) +
-          BigInt(
-            [...chunk].reduce(
-              (acc, digit) => acc * baseNum + parseInt(digit, 36),
-              0,
-            ),
-          );
-      }
-    }
-
-    if (Type.isPastIntegerLimit(value)) {
-      return Type.atom("big");
-    }
-
-    return Type.integer(isNegative ? -value : value);
+    return bytes.length - significantStart >
+      Math.floor(59 / Math.log2(Number(baseValue)))
+      ? Type.atom("big")
+      : badarg;
   },
   // End binary_to_integer/2
-  // Deps: []
+  // Deps: [:erts_internal._parse_integer/2]
 
   // Start check_process_code/1
   "check_process_code/1": (module) => {
@@ -1039,8 +1067,9 @@ const Erlang_Erts_Internal = {
 
   // Start list_to_integer/2
   "list_to_integer/2": (list, base) => {
-    // Returns big only for an integer past the BEAM's size limit or a text erlang.erl refuses by its
-    // size, so the caller raises system_limit. The client parses any smaller integer exactly.
+    // The BEAM returns big for any text whose first digits may not fit in a machine word. The client
+    // parses a text of digits alone right away, and returns big only when it's past the size limit or
+    // has something else after the digits.
     if (!Type.isList(list)) {
       return Type.atom("not_a_list");
     }
@@ -1127,15 +1156,12 @@ const Erlang_Erts_Internal = {
       return noInteger;
     }
 
-    const signCount = consumedCount - digits.length;
     const significantDigitCount = digits.length - leadingZeroCount;
 
-    // erlang.erl refuses these sizes before it looks at the characters, and it only gets to them when
-    // the digits before any other character may not fit in a machine word of the BEAM.
     if (
       significantDigitCount > Math.floor(59 / Math.log2(baseNum)) &&
-      headCount - signCount - leadingZeroCount >
-        (baseNum < 10 ? 4_194_304 : 1_262_611)
+      (consumedCount < length ||
+        significantDigitCount > (baseNum < 10 ? 4_194_304 : 1_262_611))
     ) {
       return Type.atom("big");
     }

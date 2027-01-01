@@ -4199,19 +4199,14 @@ const Erlang = {
   // Deps: []
 
   // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
-  // big. The erts_internal port parses every integer that fits the size limit and returns big only
-  // past it, so the OTP code could only return system_limit too. Compiling it would add about 2 KB
-  // gzipped to every page that turns a text into an integer.
+  // big. Compiling the OTP code would add about 2 KB gzipped to every page that turns a text into an
+  // integer.
   // Start big_binary_to_int/2
   "big_binary_to_int/2": (binary, base) => {
-    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
-
-    return Type.isAtom(result) && Type.atomToString(result) === "big"
-      ? Type.atom("system_limit")
-      : result;
+    return Erlang_Erts_Internal["_parse_integer/2"](binary, base);
   },
   // End big_binary_to_int/2
-  // Deps: [:erts_internal.binary_to_integer/2]
+  // Deps: [:erts_internal._parse_integer/2]
 
   // Start binary_part/2
   "binary_part/2": (subject, range) => {

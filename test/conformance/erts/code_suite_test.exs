@@ -6,11 +6,11 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
       failing:
         [
           {"wait for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that read a source file (#1532) and compile it (#2330), which " <>
-             "the client can't do yet", [:get_chunk, :module_md5]},
+             "(#2996), and past that need a source file, which the page doesn't have, and " <>
+             "compile it, which the client can't do yet (#2330)", [:get_chunk, :module_md5]},
           {"wait for a message, which a case can't do until it runs in its own process " <>
-             "(#2996), and past that read a source file (#1532), compile it and load the code " <>
-             "(#2330), which the client can't do yet",
+             "(#2996), and past that need a source file, which the page doesn't have, and " <>
+             "compile it and load the code, which the client can't do yet (#2330)",
            [
              :check_process_code_signal_order,
              :external_fun,
@@ -48,10 +48,11 @@ defmodule Hologram.Conformance.ERTS.CodeSuiteTest do
              "can't do yet", [:t_copy_literals_frags]},
           {"loads a BEAM file, which the client can't do yet (#2330)", [:literal_leak]},
           {"needs the folder that Common Test gives a case for its files, which the page " <>
-             "doesn't have, and past that reads a source file (#1532), compiles it and loads " <>
-             "the code (#2330), which the client can't do yet", [:call_fun_before_load]},
-          {"reads a source file (#1532) and writes one (#3180), and past that compiles it " <>
-             "and loads the code (#2330), which the client can't do yet", [:erl_544]},
+             "doesn't have, and past that compiles a source file and loads the code, which the " <>
+             "client can't do yet (#2330)", [:call_fun_before_load]},
+          {"needs a source file, which the page doesn't have, and past that writes one " <>
+             "(#3180), compiles it and loads the code (#2330), which the client can't do yet",
+           [:erl_544]},
           {"starts another node, which the client can't do", [:fake_literals]}
         ] ++
           before_otp(29, [

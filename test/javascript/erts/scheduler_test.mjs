@@ -99,6 +99,18 @@ function buildCatcher() {
   return catcher;
 }
 
+// Returns a promise with the functions that settle it.
+function buildDeferred() {
+  const deferred = {};
+
+  deferred.promise = new Promise((resolve, reject) => {
+    deferred.resolve = resolve;
+    deferred.reject = reject;
+  });
+
+  return deferred;
+}
+
 // Returns a block that throws the given error.
 function buildThrower(error) {
   return () => {
@@ -142,6 +154,15 @@ function receiver(predicate, seen = []) {
   }
 
   return loop;
+}
+
+// Spawns a process that runs the block, and runs it until it waits.
+function spawnWaiting(entry, args = []) {
+  const process = Scheduler.spawn(entry, args);
+  Scheduler.run();
+  assert.strictEqual(process.status, "waiting");
+
+  return process;
 }
 
 // Calls the function, which has to raise that it can't do the action where it can't wait.
@@ -453,6 +474,101 @@ describe("Scheduler", () => {
 
     assert.strictEqual(state.x, x);
     assert.strictEqual(x.length, 0);
+  });
+
+  describe("portEntry()", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+
+    const error = new HologramBoxedError(Type.atom("my_reason"));
+
+    const buildEntry = (port, arity) =>
+      Scheduler.portEntry("my_module", "my_port", arity, port);
+
+    it("calls the port with as many registers as its arity and returns the promise's term", async () => {
+      const port = sinon.spy(async (left, right) => Type.tuple([right, left]));
+
+      const process = spawnWaiting(buildEntry(port, 2), [a, b, "x2"]);
+      await nextMacrotask();
+
+      sinon.assert.calledOnceWithExactly(port, a, b);
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.tuple([b, a]));
+    });
+
+    it("throws the error of a rejected promise to the caller", async () => {
+      const entry = buildEntry(() => Promise.reject(error), 0);
+      const process = spawnWaiting(buildCaller(entry, buildCatcher()));
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+    });
+
+    it("throws an error the port throws before it returns a promise to the caller", () => {
+      const port = () => {
+        throw error;
+      };
+
+      const process = Scheduler.spawn(
+        buildCaller(buildEntry(port, 0), buildCatcher()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+    });
+
+    it("lets two processes wait at once", async () => {
+      const deferreds = [buildDeferred(), buildDeferred()];
+      const entry = buildEntry((index) => deferreds[index].promise, 1);
+
+      const first = spawnWaiting(entry, [0]);
+      const second = spawnWaiting(entry, [1]);
+
+      deferreds[1].resolve(b);
+      await nextMacrotask();
+
+      assert.strictEqual(first.status, "waiting");
+      assert.strictEqual(second.result, b);
+
+      deferreds[0].resolve(a);
+      await nextMacrotask();
+
+      assert.strictEqual(first.result, a);
+    });
+
+    it("throws in the root process before it calls the port", () => {
+      const port = sinon.spy();
+
+      assertCantWait(
+        () => Scheduler.callEntry(buildEntry(port, 0), []),
+        "wait for :my_module.my_port/0",
+      );
+
+      sinon.assert.notCalled(port);
+    });
+
+    it("throws in a call from JS before it calls the port", () => {
+      const port = sinon.spy();
+
+      const process = Scheduler.spawn((stack) => {
+        assertCantWait(
+          () => Scheduler.callEntry(buildEntry(port, 0), []),
+          "wait for :my_module.my_port/0",
+        );
+
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      sinon.assert.notCalled(port);
+    });
   });
 
   describe("processes", () => {
@@ -3248,6 +3364,110 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("origins", () => {
+    const origin1 = {epoch: 1, actorKeyChanges: 0};
+    const origin2 = {epoch: 2, actorKeyChanges: 3};
+
+    // Spawns a process with the origin, which runs the function and ends.
+    function spawnWithOrigin(origin, fun) {
+      const process = Scheduler.spawn((stack) => {
+        fun();
+        return stack.pop();
+      }, []);
+
+      process.origin = origin;
+
+      return process;
+    }
+
+    afterEach(() => {
+      ERTS.pageOrigin = null;
+    });
+
+    it("the root process has none of its own", () => {
+      ERTS.pageOrigin = () => origin1;
+
+      assert.isUndefined(Scheduler.current().origin);
+    });
+
+    it("the standard output devices have none", () => {
+      ERTS.pageOrigin = () => origin1;
+
+      assert.isNull(Scheduler.lookup(StandardDevices.userPid).origin);
+    });
+
+    it("a process spawned outside the loop has the page's of the moment", () => {
+      ERTS.pageOrigin = () => origin1;
+      const process1 = Scheduler.spawn(identity, []);
+
+      ERTS.pageOrigin = () => origin2;
+      const process2 = Scheduler.spawn(identity, []);
+
+      assert.strictEqual(process1.origin, origin1);
+      assert.strictEqual(process2.origin, origin2);
+    });
+
+    it("a process spawned outside the loop has none without a page", () => {
+      assert.isNull(Scheduler.spawn(identity, []).origin);
+    });
+
+    it("a process spawned by another has the one of its parent, and so does its own child", () => {
+      ERTS.pageOrigin = () => origin2;
+      let child = null;
+      let grandchild = null;
+
+      spawnWithOrigin(origin1, () => {
+        child = Scheduler.spawn((stack) => {
+          grandchild = Scheduler.spawn(identity, []);
+          return stack.pop();
+        }, []);
+      });
+
+      Scheduler.run();
+
+      assert.strictEqual(child.origin, origin1);
+      assert.strictEqual(grandchild.origin, origin1);
+    });
+
+    it("a process whose parent has ended passes the parent's on", () => {
+      ERTS.pageOrigin = () => origin2;
+      let child = null;
+      let grandchild = null;
+
+      const parent = spawnWithOrigin(origin1, () => {
+        child = Scheduler.spawn(
+          () =>
+            Scheduler.pause((stack) => {
+              grandchild = Scheduler.spawn(identity, []);
+              return stack.pop();
+            }),
+          [],
+        );
+      });
+
+      Scheduler.run();
+      assert.strictEqual(parent.status, "done");
+
+      Scheduler.resume(child);
+      Scheduler.run();
+
+      assert.strictEqual(grandchild.origin, origin1);
+    });
+
+    it("a process spawned by one with none has none", () => {
+      ERTS.pageOrigin = () => origin1;
+      let child = null;
+
+      spawnWithOrigin(null, () => {
+        child = Scheduler.spawn(identity, []);
+      });
+
+      Scheduler.run();
+
+      assert.isNull(child.origin);
+    });
+  });
+
   describe("standard output devices", () => {
     const userName = Type.atom("user");
     const standardErrorName = Type.atom("standard_error");
@@ -3805,6 +4025,35 @@ describe("Scheduler", () => {
         assert.strictEqual(process.groupLeader, StandardDevices.userPid);
       });
 
+      it("has no origin, whatever the asker's is, and neither has what it spawns", () => {
+        let child = null;
+
+        Interpreter.definePausableFunction(
+          "hologram_kernel",
+          `start_${nameText}`,
+          1,
+          () => {
+            child = Scheduler.spawn(identity, []);
+            return pauser();
+          },
+        );
+
+        let server = null;
+
+        Scheduler.start(
+          () => {
+            server = Scheduler.lookupName(name);
+          },
+          [],
+          {origin: {epoch: 1, actorKeyChanges: 0}},
+        );
+
+        Scheduler.run();
+
+        assert.isNull(server.origin);
+        assert.isNull(child.origin);
+      });
+
       it("starts once", () => {
         defineKernel();
 
@@ -4190,27 +4439,6 @@ describe("Scheduler", () => {
     // Returns a block that waits for the promise, and goes on at the block on the stack.
     function awaiter(promise) {
       return (stack) => Scheduler.awaitPromise(promise, stack.pop());
-    }
-
-    // Returns a promise with the functions that settle it.
-    function buildDeferred() {
-      const deferred = {};
-
-      deferred.promise = new Promise((resolve, reject) => {
-        deferred.resolve = resolve;
-        deferred.reject = reject;
-      });
-
-      return deferred;
-    }
-
-    // Spawns a process that runs the block, and runs it until it waits.
-    function spawnWaiting(entry) {
-      const process = Scheduler.spawn(entry, []);
-      Scheduler.run();
-      assert.strictEqual(process.status, "waiting");
-
-      return process;
     }
 
     it("goes on at the given block with the boxed value", async () => {
@@ -4760,6 +4988,44 @@ describe("Scheduler", () => {
 
       assert.isNull(process.error);
       assert.strictEqual(process.status, "done");
+    });
+  });
+
+  describe("awaitTerm()", () => {
+    it("goes on at the given block with the term as it is", async () => {
+      const term = Type.tuple([Type.integer(1)]);
+
+      const process = spawnWaiting((stack) =>
+        Scheduler.awaitTerm(Promise.resolve(term), stack.pop()),
+      );
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, term);
+    });
+
+    it("throws the error of a rejected promise to the continuation that catches errors", async () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+
+      const process = spawnWaiting(
+        buildCaller(
+          (stack) => Scheduler.awaitTerm(Promise.reject(error), stack.pop()),
+          buildCatcher(),
+        ),
+      );
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+    });
+
+    it("throws in the root process", () => {
+      assertCantWait(
+        () => Scheduler.awaitTerm(Promise.resolve(Type.nil()), identity),
+        "wait for a promise",
+      );
     });
   });
 
@@ -5377,6 +5643,74 @@ describe("Scheduler", () => {
           assert.strictEqual(process.result, "finished");
         });
       }
+    });
+  });
+
+  describe("withOrigin()", () => {
+    const origin1 = {epoch: 1, actorKeyChanges: 0};
+    const origin2 = {epoch: 2, actorKeyChanges: 3};
+
+    beforeEach(() => {
+      ERTS.pageOrigin = () => origin2;
+    });
+
+    afterEach(() => {
+      ERTS.pageOrigin = null;
+    });
+
+    it("returns the result", () => {
+      assert.strictEqual(
+        Scheduler.withOrigin(origin1, () => 123),
+        123,
+      );
+    });
+
+    for (const [title, origin] of [
+      ["an origin", origin1],
+      ["no origin", null],
+    ]) {
+      it(`gives ${title} to the root process and to what it spawns during the call`, () => {
+        const spawned = Scheduler.withOrigin(origin, () => {
+          assert.strictEqual(Scheduler.current().origin, origin);
+          return Scheduler.spawn(identity, []);
+        });
+
+        assert.strictEqual(spawned.origin, origin);
+        assert.isUndefined(Scheduler.current().origin);
+        assert.strictEqual(Scheduler.originForSpawn(), origin2);
+      });
+    }
+
+    it("gives the origin to the running process during the call", () => {
+      const [spawned, after] = Scheduler.start(
+        () => [
+          Scheduler.withOrigin(origin1, () => Scheduler.spawn(identity, [])),
+          Scheduler.current().origin,
+        ],
+        [],
+      );
+
+      assert.strictEqual(spawned.origin, origin1);
+      assert.strictEqual(after, origin2);
+    });
+
+    it("leaves a process that runs during the call its own origin", () => {
+      const process = Scheduler.spawn(() => {
+        state.x[0] = Scheduler.current().origin;
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.withOrigin(origin1, () => Scheduler.run());
+
+      assert.strictEqual(process.result, origin2);
+    });
+
+    it("puts the origin back when the call throws", () => {
+      assert.throws(() =>
+        Scheduler.withOrigin(origin1, buildThrower(new Error("my error"))),
+      );
+
+      assert.isUndefined(Scheduler.current().origin);
     });
   });
 
@@ -11317,6 +11651,34 @@ describe("Scheduler", () => {
         const seen = Scheduler.start(() => Scheduler.current().groupLeader, []);
 
         assert.strictEqual(seen, groupLeader);
+      });
+
+      describe("origin", () => {
+        const pageOrigin = {epoch: 1, actorKeyChanges: 0};
+        const seenOrigin = () => Scheduler.current().origin;
+
+        beforeEach(() => {
+          ERTS.pageOrigin = () => pageOrigin;
+        });
+
+        afterEach(() => {
+          ERTS.pageOrigin = null;
+        });
+
+        it("is the given one, also when it's null", () => {
+          const origin = {epoch: 2, actorKeyChanges: 3};
+
+          assert.strictEqual(
+            Scheduler.start(seenOrigin, [], {origin: origin}),
+            origin,
+          );
+
+          assert.isNull(Scheduler.start(seenOrigin, [], {origin: null}));
+        });
+
+        it("is the page's of the moment when none is given", () => {
+          assert.strictEqual(Scheduler.start(seenOrigin, []), pageOrigin);
+        });
       });
     });
 

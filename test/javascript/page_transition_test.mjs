@@ -133,6 +133,7 @@ describe("PageTransition", () => {
     LiveReload.requestedPageDigests = new Map();
     MountData.drop();
     PageCode.chunkDigests.clear();
+    PageCode.pageBuild = null;
 
     document.body.replaceChildren();
   });
@@ -938,6 +939,74 @@ describe("PageTransition", () => {
       } finally {
         LiveReload.requestedPageDigests = new Map();
       }
+    });
+
+    describe("the build of the page", () => {
+      const payloadOfBuild = (pageDigest, build) => ({
+        ...payloadFor(pageDigest),
+        buildDigest: `build-${build}`,
+        chunksDigest: `chunks-${build}`,
+      });
+
+      const assertPageBuild = (build) =>
+        assert.deepStrictEqual(PageCode.pageBuild, {
+          buildDigest: `build-${build}`,
+          chunksDigest: `chunks-${build}`,
+        });
+
+      it("is taken before the page's bundle is asked for", async () => {
+        const buildDigests = [];
+
+        const requestStub = sinon
+          .stub(PageCode, "requestPageBundle")
+          .callsFake(() => buildDigests.push(PageCode.buildDigest()));
+
+        try {
+          await Navigation.loadNewPage("/target", payloadOfBuild("build-1", 1));
+        } finally {
+          requestStub.restore();
+        }
+
+        assert.deepStrictEqual(buildDigests, ["build-1"]);
+        assertPageBuild(1);
+      });
+
+      it("is taken for a page whose code the tab holds, before it's looked up", async () => {
+        const buildDigests = [];
+
+        const isRegisteredStub = sinon
+          .stub(PageCode, "isPageModuleRegistered")
+          .callsFake(() => {
+            buildDigests.push(PageCode.buildDigest());
+            return true;
+          });
+
+        const mountStub = sinon.stub(PageMount, "mountWhenReady");
+
+        try {
+          await Navigation.loadNewPage("/target", payloadOfBuild("build-2", 2));
+
+          sinon.assert.calledOnceWithExactly(mountStub, true);
+        } finally {
+          isRegisteredStub.restore();
+          mountStub.restore();
+        }
+
+        assert.isNull(bundleScript("build-2"));
+        assert.equal(buildDigests[0], "build-2");
+        assertPageBuild(2);
+      });
+
+      it("is taken from a navigation superseded before its mount too", async () => {
+        await Navigation.loadNewPage("/target-1", payloadOfBuild("build-3", 3));
+
+        assert.isNotNull(MountGate.pendingMount);
+        assertPageBuild(3);
+
+        await Navigation.loadNewPage("/target-2", payloadOfBuild("build-4", 4));
+
+        assertPageBuild(4);
+      });
     });
 
     // The mount is what registers the page's code and converges the two epochs, and it cannot

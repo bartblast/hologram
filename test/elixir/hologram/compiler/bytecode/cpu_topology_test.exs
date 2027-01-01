@@ -13,8 +13,7 @@ defmodule Hologram.Compiler.Bytecode.CpuTopologyTest do
   # Sets the topologies one after another, and returns the result of each call after the first with what
   # system_info/1 gives. The first result is the topology that the BEAM detects on some platforms and
   # the client can't, so it's left out. The last call puts back the topology that was defined before, like
-  # one the VM was started with, or undefined. The file and line of an error's frame are left out too,
-  # since the client gives them for the erlang module and the BEAM doesn't (#3243).
+  # one the VM was started with, or undefined.
   @source """
   -module(cpu_topology_test).
   -export([set/1]).
@@ -26,9 +25,8 @@ defmodule Hologram.Compiler.Bytecode.CpuTopologyTest do
   set_topology(Topology) ->
     try erlang:system_flag(cpu_topology, Topology)
     catch Class:Reason:Stack ->
-      [{Module, Function, Args, Info}, {CallerModule, Caller, Arity, _} | _] = Stack,
-      Frame = {Module, Function, Args, lists:keyfind(error_info, 1, Info)},
-      {Class, Reason, Frame, {CallerModule, Caller, Arity}}
+      [Entry, CallerEntry | _] = Stack,
+      {Class, Reason, Entry, CallerEntry}
     end.
   info() ->
     [erlang:system_info(Item)
@@ -92,8 +90,8 @@ defmodule Hologram.Compiler.Bytecode.CpuTopologyTest do
     assert Enum.count(
              results,
              &match?(
-               {{:error, :badarg, {:erlang, :set_cpu_topology, [_topology], _error_info},
-                 {:cpu_topology_test, :set_topology, 1}}, _info},
+               {{:error, :badarg, {:erlang, :set_cpu_topology, [_topology], _entry_info},
+                 {:cpu_topology_test, :set_topology, 1, _location}}, _info},
                &1
              )
            ) == 7

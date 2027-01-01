@@ -92,7 +92,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     * the chunk registry dump - the chunks each struct type and each exception callback needs and
       the chunks each page preloads, the files with the code it shares with other pages among them,
-      which the server reads when it renders a page or encodes a value.
+      which the server reads when it renders a page or encodes a value. Also the digest of the
+      build's chunks and the digest of all its bundles, which the server sends with every page.
 
     * the compile inputs dump - what a compile with nothing to do is decided by, as the last compile
       that built every page saw it (see `Hologram.Compiler.CompileInputs`).
@@ -1248,6 +1249,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.put_regex_chunks(used_regex_properties)
         |> Compiler.put_runtime_atoms_chunk(runtime_mfas)
         |> Compiler.put_code_chunks()
+        |> Compiler.put_file_system_chunk()
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
@@ -1418,6 +1420,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         data_model_bundle: data_model_bundle,
         entry_file_opts: entry_file_opts,
         error_impl_types: error_impl_types,
+        file_system_types: Compiler.list_file_system_types(chunks),
         gate: gate,
         held_types: held_types,
         ir_plt: ir_plt,
@@ -1438,6 +1441,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         read_graph: nil,
         runtime_analysis: runtime_analysis,
         runtime_body_atoms: runtime_body_atoms,
+        runtime_file_scripts: file_scripts(runtime_mfas),
         runtime_js_binding_modules: runtime_js_binding_modules,
         shared_regex_scripts:
           Compiler.list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types),
@@ -1449,7 +1453,19 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The chunk registry names the chunks the kept state names until the first batch replaces
       # them, so a page served meanwhile is given chunks that are on disk.
-      dump_chunk_registry_plt(bundles, batch_context)
+      # What needs the file system's script goes by the code of those chunks too, and by the code of
+      # the old runtime, which is served until then as well.
+      initial_file_system_types =
+        initial_file_system_types(cache.chunks, chunks, chunks_to_build)
+
+      initial_file_scripts = initial_file_scripts(cache.runtime)
+
+      dump_chunk_registry_plt(bundles, %{
+        batch_context
+        | file_system_types: initial_file_system_types,
+          runtime_file_scripts: initial_file_scripts
+      })
+
       dump_page_digest_plt(bundles, batch_context)
 
       remaining_pages = MapSet.new(pages_to_rebuild)
@@ -1499,12 +1515,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # Whatever ended the batches, the static dir keeps the bundles the page digest PLT names, the
       # runtime bundle, the error bundle, the data model bundle, the chunk bundles and the files with
       # the code that those pages share.
-      served_bundles_info =
-        Enum.reject(
-          [bundles.runtime, bundles.error | Map.values(bundles.pages)] ++
-            Map.values(bundles.chunks) ++ list_shared_bundles_info(bundles),
-          &is_nil/1
-        )
+      served_bundles_info = list_served_bundles_info(bundles)
 
       named_build_static_artifacts =
         served_bundles_info
@@ -2128,23 +2139,30 @@ defmodule Mix.Tasks.Compile.Hologram do
   # implementation, the one with the implementations of the types synced rows can hold, the regex
   # engine's and the regex compiler's when the page or every page needs them, with the one that holds
   # the Unicode data they read, the one with the runtime's atoms when the page looks up atoms, and the
-  # code table's and the code loader's when the page or every page needs them, and the files with the
-  # code the page shares with other pages.
+  # code table's, the code loader's and the file system's when the page or every page needs them, and
+  # the files with the code the page shares with other pages. It also holds the digest of all the
+  # bundles the given ones name and the data model bundle, so in the middle of a compile the digest
+  # covers the old bundles of the pages still to build, which are served until then.
   defp dump_chunk_registry_plt(bundles, context) do
+    shared_types =
+      Enum.concat([
+        context.runtime_analysis.types,
+        context.error_impl_types,
+        context.held_types,
+        context.shared_regex_scripts,
+        context.runtime_file_scripts,
+        Compiler.list_code_scripts(context.runtime_analysis.mfas)
+      ])
+
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
         bundles.chunks,
         bundles.page_chunk_types,
-        Enum.concat([
-          context.runtime_analysis.types,
-          context.error_impl_types,
-          context.held_types,
-          context.shared_regex_scripts,
-          Compiler.list_code_scripts(context.runtime_analysis.mfas)
-        ]),
+        shared_types,
         Keyword.merge(context.opts,
           atom_lookup_types: context.atom_lookup_types,
           code_script_types: context.code_script_types,
+          file_system_types: context.file_system_types,
           pattern_making_types: context.pattern_making_types,
           shared_digests_by_page:
             Map.new(bundles.shared_by_page, fn {page_module, bundle_infos} ->
@@ -2153,6 +2171,14 @@ defmodule Mix.Tasks.Compile.Hologram do
           supervisor: context.supervisor
         )
       )
+
+    build_digest =
+      bundles
+      |> list_served_bundles_info()
+      |> Enum.concat(List.wrap(context.data_model_bundle))
+      |> Compiler.build_digest()
+
+    PLT.put(chunk_registry_plt, :build_digest, build_digest)
 
     PLT.dump(chunk_registry_plt, chunk_registry_plt_dump_path)
     PLT.stop(chunk_registry_plt)
@@ -2450,7 +2476,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp dropped_chunk_bundles_info(nil, _chunks), do: %{}
 
   defp dropped_chunk_bundles_info(kept_chunks, chunks) do
-    Map.drop(kept_chunks.bundle_infos, Map.keys(chunks))
+    kept_chunks.bundle_infos
+    |> Map.drop(Map.keys(chunks))
+    |> mark_file_system_use(kept_chunks)
+  end
+
+  # The file system's script (see Hologram.Compiler.put_file_system_chunk/1) when the given MFAs use
+  # the client's file system, and none otherwise.
+  defp file_scripts(mfas) do
+    if Compiler.uses_file_system?(mfas), do: [:file_system], else: []
   end
 
   # Removes the data model bundles the first batch replaces, forgets the pages and the chunks that no
@@ -2542,6 +2576,29 @@ defmodule Mix.Tasks.Compile.Hologram do
     Map.filter(kept_chunks.bundle_infos, fn {_signature, bundle_info} ->
       Compiler.usable_bundle?(bundle_info, static_dir)
     end)
+  end
+
+  # The file system's script when the runtime served until the first batch replaces it uses the
+  # client's file system. No runtime is kept after a compile that failed while rebuilding it (see
+  # keep_runtime_state/4), and what the old one uses isn't known then, so it's taken as using it.
+  defp initial_file_scripts(nil), do: [:file_system]
+
+  defp initial_file_scripts(kept_runtime), do: file_scripts(kept_runtime.mfas)
+
+  # The types and exception callbacks whose chunks use the client's file system, by the code of the
+  # bundles served until the first batch (see initial_chunk_bundles_info/4).
+  defp initial_file_system_types(nil, _chunks, _chunks_to_build), do: []
+
+  defp initial_file_system_types(_kept_chunks, chunks, chunks_to_build)
+       when chunks_to_build == %{},
+       do: Compiler.list_file_system_types(chunks)
+
+  defp initial_file_system_types(kept_chunks, _chunks, _chunks_to_build) do
+    for {signature, bundle_info} <- mark_file_system_use(kept_chunks.bundle_infos, kept_chunks),
+        bundle_info.file_system?,
+        key <- signature,
+        uniq: true,
+        do: key
   end
 
   # Records what a batch built, so that the next compile can reuse the bundles of the pages an edit
@@ -3407,7 +3464,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp outdated_chunk_bundles_info(nil, _chunks), do: %{}
 
   defp outdated_chunk_bundles_info(kept_chunks, chunks) do
-    for {signature, bundle_info} <- kept_chunks.bundle_infos,
+    for {signature, bundle_info} <- mark_file_system_use(kept_chunks.bundle_infos, kept_chunks),
         Map.has_key?(chunks, signature),
         into: %{} do
       {signature, Map.put(bundle_info, :outdated?, true)}
@@ -3639,6 +3696,21 @@ defmodule Mix.Tasks.Compile.Hologram do
     _exception -> false
   end
 
+  # The given kept chunk bundles, each with whether its code uses the client's file system. A bundle
+  # that a compile that failed marked keeps its mark, since the kept MFAs can be newer than its code.
+  defp mark_file_system_use(bundle_infos, kept_chunks) do
+    Map.new(bundle_infos, fn {signature, bundle_info} ->
+      marked_bundle_info =
+        Map.put_new_lazy(bundle_info, :file_system?, fn ->
+          kept_chunks.mfas_by_signature
+          |> Map.get(signature, [])
+          |> Compiler.uses_file_system?()
+        end)
+
+      {signature, marked_bundle_info}
+    end)
+  end
+
   # Only on the VM's first run: live reload would repeat it on each save.
   defp maybe_warn_outdated_unicode(opts) do
     if opts[:first_compile?] do
@@ -3685,15 +3757,17 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types its
   # client code names, with the regex scripts its functions need (see
-  # Hologram.Compiler.list_regex_scripts/2), and :runtime_atoms when they look up atoms, for the chunk
-  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), and the code
-  # scripts they need (see Hologram.Compiler.list_code_scripts/1).
+  # Hologram.Compiler.list_regex_scripts/2), :runtime_atoms when they look up atoms, for the chunk
+  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), :file_system when they
+  # use the client's file system, for its chunk (see Hologram.Compiler.put_file_system_chunk/1), and
+  # the code scripts they need (see Hologram.Compiler.list_code_scripts/1).
   defp list_batch_chunk_types(batch_reach_by_page, context) do
     Map.new(batch_reach_by_page, fn {page_module, reach} ->
       regex_scripts = Compiler.list_regex_scripts(reach.mfas, context.pattern_makers)
       atom_scripts = if Compiler.looks_up_atoms?(reach.mfas), do: [:runtime_atoms], else: []
 
-      scripts = atom_scripts ++ Compiler.list_code_scripts(reach.mfas) ++ regex_scripts
+      code_scripts = Compiler.list_code_scripts(reach.mfas)
+      scripts = atom_scripts ++ code_scripts ++ file_scripts(reach.mfas) ++ regex_scripts
 
       {page_module, Enum.sort(scripts ++ reach.types)}
     end)
@@ -3741,6 +3815,16 @@ defmodule Mix.Tasks.Compile.Hologram do
         :error -> []
       end
     end)
+  end
+
+  # The bundles the given ones name, without the data model bundle: the pages' and the chunks', the
+  # files with the code that pages share, and the runtime and error bundles once they are built.
+  defp list_served_bundles_info(bundles) do
+    Enum.reject(
+      [bundles.runtime, bundles.error | Map.values(bundles.pages)] ++
+        Map.values(bundles.chunks) ++ list_shared_bundles_info(bundles),
+      &is_nil/1
+    )
   end
 
   # The given old states of the pages whose bundle can still be served, with the files of the code it

@@ -21,6 +21,9 @@ import Type from "../type.mjs";
 // BEAM does by their addresses. It never shows in a trace. A frame can lack it, which stands for 0.
 // The raising frame of a call of a fun without code also has a fun, which stands in place of the
 // module and the function. Such a frame is only ever in an error's trace, never on the stack.
+// An error the runtime raises with no function running has a nameless raising frame, with a null
+// module and function and no fun. It's there for its args and errorInfo, which the error's struct
+// and message are worked out from, so the reports a developer reads leave it out.
 //
 // Each process has its own stack. The functions here work on the current one, which the scheduler
 // (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the
@@ -111,6 +114,19 @@ export default class CallStack {
     return Type.list(entries);
   }
 
+  // Returns the boxed stacktrace without the entries of nameless frames, for a report of an error
+  // whose frames are boxed already.
+  static dropNamelessEntries(boxedStacktrace) {
+    return Type.list(
+      Type.listToArray(boxedStacktrace).filter(
+        (entry) =>
+          !Type.isTupleOfSize(entry, 4) ||
+          !Type.isNil(Type.tupleGet(entry, 0)) ||
+          !Type.isNil(Type.tupleGet(entry, 1)),
+      ),
+    );
+  }
+
   // Returns the array of the current frames itself, innermost last, not a copy.
   static frames() {
     return $.#frames;
@@ -124,6 +140,11 @@ export default class CallStack {
     if (frame !== undefined && $.#isErlangFrame(frame, functionName)) {
       frame.hidden = true;
     }
+  }
+
+  // Whether the frame names nothing that was running (see the header).
+  static isNameless(frame) {
+    return frame.module === null && frame.function === null && !frame.fun;
   }
 
   // Returns the most entries the stacktrace of an error raised now has. As on the BEAM, it keeps its

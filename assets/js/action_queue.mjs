@@ -2,12 +2,12 @@
 
 // The actions waiting to run, in the order they arrived. Every entry carries the epoch of the page
 // the action belongs to and how many times the logged-in user had changed when it was dispatched
-// (see ActionScheduler.enqueue), null for an action any user may run, whether the server pushed it
-// (see ActionScheduler.schedulePushed), and the entry its page's list of pending actions holds for it
-// (see PendingActions), null for an action that is on no list: one that was never scheduled and
-// hasn't had to wait for its component (see ActionRunner.run), or whose page was already left when
-// it was scheduled. The command and the page a component's init put wait here too, as an entry with no
-// action (see enqueueInitResult).
+// (see ActionScheduler.enqueue), null for an action any user may run, whether that count must be
+// exactly the one of now for the action to run (see PageUser.isCurrent), and the entry its page's list
+// of pending actions holds for it (see PendingActions), null for an action that is on no list: one that
+// was never scheduled and hasn't had to wait for its component (see ActionRunner.run), or whose page
+// was already left when it was scheduled. The command and the page a component's init put wait here
+// too, as an entry with no action (see enqueueInitResult).
 // The queue holds the entries and nothing else: ActionRunner runs them.
 export default class ActionQueue {
   // Made public to make tests easier
@@ -30,14 +30,14 @@ export default class ActionQueue {
     action,
     epoch,
     actorKeyChanges,
-    isPushed = false,
+    needsExactCount = false,
     pendingEntry = null,
   ) {
     $.entries.push({
       action: action,
       epoch: epoch,
       actorKeyChanges: actorKeyChanges,
-      isPushed: isPushed,
+      needsExactCount: needsExactCount,
       pendingEntry: pendingEntry,
     });
   }
@@ -55,7 +55,7 @@ export default class ActionQueue {
       action: null,
       epoch: epoch,
       actorKeyChanges: actorKeyChanges,
-      isPushed: false,
+      needsExactCount: false,
       pendingEntry: null,
       initResult: {
         target: target,

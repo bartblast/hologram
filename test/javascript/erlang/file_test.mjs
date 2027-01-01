@@ -1,12 +1,19 @@
 "use strict";
 
+import {File} from "node:buffer";
+
 import {
   assert,
   assertBoxedError,
+  buildArgumentErrorMsg,
+  buildFunctionClauseErrorMsg,
   contextFixture,
   DEEP_NESTING,
   deepTermFixture,
   defineRuntimeGlobals,
+  droppedFile,
+  droppedFolder,
+  installOpfs,
   nativeRecordFixture,
   raiseWithFrames,
   sinon,
@@ -14,7 +21,11 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
+import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
+import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -26,6 +37,111 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_File", () => {
+  const MODIFIED_AT = Date.UTC(2026, 6, 1, 12, 30, 15, 999);
+
+  const error = (reason) => Type.tuple([Type.atom("error"), Type.atom(reason)]);
+  const ok = (value) => Type.tuple([Type.atom("ok"), value]);
+
+  let originalStorage;
+
+  beforeEach(() => {
+    originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
+
+    installOpfs().files.set(
+      "hologram_files",
+      new Map([
+        ["a.txt", "a"],
+        [
+          "dir",
+          new Map([
+            [
+              "b.txt",
+              new File([new Uint8Array([98, 0, 255])], "b.txt", {
+                lastModified: MODIFIED_AT,
+              }),
+            ],
+            ["ż", new Map()],
+          ]),
+        ],
+        [
+          "old.txt",
+          new File(["old"], "old.txt", {
+            lastModified: Date.UTC(1901, 11, 20),
+          }),
+        ],
+        ["ż.txt", "z"],
+      ]),
+    );
+  });
+
+  afterEach(() => {
+    ERTS.workingDirectory = "/$hologram/files";
+
+    if (originalStorage) {
+      Object.defineProperty(navigator, "storage", originalStorage);
+    } else {
+      delete navigator.storage;
+    }
+  });
+
+  // Only a page has dropped files, so there's no consistency test.
+  describe("dropped files", () => {
+    beforeEach(() => {
+      DroppedFileRegistry.put(
+        "id_1",
+        droppedFile(new File(["note"], "notes.txt")),
+      );
+
+      DroppedFileRegistry.put(
+        "id_2",
+        droppedFolder("photos", [new File(["aa"], "a.png")]),
+      );
+    });
+
+    afterEach(() => {
+      DroppedFileRegistry.entries = new Map();
+    });
+
+    it("are read", async () => {
+      const result = await Erlang_File["read_file/1"](
+        Type.bitstring("/$hologram/drops/id_1/notes.txt"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        ok(Bitstring.fromBytes([110, 111, 116, 101])),
+      );
+    });
+
+    it("are read inside a folder", async () => {
+      const result = await Erlang_File["read_file/1"](
+        Type.charlist("/$hologram/drops/id_2/photos/a.png"),
+      );
+
+      assert.deepStrictEqual(result, ok(Bitstring.fromBytes([97, 97])));
+    });
+
+    it("have a file_info record", async () => {
+      const [status, info] = Type.tupleToArray(
+        await Erlang_File["read_file_info/1"](
+          Type.bitstring("/$hologram/drops/id_1/notes.txt"),
+        ),
+      );
+
+      const [, size, type, access] = Type.tupleToArray(info);
+
+      assert.deepStrictEqual(
+        [status, size, type, access],
+        [
+          Type.atom("ok"),
+          Type.integer(4),
+          Type.atom("regular"),
+          Type.atom("read"),
+        ],
+      );
+    });
+  });
+
   // Private in the port, so there's no consistency test. The expected values come from
   // io_lib:format("~w", [term]) on the BEAM, with the outer list off.
   describe("_write_term/1", () => {
@@ -536,15 +652,167 @@ describe("Erlang_File", () => {
     });
   });
 
-  describe("get_cwd/0", () => {
-    // The client has no file system yet, so it has no working directory (#1532).
-    it("working directory", () => {
-      const result = Erlang_File["get_cwd/0"]();
-      const expected = Type.tuple([Type.atom("error"), Type.atom("enoent")]);
+  describe("altname/1", () => {
+    const altname = Erlang_File["altname/1"];
 
-      assert.deepStrictEqual(result, expected);
+    it("path", async () => {
+      const result = await altname(Type.bitstring("a.txt"));
+
+      assert.deepStrictEqual(result, error("enotsup"));
+    });
+
+    it("empty path", async () => {
+      const result = await altname(Type.bitstring(""));
+
+      assert.deepStrictEqual(result, error("enotsup"));
+    });
+
+    it("term that can't be a path", async () => {
+      const result = await altname(Type.integer(1));
+
+      assert.deepStrictEqual(result, error("badarg"));
     });
   });
+
+  describe("get_cwd/0", () => {
+    it("working directory", () => {
+      const result = Erlang_File["get_cwd/0"]();
+
+      assert.deepStrictEqual(result, ok(Type.charlist("/$hologram/files")));
+    });
+
+    it("working directory another call set", () => {
+      ERTS.workingDirectory = "/$hologram/files/dir";
+      const result = Erlang_File["get_cwd/0"]();
+
+      assert.deepStrictEqual(result, ok(Type.charlist("/$hologram/files/dir")));
+    });
+  });
+
+  describe("get_cwd/1", () => {
+    const get_cwd = Erlang_File["get_cwd/1"];
+
+    it("lowercase drive", () => {
+      const result = get_cwd(Type.charlist("c:"));
+
+      assert.deepStrictEqual(result, error("enotsup"));
+    });
+
+    it("uppercase drive", () => {
+      const result = get_cwd(Type.charlist("C:"));
+
+      assert.deepStrictEqual(result, error("enotsup"));
+    });
+
+    it("atom drive", () => {
+      const result = get_cwd(Type.atom("c:"));
+
+      assert.deepStrictEqual(result, error("enotsup"));
+    });
+
+    it("improper list drive with an atom tail", () => {
+      const result = get_cwd(
+        Type.improperList([Type.integer(99), Type.atom(":")]),
+      );
+
+      assert.deepStrictEqual(result, error("enotsup"));
+    });
+
+    it("drive that isn't a letter", () => {
+      const result = get_cwd(Type.charlist("1:"));
+
+      assert.deepStrictEqual(result, error("einval"));
+    });
+
+    it("drive with the number of a letter plus 65,536", () => {
+      const result = get_cwd(
+        Type.list([Type.integer(65536 + 99), Type.integer(58)]),
+      );
+
+      assert.deepStrictEqual(result, error("einval"));
+    });
+
+    it("letter without a colon", () => {
+      const result = get_cwd(Type.charlist("cc"));
+
+      assert.deepStrictEqual(result, error("einval"));
+    });
+
+    it("drive with a path", () => {
+      const result = get_cwd(Type.charlist("c:/"));
+
+      assert.deepStrictEqual(result, error("einval"));
+    });
+
+    it("list with integers that aren't characters", () => {
+      const result = get_cwd(Type.list([Type.integer(-1), Type.integer(58)]));
+
+      assert.deepStrictEqual(result, error("einval"));
+    });
+
+    it("empty list", () => {
+      const result = get_cwd(Type.list());
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    it("binary", () => {
+      const result = get_cwd(Type.bitstring("c:"));
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    it("term that can't be a path", () => {
+      const result = get_cwd(Type.integer(1));
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+  });
+
+  for (const name of ["list_dir/1", "list_dir_all/1"]) {
+    describe(name, () => {
+      const list = Erlang_File[name];
+
+      it("directory", async () => {
+        const result = await list(Type.bitstring("dir"));
+
+        assert.deepStrictEqual(
+          result,
+          ok(Type.list([Type.charlist("b.txt"), Type.charlist("ż")])),
+        );
+      });
+
+      it("empty directory", async () => {
+        const result = await list(Type.bitstring("dir/ż"));
+
+        assert.deepStrictEqual(result, ok(Type.list()));
+      });
+
+      it("file", async () => {
+        const result = await list(Type.bitstring("a.txt"));
+
+        assert.deepStrictEqual(result, error("enotdir"));
+      });
+
+      it("directory that doesn't exist", async () => {
+        const result = await list(Type.bitstring("nonexistent"));
+
+        assert.deepStrictEqual(result, error("enoent"));
+      });
+
+      it("empty path", async () => {
+        const result = await list(Type.bitstring(""));
+
+        assert.deepStrictEqual(result, error("enoent"));
+      });
+
+      it("term that can't be a path", async () => {
+        const result = await list(Type.integer(1));
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
+    });
+  }
 
   describe("native_name_encoding/0", () => {
     it("returns utf8", () => {
@@ -553,235 +821,606 @@ describe("Erlang_File", () => {
     });
   });
 
-  describe("read_file_info/1", () => {
-    const read_file_info = Erlang_File["read_file_info/1"];
+  // Client-only, with no Elixir consistency twin - the server opens the file.
+  it("open/2", () => {
+    let thrown;
 
-    const enoent = Type.tuple([Type.atom("error"), Type.atom("enoent")]);
-    const badarg = Type.tuple([Type.atom("error"), Type.atom("badarg")]);
+    try {
+      Erlang_File["open/2"](Type.bitstring("a.txt"), Type.list());
+    } catch (error) {
+      thrown = error;
+    }
 
-    it("binary path that doesn't exist", () => {
-      const result = read_file_info(Type.bitstring("nonexistent_dir/file"));
+    assert.isTrue(HologramInterpreterError.isUnported(thrown));
 
-      assert.deepStrictEqual(result, enoent);
-    });
+    assert.equal(
+      thrown.message,
+      "file:open/2, which File.open/2 and File.stream!/2 call, isn't supported on the client yet",
+    );
+  });
 
-    it("charlist path that doesn't exist", () => {
-      const result = read_file_info(Type.charlist("nonexistent_dir/file"));
+  describe("read_file/1", () => {
+    const read_file = Erlang_File["read_file/1"];
 
-      assert.deepStrictEqual(result, enoent);
-    });
-
-    it("atom path that doesn't exist", () => {
-      const result = read_file_info(Type.atom("nonexistent_file"));
-
-      assert.deepStrictEqual(result, enoent);
-    });
-
-    it("deep list path that doesn't exist", () => {
-      const result = read_file_info(
+    const cases = [
+      ["binary path", Type.bitstring("/$hologram/files/dir/b.txt")],
+      ["charlist path", Type.charlist("dir/b.txt")],
+      ["atom path", Type.atom("dir/b.txt")],
+      [
+        "deep list path",
         Type.list([
-          Type.atom("nonexistent_"),
-          Type.list([Type.charlist("fi"), Type.atom("le")]),
+          Type.charlist("d"),
+          Type.list([Type.atom("ir"), Type.charlist("/b")]),
+          Type.atom(".txt"),
         ]),
-      );
+      ],
+      [
+        "improper list path with an atom tail",
+        Type.improperList([Type.atom("dir"), Type.atom("/b.txt")]),
+      ],
+    ];
 
-      assert.deepStrictEqual(result, enoent);
+    for (const [label, path] of cases) {
+      it(label, async () => {
+        const result = await read_file(path);
+
+        assert.deepStrictEqual(result, ok(Bitstring.fromBytes([98, 0, 255])));
+      });
+    }
+
+    it("path with a letter past U+007F", async () => {
+      const result = await read_file(Type.charlist("ż.txt"));
+
+      assert.deepStrictEqual(result, ok(Bitstring.fromBytes([122])));
     });
 
-    it("improper list path with an atom tail", () => {
-      const result = read_file_info(
-        Type.improperList([Type.atom("nonexistent_"), Type.atom("file")]),
-      );
+    it("deeply nested list path", async () => {
+      let path = Type.atom("ż.txt");
 
-      assert.deepStrictEqual(result, enoent);
+      for (let i = 0; i < DEEP_NESTING; ++i) {
+        path = Type.list([path]);
+      }
+
+      const result = await read_file(path);
+
+      assert.deepStrictEqual(result, ok(Bitstring.fromBytes([122])));
     });
 
-    it("binary path that isn't valid UTF-8", () => {
-      const result = read_file_info(Bitstring.fromBytes([255]));
+    it("directory", async () => {
+      const result = await read_file(Type.bitstring("dir"));
 
-      assert.deepStrictEqual(result, enoent);
+      assert.deepStrictEqual(result, error("eisdir"));
     });
 
-    it("empty binary", () => {
-      const result = read_file_info(Type.bitstring(""));
+    it("path that doesn't exist", async () => {
+      const result = await read_file(Type.bitstring("nonexistent"));
 
-      assert.deepStrictEqual(result, enoent);
+      assert.deepStrictEqual(result, error("enoent"));
     });
 
-    it("empty list", () => {
-      const result = read_file_info(Type.list());
+    it("empty path", async () => {
+      const result = await read_file(Type.bitstring(""));
 
-      assert.deepStrictEqual(result, enoent);
+      assert.deepStrictEqual(result, error("enoent"));
     });
 
-    it("binary with a null character", () => {
-      const result = read_file_info(Type.bitstring("a\0b"));
+    it("binary with a null character", async () => {
+      const result = await read_file(Type.bitstring("a.txt\0"));
 
-      assert.deepStrictEqual(result, badarg);
+      assert.deepStrictEqual(result, error("badarg"));
     });
 
-    it("charlist with a null character", () => {
-      const result = read_file_info(Type.charlist("a\0b"));
+    it("term that can't be a path", async () => {
+      const result = await read_file(Type.integer(1));
 
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("atom with a null character", () => {
-      const result = read_file_info(Type.atom("a\0b"));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("list with an integer that isn't a code point", () => {
-      const result = read_file_info(Type.list([Type.integer(0xd800)]));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("list with a binary", () => {
-      const result = read_file_info(Type.list([Type.bitstring("a")]));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("improper list with an integer tail", () => {
-      const result = read_file_info(
-        Type.improperList([Type.integer(97), Type.integer(98)]),
-      );
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("bitstring that isn't a binary", () => {
-      const result = read_file_info(Type.bitstring([1, 0, 1]));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    // Client-only, with no Elixir consistency twin - the BEAM asks the process for the info of the file
-    // it has open.
-    it("PID", () => {
-      const result = read_file_info(Type.pid("client@host", [0, 11, 112]));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("term that can't be a path", () => {
-      const result = read_file_info(Type.integer(1));
-
-      assert.deepStrictEqual(result, badarg);
+      assert.deepStrictEqual(result, error("badarg"));
     });
   });
 
-  describe("read_link/1", () => {
-    const read_link = Erlang_File["read_link/1"];
+  describe("read_file/2", () => {
+    const read_file = Erlang_File["read_file/2"];
+    const path = Type.bitstring("a.txt");
+    const raw = Type.atom("raw");
 
-    const enoent = Type.tuple([Type.atom("error"), Type.atom("enoent")]);
-    const badarg = Type.tuple([Type.atom("error"), Type.atom("badarg")]);
+    it("no options", async () => {
+      const result = await read_file(path, Type.list());
 
-    it("binary path that doesn't exist", () => {
-      const result = read_link(Type.bitstring("nonexistent_dir/link"));
-
-      assert.deepStrictEqual(result, enoent);
+      assert.deepStrictEqual(result, ok(Bitstring.fromBytes([97])));
     });
 
-    it("charlist path that doesn't exist", () => {
-      const result = read_link(Type.charlist("nonexistent_dir/link"));
+    it("raw option", async () => {
+      const result = await read_file(path, Type.list([raw]));
 
-      assert.deepStrictEqual(result, enoent);
+      assert.deepStrictEqual(result, ok(Bitstring.fromBytes([97])));
     });
 
-    it("atom path that doesn't exist", () => {
-      const result = read_link(Type.atom("nonexistent_link"));
+    it("unknown option", async () => {
+      const result = await read_file(path, Type.list([Type.integer(1)]));
 
-      assert.deepStrictEqual(result, enoent);
+      assert.deepStrictEqual(result, ok(Bitstring.fromBytes([97])));
     });
 
-    it("deep list path that doesn't exist", () => {
-      const result = read_link(
-        Type.list([
-          Type.atom("nonexistent_"),
-          Type.list([Type.charlist("li"), Type.atom("nk")]),
-        ]),
+    it("error tuple in the options, before a term that can't be a path", async () => {
+      const result = await read_file(
+        Type.integer(1),
+        Type.list([raw, error("my_reason")]),
       );
 
-      assert.deepStrictEqual(result, enoent);
+      assert.deepStrictEqual(result, error("my_reason"));
     });
 
-    it("improper list path with an atom tail", () => {
-      const result = read_link(
-        Type.improperList([Type.atom("nonexistent_"), Type.atom("link")]),
+    it("term that can't be a path", async () => {
+      const result = await read_file(Type.integer(1), Type.list([raw]));
+
+      assert.deepStrictEqual(result, error("badarg"));
+    });
+
+    it("options that aren't a list", () => {
+      assertBoxedError(
+        () => read_file(path, raw),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":file.read_file/2", [path, raw]),
       );
-
-      assert.deepStrictEqual(result, enoent);
     });
 
-    it("binary path that isn't valid UTF-8", () => {
-      const result = read_link(Bitstring.fromBytes([255]));
+    it("improper list of options", () => {
+      const tail = Type.integer(1);
 
-      assert.deepStrictEqual(result, enoent);
-    });
-
-    it("empty binary", () => {
-      const result = read_link(Type.bitstring(""));
-
-      assert.deepStrictEqual(result, enoent);
-    });
-
-    it("empty list", () => {
-      const result = read_link(Type.list());
-
-      assert.deepStrictEqual(result, enoent);
-    });
-
-    it("binary with a null character", () => {
-      const result = read_link(Type.bitstring("a\0b"));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("charlist with a null character", () => {
-      const result = read_link(Type.charlist("a\0b"));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("atom with a null character", () => {
-      const result = read_link(Type.atom("a\0b"));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("list with an integer that isn't a code point", () => {
-      const result = read_link(Type.list([Type.integer(0xd800)]));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("list with a binary", () => {
-      const result = read_link(Type.list([Type.bitstring("a")]));
-
-      assert.deepStrictEqual(result, badarg);
-    });
-
-    it("improper list with an integer tail", () => {
-      const result = read_link(
-        Type.improperList([Type.integer(97), Type.integer(98)]),
+      assertBoxedError(
+        () => read_file(path, Type.improperList([raw, tail])),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":file.check_args/1", [tail]),
       );
+    });
+  });
 
-      assert.deepStrictEqual(result, badarg);
+  for (const functionName of ["read_file_info", "read_link_info"]) {
+    const fileInfo = (size, type, time, mode) =>
+      Type.tuple([
+        Type.atom("file_info"),
+        Type.integer(size),
+        Type.atom(type),
+        Type.atom("read_write"),
+        time,
+        time,
+        time,
+        Type.integer(mode),
+        Type.integer(1),
+        ...Array(5).fill(Type.integer(0)),
+      ]);
+
+    const dateTime = (date) =>
+      Type.tuple([
+        Type.tuple(
+          [date.getFullYear(), date.getMonth() + 1, date.getDate()].map(
+            Type.integer,
+          ),
+        ),
+        Type.tuple(
+          [date.getHours(), date.getMinutes(), date.getSeconds()].map(
+            Type.integer,
+          ),
+        ),
+      ]);
+
+    // Worked out while a test runs, since the time zone can change after this file loads: on Windows,
+    // the zone that an earlier test file sets can stay after it's done.
+    const localTime = () => dateTime(new Date(MODIFIED_AT));
+
+    const universalTime = Type.tuple([
+      Type.tuple([2026, 7, 1].map(Type.integer)),
+      Type.tuple([12, 30, 15].map(Type.integer)),
+    ]);
+
+    describe(`${functionName}/1`, () => {
+      const read_info = Erlang_File[`${functionName}/1`];
+
+      it("file", async () => {
+        const result = await read_info(Type.bitstring("dir/b.txt"));
+
+        assert.deepStrictEqual(
+          result,
+          ok(fileInfo(3, "regular", localTime(), 0o100644)),
+        );
+      });
+
+      it("directory", async () => {
+        const result = await read_info(Type.bitstring("dir"));
+
+        assert.deepStrictEqual(
+          result,
+          ok(fileInfo(0, "directory", dateTime(new Date(0)), 0o40755)),
+        );
+      });
+
+      it("binary path that doesn't exist", async () => {
+        const result = await read_info(Type.bitstring("nonexistent_dir/file"));
+
+        assert.deepStrictEqual(result, error("enoent"));
+      });
+
+      it("binary path that isn't valid UTF-8", async () => {
+        const result = await read_info(Bitstring.fromBytes([255]));
+
+        assert.deepStrictEqual(result, error("enoent"));
+      });
+
+      it("empty binary", async () => {
+        const result = await read_info(Type.bitstring(""));
+
+        assert.deepStrictEqual(result, error("enoent"));
+      });
+
+      it("empty list", async () => {
+        const result = await read_info(Type.list());
+
+        assert.deepStrictEqual(result, error("enoent"));
+      });
+
+      it("binary with a null character", async () => {
+        const result = await read_info(Type.bitstring("a\0b"));
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
+
+      it("term that can't be a path", async () => {
+        const result = await read_info(Type.integer(1));
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
     });
 
-    it("bitstring that isn't a binary", () => {
-      const result = read_link(Type.bitstring([1, 0, 1]));
+    describe(`${functionName}/2`, () => {
+      const read_info = Erlang_File[`${functionName}/2`];
+      const path = Type.bitstring("dir/b.txt");
+      const raw = Type.atom("raw");
+      const time = Type.atom("time");
 
-      assert.deepStrictEqual(result, badarg);
+      const timeOption = (value) => Type.tuple([time, value]);
+
+      const cases = [
+        ["no options", [], localTime],
+        ["local time", [timeOption(Type.atom("local"))], localTime],
+        [
+          "universal time",
+          [timeOption(Type.atom("universal"))],
+          () => universalTime,
+        ],
+        [
+          "POSIX time",
+          [timeOption(Type.atom("posix"))],
+          () => Type.integer(Math.floor(MODIFIED_AT / 1000)),
+        ],
+        [
+          "several time options, with others",
+          [
+            raw,
+            Type.integer(1),
+            timeOption(Type.atom("universal")),
+            timeOption(Type.atom("posix")),
+          ],
+          () => universalTime,
+        ],
+      ];
+
+      for (const [label, opts, expectedTime] of cases) {
+        it(label, async () => {
+          const result = await read_info(path, Type.list(opts));
+
+          assert.deepStrictEqual(
+            result,
+            ok(fileInfo(3, "regular", expectedTime(), 0o100644)),
+          );
+        });
+      }
+
+      it("time before 1902", async () => {
+        const oldPath = Type.bitstring("old.txt");
+        const earliest = Date.UTC(1902, 0, 1);
+
+        const expectedTimes = {
+          local: dateTime(new Date(earliest)),
+          posix: Type.integer(earliest / 1000),
+          universal: Type.tuple([
+            Type.tuple([1902, 1, 1].map(Type.integer)),
+            Type.tuple([0, 0, 0].map(Type.integer)),
+          ]),
+        };
+
+        for (const [type, expected] of Object.entries(expectedTimes)) {
+          assert.deepStrictEqual(
+            await read_info(oldPath, Type.list([timeOption(Type.atom(type))])),
+            ok(fileInfo(3, "regular", expected, 0o100644)),
+          );
+        }
+      });
+
+      it("unknown time type", async () => {
+        const opts = Type.list([timeOption(Type.atom("abc"))]);
+        const result = await read_info(path, opts);
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
+
+      it("time option without a type", async () => {
+        const result = await read_info(path, Type.list([time]));
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
+
+      it("unknown time type, for a path that doesn't exist", async () => {
+        const result = await read_info(
+          Type.bitstring("nonexistent"),
+          Type.list([time]),
+        );
+
+        assert.deepStrictEqual(result, error("enoent"));
+      });
+
+      it("options that aren't a list, before a term that can't be a path", () => {
+        assertBoxedError(
+          () => read_info(Type.integer(1), raw),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(`:file.${functionName}/2`, [
+            Type.integer(1),
+            raw,
+          ]),
+        );
+      });
+
+      it("improper list of options", () => {
+        assertBoxedError(
+          () =>
+            read_info(
+              path,
+              Type.improperList([Type.atom("a"), Type.atom("b")]),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a proper list"),
+        );
+      });
+
+      it("improper list of options with a time option before its tail", async () => {
+        const result = await read_info(
+          path,
+          Type.improperList([
+            raw,
+            timeOption(Type.atom("universal")),
+            Type.atom("b"),
+          ]),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          ok(fileInfo(3, "regular", universalTime, 0o100644)),
+        );
+      });
+
+      it("improper list of options with raw and no time option", () => {
+        assertBoxedError(
+          () => read_info(path, Type.improperList([raw, Type.atom("b")])),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":prim_file.proplist_get_value/3", [
+            time,
+            Type.atom("b"),
+            Type.atom("local"),
+          ]),
+        );
+      });
+
+      it("improper list of options, with a term that can't be a path", async () => {
+        const result = await read_info(
+          Type.integer(1),
+          Type.improperList([raw, Type.atom("b")]),
+        );
+
+        assert.deepStrictEqual(result, error("badarg"));
+      });
+    });
+  }
+
+  // Client-only, with no Elixir consistency twin - the BEAM's frames were checked by hand.
+  describe("traces of improper lists of options", () => {
+    const member = Erlang_Lists["member/2"];
+    const originals = {};
+
+    // The runtime wraps each function, so that it has a frame.
+    beforeEach(() => {
+      for (const key of [
+        "_read_info/3",
+        "read_file/2",
+        "read_file_info/2",
+        "read_link_info/2",
+      ]) {
+        const [name, arity] = key.split("/");
+        originals[key] = Erlang_File[key];
+
+        Erlang_File[key] = Interpreter.defineErlangFunction(
+          "file",
+          name,
+          Number(arity),
+          originals[key],
+        );
+      }
+
+      Erlang_Lists["member/2"] = Interpreter.defineErlangFunction(
+        "lists",
+        "member",
+        2,
+        member,
+      );
     });
 
-    it("term that can't be a path", () => {
-      const result = read_link(Type.integer(1));
-
-      assert.deepStrictEqual(result, badarg);
+    afterEach(() => {
+      Object.assign(Erlang_File, originals);
+      Erlang_Lists["member/2"] = member;
     });
+
+    const cases = [
+      ["read_file/2", "raw", "file:check_args", "file:read_file"],
+      ["read_file_info/2", "a", "lists:member", "file:read_file_info"],
+      [
+        "read_file_info/2",
+        "raw",
+        "prim_file:proplist_get_value",
+        "prim_file:read_file_info",
+      ],
+      ["read_link_info/2", "a", "lists:member", "file:read_link_info"],
+      [
+        "read_link_info/2",
+        "raw",
+        "prim_file:proplist_get_value",
+        "prim_file:read_link_info",
+      ],
+    ];
+
+    for (const [key, option, ...frames] of cases) {
+      it(`${key}, ${option} option`, () => {
+        const opts = Type.improperList([Type.atom(option), Type.atom("b")]);
+
+        const {stacktrace} = raiseWithFrames(() =>
+          Erlang_File[key](Type.bitstring("a.txt"), opts),
+        );
+
+        assert.deepStrictEqual(
+          stacktrace.map((frame) => `${frame.module}:${frame.function}`),
+          frames,
+        );
+      });
+    }
+  });
+
+  // Client-only, with no Elixir consistency twin - the BEAM asks the process for the info of the file
+  // it has open.
+  it("read_file_info/1 with a PID", async () => {
+    const result = await Erlang_File["read_file_info/1"](
+      Type.pid("client@host", [0, 11, 112]),
+    );
+
+    assert.deepStrictEqual(result, error("badarg"));
+  });
+
+  for (const name of ["read_link/1", "read_link_all/1"]) {
+    describe(name, () => {
+      const read_link = Erlang_File[name];
+
+      const cases = [
+        ["binary path of a file", Type.bitstring("a.txt"), "einval"],
+        ["charlist path of a file", Type.charlist("a.txt"), "einval"],
+        ["atom path of a file", Type.atom("a.txt"), "einval"],
+        [
+          "deep list path of a file",
+          Type.list([
+            Type.charlist("a"),
+            Type.list([Type.charlist(".t"), Type.atom("xt")]),
+          ]),
+          "einval",
+        ],
+        [
+          "improper list path of a file, with an atom tail",
+          Type.improperList([Type.atom("a"), Type.atom(".txt")]),
+          "einval",
+        ],
+        [
+          "binary path that isn't valid UTF-8",
+          Bitstring.fromBytes([255]),
+          "enoent",
+        ],
+        ["empty binary", Type.bitstring(""), "enoent"],
+        ["empty list", Type.list(), "enoent"],
+        ["binary with a null character", Type.bitstring("a\0b"), "badarg"],
+        ["charlist with a null character", Type.charlist("a\0b"), "badarg"],
+        ["atom with a null character", Type.atom("a\0b"), "badarg"],
+        [
+          "list with an integer that isn't a code point",
+          Type.list([Type.integer(0xd800)]),
+          "badarg",
+        ],
+        ["list with a binary", Type.list([Type.bitstring("a")]), "badarg"],
+        [
+          "improper list with an integer tail",
+          Type.improperList([Type.integer(97), Type.integer(98)]),
+          "badarg",
+        ],
+        ["bitstring that isn't a binary", Type.bitstring([1, 0, 1]), "badarg"],
+        ["term that can't be a path", Type.integer(1), "badarg"],
+      ];
+
+      for (const [label, path, reason] of cases) {
+        it(label, () => {
+          assert.deepStrictEqual(read_link(path), error(reason));
+        });
+      }
+
+      // Client-only, with no Elixir consistency twin - the BEAM gives enoent, while the client doesn't
+      // look.
+      it("path that doesn't exist", () => {
+        const result = read_link(Type.bitstring("nonexistent"));
+
+        assert.deepStrictEqual(result, error("einval"));
+      });
+    });
+  }
+
+  describe("set_cwd/1", () => {
+    const set_cwd = Erlang_File["set_cwd/1"];
+
+    it("current directory", async () => {
+      const result = await set_cwd(Type.bitstring("."));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+    });
+
+    // Client-only, with no Elixir consistency twin - the BEAM would change the directory of the tests
+    // that run at the same time.
+    it("absolute path", async () => {
+      const result = await set_cwd(Type.bitstring("/$hologram/files/dir/ż"));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+
+      assert.deepStrictEqual(
+        Erlang_File["get_cwd/0"](),
+        ok(Type.charlist("/$hologram/files/dir/ż")),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - see above.
+    it("relative path", async () => {
+      await set_cwd(Type.bitstring("dir/ż"));
+
+      const result = await set_cwd(Type.bitstring("../../dir"));
+
+      assert.deepStrictEqual(result, Type.atom("ok"));
+
+      assert.deepStrictEqual(
+        Erlang_File["get_cwd/0"](),
+        ok(Type.charlist("/$hologram/files/dir")),
+      );
+    });
+
+    const errors = [
+      ["file", Type.bitstring("a.txt"), "enotdir"],
+      ["path that doesn't exist", Type.bitstring("nonexistent"), "enoent"],
+      ["empty path", Type.bitstring(""), "enoent"],
+      [
+        "binary path that isn't valid UTF-8",
+        Bitstring.fromBytes([255]),
+        "no_translation",
+      ],
+      ["term that can't be a path", Type.integer(1), "badarg"],
+    ];
+
+    for (const [label, path, reason] of errors) {
+      it(label, async () => {
+        const result = await set_cwd(path);
+
+        assert.deepStrictEqual(result, error(reason));
+
+        assert.deepStrictEqual(
+          Erlang_File["get_cwd/0"](),
+          ok(Type.charlist("/$hologram/files")),
+        );
+      });
+    }
   });
 });

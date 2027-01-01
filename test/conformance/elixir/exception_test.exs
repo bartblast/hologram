@@ -21,10 +21,13 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
         :erlang
       ],
       failing: [
-        {"read, copy, rename and link files, and the client has no files yet (#1532)",
+        {"read files, which a case can't do until it runs in its own process (#2996)",
          [
            :"doctest module File.CopyError (1)",
-           :"doctest module File.Error (1)",
+           :"doctest module File.Error (1)"
+         ]},
+        {"rename and link files, which the client can't do yet (#3180)",
+         [
            :"doctest module File.LinkError (1)",
            :"doctest module File.RenameError (1)"
          ]},
@@ -43,8 +46,8 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"test message/1"
          ]},
         {"define a module, which waits for a message, and a case can't do that until it runs " <>
-           "in its own process (#2996), and past that compile it (#2330), write it to a file " <>
-           "(#3180) and read it back from there (#1532), which the client can't do yet either",
+           "in its own process (#2996), and past that compile it (#2330) and write it to a file " <>
+           "(#3180), which the client can't do yet either",
          [
            :"test blaming annotates function clause errors",
            :"test blaming annotates undefined function error with module suggestions",
@@ -53,9 +56,9 @@ defmodule Hologram.Conformance.Elixir.ExceptionTest do
            :"test blaming unit tests annotates clauses errors"
          ]},
         {"defines a module, which waits for a message, and a case can't do that until it " <>
-           "runs in its own process (#2996), and past that compiles it (#2330), writes it to a " <>
-           "file (#3180) and reads it back from there (#1532), which the client can't do yet " <>
-           "either", [:"test blaming reverts is_struct macro on guards for blaming"]},
+           "runs in its own process (#2996), and past that compiles it (#2330) and writes it to a " <>
+           "file (#3180), which the client can't do yet either",
+         [:"test blaming reverts is_struct macro on guards for blaming"]},
         {"evaluates code that defines a module, which the client can't do yet (#2330), and which " <>
            "waits for a message first, and a case can't do that until it runs in its own process " <>
            "(#2996)", [:"test format_stacktrace/1 from module"]},
