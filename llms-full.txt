@@ -10699,6 +10699,28 @@ Two cases differ from the server, and both can show fields that `@derive` hides:
 - When structs are nested too deeply for the browser's call stack, every struct in the value prints as a plain map. With a custom `inspect_fun`, the call raises the browser's own stack error instead.
 - When an implementation calls a function the browser doesn't have, the struct prints as `#Inspect.Error<...>`, with the function's name and the struct's fields as a map.
 
+#### Logging
+
+Messages that client code logs with `Logger`, or with Erlang's `:logger`, go to the browser console. The level picks the console method:
+
+- `debug` prints with `console.debug`, which Chrome shows only when you turn on its Verbose level
+- `info` and `notice` print with `console.info`
+- `warning` prints with `console.warn`
+- `error`, `critical`, `alert` and `emergency` print with `console.error`
+
+Each entry is the level and the text, like `[error] upload failed`, without the time or metadata. The browser doesn't truncate long messages.
+
+The browser gets its log level from the `:logger` config when the app compiles:
+
+```elixir
+# config/prod.exs
+config :logger, level: :warning
+```
+
+Set it in `config/config.exs` or in a file for one environment, like `config/prod.exs`. A level set in `config/runtime.exs` changes what a release logs on the server, but not in the browser. Without a configured level, the browser logs everything from `debug` up. Anyone who opens the console can read these messages, so don't log secrets in client code.
+
+A function that builds a message can wait, like for a task, if the code that logs it can. In code that can't wait, like a template or `init/2`, a function passed to `Logger` raises a `Hologram.MisuseError` when it has to wait. With `:logger`, the code goes on and the error shows in the logged message. Awaiting Inside Callbacks in the JavaScript Interop documentation lists the code that can't wait.
+
 #### Regexes That Backtrack Too Much
 
 Some regexes can match the same text in many ways. In `~r/^(\w+\s?)+$/`, the group can take the word `hello` in one round, or as `hel` and `lo` in two. When a text doesn't match, like a long sentence that ends with `!`, the regex goes back and tries all of those ways, and each letter adds more of them.
