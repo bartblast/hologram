@@ -90,6 +90,7 @@ function nested(term) {
 }
 
 describe("Erlang_Unicode_Util", () => {
+  // Client-only: a private function of the port.
   describe("_starts_with_non_character/1", () => {
     const startsWithNonCharacter =
       Erlang_Unicode_Util["_starts_with_non_character/1"];

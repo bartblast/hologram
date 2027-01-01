@@ -71,6 +71,15 @@ defmodule Hologram.ExJsConsistency.Erlang.LoggerTest do
     test "chardata" do
       assert log_error(["abc", 32, [~c"xyz"]]) == "abc xyz"
     end
+
+    test "empty list" do
+      log =
+        capture_log([format: "$level: $message", colors: [enabled: false]], fn ->
+          assert macro_log(%{}, [], %{}) == :ok
+        end)
+
+      assert log == "error: "
+    end
   end
 
   describe "log_allowed/4, fun and arg" do
@@ -165,6 +174,12 @@ defmodule Hologram.ExJsConsistency.Erlang.LoggerTest do
       fun = fn _arg -> raise ArgumentError, "my error" end
 
       assert log_error({fun, 1}, domain_meta([:otp, :sasl])) == nil
+    end
+
+    test "report with a callback that raises and the domain of such a report from the fun" do
+      metadata = %{domain: [:otp, :sasl], report_cb: fn _report -> raise "my error" end}
+
+      assert log_error({fn _arg -> {%{a: 1}, metadata} end, 1}) == nil
     end
 
     test "supervisor reports of error_logger" do

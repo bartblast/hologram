@@ -115,7 +115,7 @@ describe("Erlang_Code_Server", () => {
       assertBoxedFalse(call(Type.atom("del_path"), missingModule));
     });
 
-    // Client-only test: OTP's server crashes, which stops the node.
+    // Client-only: OTP's server crashes, which stops the node.
     it("del_path with a bad name", () => {
       assertCall([Type.atom("del_path"), Type.integer(1)], badName);
     });
@@ -478,6 +478,7 @@ describe("Erlang_Code_Server", () => {
           }
         });
 
+        // Client-only: the server has no JavaScript errors.
         it("on_load function that raises a JavaScript error", () => {
           const code = prepare(NAME, () => {
             throw new Error("my error");
@@ -575,6 +576,8 @@ describe("Erlang_Code_Server", () => {
         });
       });
 
+      // Client-only: the server ends when they don't follow a get_object_code request that it still
+      // waits for.
       it("load_ok and load_error", () => {
         assert.deepStrictEqual(
           call(
@@ -653,7 +656,7 @@ describe("Erlang_Code_Server", () => {
       });
     });
 
-    // Client-only test: the server ignores such a request, and its caller waits forever.
+    // Client-only: the server ignores such a request, and its caller waits forever.
     it("raises ArgumentError if the server doesn't know the request", () => {
       const requests = [
         Type.atom("my_request"),
@@ -729,6 +732,7 @@ describe("Erlang_Code_Server", () => {
       assertBoxedFalse(is_loaded(Type.integer(1)));
     });
 
+    // Client-only: the server always has a code table.
     describe("on a page without the code table", () => {
       let codeTable;
 

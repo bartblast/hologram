@@ -84,7 +84,7 @@ describe("Erlang_File", () => {
     }
   });
 
-  // Only a page has dropped files, so there's no consistency test.
+  // Client-only: only a page has dropped files.
   describe("dropped files", () => {
     beforeEach(() => {
       DroppedFileRegistry.put(
@@ -142,8 +142,8 @@ describe("Erlang_File", () => {
     });
   });
 
-  // Private in the port, so there's no consistency test. The expected values come from
-  // io_lib:format("~w", [term]) on the BEAM, with the outer list off.
+  // Client-only: a private function of the port. The expected values come from io_lib:format("~w",
+  // [term]) on the BEAM, with the outer list off.
   describe("_write_term/1", () => {
     const writeTerm = Erlang_File["_write_term/1"];
 
@@ -681,6 +681,7 @@ describe("Erlang_File", () => {
       assert.deepStrictEqual(result, ok(Type.charlist("/$hologram/files")));
     });
 
+    // Client-only: the BEAM would change the directory of the tests that run at the same time.
     it("working directory another call set", () => {
       ERTS.workingDirectory = "/$hologram/files/dir";
       const result = Erlang_File["get_cwd/0"]();
@@ -821,7 +822,7 @@ describe("Erlang_File", () => {
     });
   });
 
-  // Client-only, with no Elixir consistency twin - the server opens the file.
+  // Client-only: the server opens the file.
   it("open/2", () => {
     let thrown;
 
@@ -1219,7 +1220,8 @@ describe("Erlang_File", () => {
     });
   }
 
-  // Client-only, with no Elixir consistency twin - the BEAM's frames were checked by hand.
+  // Client-only: the test wraps the ports the way a bundle registers them. The BEAM's frames were
+  // checked by hand.
   describe("traces of improper lists of options", () => {
     const member = Erlang_Lists["member/2"];
     const originals = {};
@@ -1290,8 +1292,7 @@ describe("Erlang_File", () => {
     }
   });
 
-  // Client-only, with no Elixir consistency twin - the BEAM asks the process for the info of the file
-  // it has open.
+  // Client-only: the BEAM asks the process for the info of the file it has open.
   it("read_file_info/1 with a PID", async () => {
     const result = await Erlang_File["read_file_info/1"](
       Type.pid("client@host", [0, 11, 112]),
@@ -1352,8 +1353,7 @@ describe("Erlang_File", () => {
         });
       }
 
-      // Client-only, with no Elixir consistency twin - the BEAM gives enoent, while the client doesn't
-      // look.
+      // Client-only: the BEAM gives enoent, while the client doesn't look.
       it("path that doesn't exist", () => {
         const result = read_link(Type.bitstring("nonexistent"));
 
@@ -1371,8 +1371,7 @@ describe("Erlang_File", () => {
       assert.deepStrictEqual(result, Type.atom("ok"));
     });
 
-    // Client-only, with no Elixir consistency twin - the BEAM would change the directory of the tests
-    // that run at the same time.
+    // Client-only: the BEAM would change the directory of the tests that run at the same time.
     it("absolute path", async () => {
       const result = await set_cwd(Type.bitstring("/$hologram/files/dir/ż"));
 
@@ -1384,7 +1383,7 @@ describe("Erlang_File", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - see above.
+    // Client-only: the BEAM would change the directory of the tests that run at the same time.
     it("relative path", async () => {
       await set_cwd(Type.bitstring("dir/ż"));
 

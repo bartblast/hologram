@@ -58,20 +58,20 @@ describe("Erlang_Code", () => {
       });
     };
 
-    describe("on a page with the code table", () => {
-      beforeEach(() => {
-        CodeTable.preLoadedNames = ["erlang"];
-      });
-
-      afterEach(() => {
-        CodeTable.preLoadedNames = [];
-      });
-
-      testAnswer();
+    beforeEach(() => {
+      CodeTable.preLoadedNames = ["erlang"];
     });
 
+    afterEach(() => {
+      CodeTable.preLoadedNames = [];
+    });
+
+    testAnswer();
+
+    // Client-only: the server always has a code table.
     describe("on a page without the code table", () => {
       beforeEach(() => {
+        CodeTable.preLoadedNames = [];
         ERTS.codeTable = undefined;
       });
 
@@ -83,7 +83,7 @@ describe("Erlang_Code", () => {
     });
   });
 
-  // Client-only test: the server's answer depends on how its BEAM was built.
+  // Client-only: the server's answer depends on how its BEAM was built.
   it("coverage_support/0", () => {
     assertBoxedFalse(Erlang_Code["coverage_support/0"]());
   });
@@ -203,7 +203,7 @@ describe("Erlang_Code", () => {
     });
   });
 
-  // Client-only tests: they raise only on a BEAM built without support for coverage.
+  // Client-only: they raise only on a BEAM built without support for coverage.
   describe("functions that need support for coverage", () => {
     const lists = Type.atom("lists");
 
@@ -336,33 +336,33 @@ describe("Erlang_Code", () => {
       });
     };
 
-    describe("on a page with the code table", () => {
-      beforeEach(() => {
-        CodeTable.preLoadedNames = ["erlang"];
-      });
-
-      afterEach(() => {
-        CodeTable.reset();
-        CodeTable.preLoadedNames = [];
-      });
-
-      testAnswers();
-
-      it("module loaded with a file", () => {
-        const file = Type.charlist("/my_dir/lists.beam");
-        CodeTable.files.set("lists", file);
-        const instance = CodeTable.takeModule("lists");
-        const result = which(Type.atom("lists"));
-        CodeTable.putModule("lists", instance);
-
-        assert.deepStrictEqual(result, file);
-      });
+    beforeEach(() => {
+      CodeTable.preLoadedNames = ["erlang"];
     });
 
+    afterEach(() => {
+      CodeTable.reset();
+      CodeTable.preLoadedNames = [];
+    });
+
+    testAnswers();
+
+    it("module loaded with a file", () => {
+      const file = Type.charlist("/my_dir/lists.beam");
+      CodeTable.files.set("lists", file);
+      const instance = CodeTable.takeModule("lists");
+      const result = which(Type.atom("lists"));
+      CodeTable.putModule("lists", instance);
+
+      assert.deepStrictEqual(result, file);
+    });
+
+    // Client-only: the server always has a code table.
     describe("on a page without the code table", () => {
       const codeTable = ERTS.codeTable;
 
       beforeEach(() => {
+        CodeTable.preLoadedNames = [];
         ERTS.codeTable = undefined;
       });
 

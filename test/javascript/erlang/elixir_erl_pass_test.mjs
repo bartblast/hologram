@@ -79,6 +79,7 @@ describe("Erlang_Elixir_Erl_Pass", () => {
       });
     }
 
+    // Client-only: the server's processes wait without JavaScript promises.
     describe("client-only behaviour", () => {
       it("raises Hologram.MisuseError if the function awaits a task", () => {
         Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 0, async () =>
@@ -97,6 +98,7 @@ describe("Erlang_Elixir_Erl_Pass", () => {
     });
   });
 
+  // Client-only: the version of the port that waits for JavaScript promises.
   describe("no_parens_remote@async/2", () => {
     const no_parens_remote = Erlang_Elixir_Erl_Pass["no_parens_remote@async/2"];
     const key = Type.atom("my_fun");

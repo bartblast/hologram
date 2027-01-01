@@ -2701,7 +2701,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       });
 
       // The server raises SystemLimitError here.
-      it("one past the system limit gives no fragments", () => {
+      it("one past the system limit", () => {
         let deep = Type.list();
 
         for (let i = 0; i < 50_000; ++i) {
@@ -6064,7 +6064,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
-    // Raising here would hide the error the message is for.
+    // Client-only: the server always has the regex compiler. Raising here would hide the error the
+    // message is for.
     it("re compile/2: says nothing of the pattern with no regex compiler loaded", () => {
       const originalCompiler = ERTS.regexCompiler;
       ERTS.regexCompiler = null;
@@ -6085,7 +6086,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    // The compiler's script can come before the engine's, which the compiler needs.
+    // Client-only: the server always has the regex engine. On a page the compiler's script can come
+    // before the engine's, which the compiler needs.
     it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
       const originalEngine = ERTS.regex;
       ERTS.regex = null;
@@ -6106,7 +6108,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    // The compiler's script can come before the one with the Unicode data.
+    // Client-only: the server always has the Unicode data. On a page the compiler's script can come
+    // before the one with the data.
     it("re compile/2: says nothing of the pattern with no regex Unicode data loaded", () => {
       const originalData = ERTS.regexUnicode;
       ERTS.regexUnicode = null;
@@ -6130,6 +6133,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    // Client-only: the server builds a pattern when it compiles it.
     describe("with a compiled pattern that can't be built", () => {
       const ref = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,

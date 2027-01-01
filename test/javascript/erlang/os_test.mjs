@@ -72,8 +72,8 @@ describe("Erlang_Os", () => {
     ],
   ];
 
-  // Client-only, with no Elixir consistency twin - the BEAM would run these commands in a shell,
-  // while the client, which has none, gives the error of a missing program.
+  // The BEAM would run these commands in a shell, while the client, which has none, gives the error
+  // of a missing program.
   const validCommands = [
     ["a charlist", Type.charlist("ls")],
     ["an atom", Type.atom("ls")],
@@ -131,13 +131,14 @@ describe("Erlang_Os", () => {
       });
     }
 
+    // Client-only: the BEAM would run the command in a shell.
     for (const [name, command] of validCommands) {
       it(`raises ArgumentError when the command is valid: ${name}`, () => {
         assertBoxedError(() => cmd(command), "ArgumentError", noShellMsg);
       });
     }
 
-    // Client-only, with no Elixir consistency twin - the BEAM has no such stack limit.
+    // Client-only: the BEAM has no such stack limit.
     it("checks a deeply nested command", () => {
       let command = list([int(97)]);
 
@@ -158,7 +159,7 @@ describe("Erlang_Os", () => {
       assert.deepStrictEqual(error.stacktrace, [cmdFrame([command], null)]);
     });
 
-    // Client-only, see validCommands.
+    // Client-only: the BEAM would run the command in a shell.
     it("error frame carries the cause when the command is valid", () => {
       const command = Type.charlist("ls");
       const error = catchError(() => cmd(command));
@@ -204,7 +205,7 @@ describe("Erlang_Os", () => {
       );
     });
 
-    // Client-only, see validCommands.
+    // Client-only: the BEAM would run the command in a shell.
     it("raises ArgumentError when the command is valid", () => {
       assertBoxedError(
         () => cmd(Type.charlist("ls"), Type.map()),
@@ -227,7 +228,7 @@ describe("Erlang_Os", () => {
     const env = Erlang_Os["env/0"];
     const putenv = Erlang_Os["putenv/2"];
 
-    // Client-only, with no Elixir consistency twin - the BEAM's environment is never empty.
+    // Client-only: the BEAM's environment is never empty.
     it("returns an empty list when no variable is set", () => {
       assert.deepStrictEqual(env(), Type.list());
     });
@@ -418,8 +419,8 @@ describe("Erlang_Os", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - the BEAM accepts siginfo on macOS and refuses
-    // it on Linux, while the client accepts only the signals that both of them accept.
+    // Client-only: the BEAM accepts siginfo on macOS and refuses it on Linux, while the client
+    // accepts only the signals that both of them accept.
     it("raises ArgumentError for siginfo", () => {
       assertBoxedError(
         () => setSignal(Type.atom("siginfo"), Type.atom("handle")),

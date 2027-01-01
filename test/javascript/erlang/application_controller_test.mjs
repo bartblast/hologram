@@ -90,7 +90,7 @@ describe("Erlang_Application_Controller", () => {
       assert.isNull(getEnv(app, key));
     });
 
-    // No Elixir consistency test, since the BEAM always runs the application_controller process.
+    // Client-only: the BEAM always runs the application_controller process.
     it("exits with noproc for any other request", () => {
       const requests = [
         Type.atom("which_applications"),
@@ -218,7 +218,7 @@ describe("Erlang_Application_Controller", () => {
       assertBoxedStrictEqual(call(unsetEnvRequest(app, key), timeout), ok);
     });
 
-    // No Elixir consistency test, since the BEAM always runs the application_controller process.
+    // Client-only: the BEAM always runs the application_controller process.
     it("exits with noproc for any other request", () => {
       const request = Type.tuple([Type.atom("stop_application"), app]);
       const infinity = Type.atom("infinity");

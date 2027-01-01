@@ -1215,6 +1215,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
     end
 
+    test "erlang is_integer/3: non-integer bound" do
+      stacktrace = [{:erlang, :is_integer, [5, 1, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
     test "erlang is_map_key: not a map" do
       stacktrace = [{:erlang, :is_map_key, [:k, :x], @error_info}]
 
@@ -1307,7 +1313,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "atomics compare_exchange: args out of range, signed array" do
+    test "atomics, compare_exchange: args out of range, signed array" do
       ref = :erts_internal.atomics_new(3, 1)
       args = [ref, 4, -0x8000000000000001, 0x8000000000000000]
       stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
@@ -1319,7 +1325,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "atomics compare_exchange: args out of range, unsigned array" do
+    test "atomics, compare_exchange: args out of range, unsigned array" do
       ref = :erts_internal.atomics_new(3, 0)
       args = [ref, 0, -1, 0x10000000000000000]
       stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
@@ -1331,7 +1337,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "atomics compare_exchange: highest index and values" do
+    test "atomics, compare_exchange: highest index and values" do
       ref = :erts_internal.atomics_new(3, 1)
       args = [ref, 3, -0x8000000000000000, 0x7FFFFFFFFFFFFFFF]
       stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
@@ -1339,7 +1345,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
-    test "atomics compare_exchange: wrong reference" do
+    test "atomics, compare_exchange: wrong reference" do
       args = [make_ref(), 0, 0x10000000000000000, :a]
       stacktrace = [{:atomics, :compare_exchange, args, @error_info}]
 
@@ -1351,13 +1357,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "atomics get: index out of range" do
+    test "atomics, get: index out of range" do
       stacktrace = [{:atomics, :get, [:erts_internal.atomics_new(3, 1), 4], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
     end
 
-    test "atomics info: wrong reference" do
+    test "atomics, info: wrong reference" do
       stacktrace = [{:atomics, :info, [:a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
@@ -1365,7 +1371,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "atomics new: bad size" do
+    test "atomics, new: bad size" do
       for {size, text} <- [{0, "out of range"}, {1.0, "not an integer"}] do
         stacktrace = [{:atomics, :new, [size, []], @error_info}]
 
@@ -1373,7 +1379,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "atomics new: bad options" do
+    test "atomics, new: bad options" do
       for {options, text} <- [
             {[:a], "invalid option in list"},
             {:a, "not a list"},
@@ -1388,7 +1394,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "atomics new: size over the limit" do
+    test "atomics, new: size over the limit" do
       stacktrace = [{:atomics, :new, [0x10000000000000000, []], @error_info}]
 
       assert :erl_erts_errors.format_error(:system_limit, stacktrace) == %{
@@ -1396,7 +1402,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "atomics functions with a value: not integers" do
+    test "atomics, functions with a value: not integers" do
       ref = :erts_internal.atomics_new(3, 1)
 
       for function <- [:add, :add_get, :exchange, :put, :sub, :sub_get] do
@@ -1409,7 +1415,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters get: index out of range" do
+    test "counters, get: index out of range" do
       for tag <- [:atomics, :write_concurrency], index <- [0, 4] do
         stacktrace = [{:counters, :get, [counters_array(3, tag), index], @error_info}]
 
@@ -1417,7 +1423,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters get: good args" do
+    test "counters, get: good args" do
       # OTP blames a third argument, which the function doesn't have.
       for tag <- [:atomics, :write_concurrency] do
         stacktrace = [{:counters, :get, [counters_array(3, tag), 3], @error_info}]
@@ -1426,7 +1432,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters get: wrong reference" do
+    test "counters, get: wrong reference" do
       stacktrace = [{:counters, :get, [:a, 0], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
@@ -1435,7 +1441,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "counters info: wrong reference" do
+    test "counters, info: wrong reference" do
       stacktrace = [{:counters, :info, [:a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
@@ -1443,7 +1449,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "counters new: bad size" do
+    test "counters, new: bad size" do
       for {size, text} <- [{0, "out of range"}, {1.0, "not an integer"}] do
         stacktrace = [{:counters, :new, [size, []], @error_info}]
 
@@ -1451,7 +1457,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters new: bad options" do
+    test "counters, new: bad options" do
       for {options, text} <- [
             {[:a], "invalid option in list"},
             {:a, "not a list"},
@@ -1466,7 +1472,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters new: size over the limit" do
+    test "counters, new: size over the limit" do
       stacktrace = [{:counters, :new, [0x10000000000000000, []], @error_info}]
 
       assert :erl_erts_errors.format_error(:system_limit, stacktrace) == %{
@@ -1474,7 +1480,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
-    test "counters functions with a value: value out of range" do
+    test "counters, functions with a value, value out of range" do
       for tag <- [:atomics, :write_concurrency], function <- [:add, :put, :sub] do
         args = [counters_array(3, tag), 3, 0x10000000000000000]
         stacktrace = [{:counters, function, args, @error_info}]
@@ -1483,7 +1489,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters functions with a value: value not an integer" do
+    test "counters, functions with a value, value not an integer" do
       for tag <- [:atomics, :write_concurrency], function <- [:add, :put, :sub] do
         stacktrace = [{:counters, function, [counters_array(3, tag), 1, 1.0], @error_info}]
 
@@ -1491,7 +1497,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters functions with a value: wrong index and value" do
+    test "counters, functions with a value, wrong index and value" do
       # The error of the index hides the one of the value.
       for tag <- [:atomics, :write_concurrency],
           {index, text} <- [{4, "out of range"}, {1.0, "not an integer"}],
@@ -1502,7 +1508,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters functions with a value: wrong reference, index and value" do
+    test "counters, functions with a value, wrong reference, index and value" do
       {:atomics, atomics_ref} = counters_array(3, :atomics)
       {:write_concurrency, counters_ref} = counters_array(3, :write_concurrency)
 
@@ -1526,7 +1532,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       end
     end
 
-    test "counters functions with a value: wrong reference, index and value good for any array" do
+    test "counters, functions with a value, wrong reference, index and value good for any array" do
       # Without an array there is no range to check the index and value against.
       args = [:a, 0x10000000000000000, 0x10000000000000000]
 
@@ -2547,9 +2553,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local port"}
     end
 
-    # Client-only: the BEAM compares only the node's name
-    # test "erlang port_close: client node port of another creation"
-
     test "erlang port_close: not a port" do
       stacktrace = [{:erlang, :port_close, [1], @error_info}]
 
@@ -2630,9 +2633,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
                2 => "not a local pid"
              }
     end
-
-    # Client-only: the BEAM compares only the node's name
-    # test "erlang port_connect: client node PID of another creation"
 
     test "erlang port_connect: not a port and not a PID" do
       stacktrace = [{:erlang, :port_connect, [1, :a], @error_info}]

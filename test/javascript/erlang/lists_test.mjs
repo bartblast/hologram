@@ -735,12 +735,12 @@ describe("Erlang_Lists", () => {
       });
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    // Client-only: object identity isn't observable on the server.
     it("shares a proper 2nd arg as the tail of the result", () => {
       assert.strictEqual(Type.listDrop(reverse(list12, list34), 2), list34);
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    // Client-only: object identity isn't observable on the server.
     it("shares an improper 2nd arg as the tail of the result", () => {
       assert.strictEqual(
         Type.listDrop(reverse(list12, improperList34), 2),
@@ -748,7 +748,7 @@ describe("Erlang_Lists", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    // Client-only: object identity isn't observable on the server.
     it("returns the 2nd arg itself when the 1st arg is empty", () => {
       assert.strictEqual(reverse(emptyList, list34), list34);
     });

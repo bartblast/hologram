@@ -21,7 +21,7 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Io", () => {
-  // Private, so it has no Elixir consistency test. IOANSITest in the differential tests compares it
+  // Client-only: a private function of the port. IOANSITest in the differential tests compares it
   // with IO.ANSI.
   describe("_format_ansi_fragment/1", () => {
     const formatFragment = Erlang_Io["_format_ansi_fragment/1"];
@@ -121,7 +121,7 @@ describe("Erlang_Io", () => {
     });
   });
 
-  // Private, so it has no Elixir consistency test. The private ports it calls are tested through it.
+  // Client-only: a private function of the port. The private ports it calls are tested through it.
   describe("_style_ansi_text/2", () => {
     const styleText = Erlang_Io["_style_ansi_text/2"];
 
@@ -329,8 +329,8 @@ describe("Erlang_Io", () => {
     });
   });
 
-  // A local function of :io, so it has no Elixir consistency test. Used only without pausable
-  // execution, so these tests run without a scheduler.
+  // Client-only: a local function of :io. Used only without pausable execution, so these tests run
+  // without a scheduler.
   describe("execute_request/3", () => {
     const execute_request = Erlang_Io["execute_request/3"];
 

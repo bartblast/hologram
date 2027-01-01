@@ -150,6 +150,7 @@ describe("Erlang_Logger", () => {
         debug: "debug",
       };
 
+      // Client-only: the server has no browser console.
       for (const [level, method] of Object.entries(methodsByLevel)) {
         it(`prints ${level} with console.${method}`, () => {
           const result = log_allowed(
@@ -198,6 +199,8 @@ describe("Erlang_Logger", () => {
         assert.equal(logError(Type.list()), "");
       });
 
+      // Client-only: the server prints what's wrong with the chardata instead of the message, see
+      // #3304.
       it("inspects invalid chardata", () => {
         const message = Type.list([bin("abc"), atom("xyz")]);
 
@@ -215,6 +218,7 @@ describe("Erlang_Logger", () => {
         sinon.assert.calledOnceWithExactly(format, formatText, args);
       });
 
+      // Client-only: the server prints FORMATTER CRASH with the message, see #3304.
       it("inspects the message when formatting raises", () => {
         globalThis.Erlang_Io_Lib = {
           "format/2": () => Interpreter.raiseArgumentError("my error"),
@@ -267,6 +271,8 @@ describe("Erlang_Logger", () => {
         assert.isNull(logError(tuple([fun, int(1)])));
       });
 
+      // Client-only: the server prints LAZY_FUN CRASH with the fun and the error it raised, see
+      // #3304.
       it("inspects the message when the fun raises", () => {
         const fun = buildFun(1, (_arg) =>
           Interpreter.raiseArgumentError("my error"),
@@ -310,6 +316,7 @@ describe("Erlang_Logger", () => {
         );
       });
 
+      // Client-only: the server prints FORMATTER CRASH with the report, see #3304.
       it("inspects the report when the report callback raises", () => {
         const fun = buildFun(1, (_report) =>
           Interpreter.raiseArgumentError("my error"),
@@ -418,32 +425,35 @@ describe("Erlang_Logger", () => {
         );
       });
 
-      it("report with a callback that raises, by the domain the fun returns", () => {
-        const buildMessage = (domainMetadata) => {
-          const callback = buildFun(1, (_report) =>
-            Interpreter.raiseArgumentError("my error"),
-          );
+      // Returns a message whose fun gives a report, the given domain and a report callback that raises.
+      const buildRaisingMessage = (...domain) => {
+        const callback = buildFun(1, (_report) =>
+          Interpreter.raiseArgumentError("my error"),
+        );
 
-          const metadata = Type.mapMerge(
-            domainMetadata,
-            keyedMap({report_cb: callback}),
-          );
+        const metadata = Type.mapMerge(
+          domainMeta(...domain),
+          keyedMap({report_cb: callback}),
+        );
 
-          const fun = buildFun(1, (_arg) =>
-            tuple([keyedMap({a: int(1)}), metadata]),
-          );
+        const fun = buildFun(1, (_arg) =>
+          tuple([keyedMap({a: int(1)}), metadata]),
+        );
 
-          return tuple([fun, int(1)]);
-        };
+        return tuple([fun, int(1)]);
+      };
 
-        const saslMetadata = domainMeta("otp", "sasl");
-        const elixirMessage = buildMessage(domainMeta("elixir"));
+      it("report with a callback that raises and the domain of such a report from the fun", () => {
+        assert.isNull(logError(buildRaisingMessage("otp", "sasl")));
+      });
 
-        assert.isNull(logError(buildMessage(saslMetadata)));
+      // Client-only: the server prints FORMATTER CRASH with the report, see #3304.
+      it("report with a callback that raises and another domain from the fun", () => {
+        const message = buildRaisingMessage("elixir");
 
         assert.equal(
-          logError(elixirMessage, saslMetadata),
-          Interpreter.inspect(elixirMessage),
+          logError(message, domainMeta("otp", "sasl")),
+          Interpreter.inspect(message),
         );
       });
 
@@ -583,7 +593,8 @@ describe("Erlang_Logger", () => {
         );
       });
 
-      // Client-only, for the same reason. An error the runtime raises itself has such a frame then.
+      // Client-only: the server's stacktraces are never off. An error the runtime raises itself has
+      // such a frame then.
       it("crash with a frame that has no module and function", () => {
         const nameless = tuple([Type.nil(), Type.nil(), int(0), Type.list()]);
 
@@ -595,8 +606,8 @@ describe("Erlang_Logger", () => {
         );
       });
 
-      // Client-only, for the same reason. A stop reason that really is a tuple with an empty list reads
-      // the same.
+      // Client-only: the server's stacktraces are never off. A stop reason that really is a tuple
+      // with an empty list reads the same.
       it("exit with stacktraces off", () => {
         const value = tuple([atom("bad_return_value"), atom("oops")]);
         const reason = tuple([value, Type.list()]);

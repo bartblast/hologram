@@ -14,10 +14,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
       assert :application.get_application(Hologram) == {:ok, :hologram}
     end
 
-    # Case not possible on the server - every loaded module belongs to an
-    # application, whereas the client places a module only when the compiler
-    # emitted its metadata.
-    # test "module carrying no metadata"
+    test "loaded module that belongs to no application" do
+      assert :application.get_application(__MODULE__) == :undefined
+    end
 
     test "module that isn't in the bundle" do
       assert :application.get_application(NoSuchModule) == :undefined
@@ -96,9 +95,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
                {:ok, Calendar.UTCOnlyTimeZoneDatabase}
     end
 
-    # The JS side is the getAll() test "returns the default env of :elixir" in
-    # test/javascript/erts/application_env_test.mjs. The env is read from elixir.app, since the one
-    # of the running node also holds what was set at boot, like :ansi_enabled.
+    # The env is read from elixir.app, since the one of the running node also holds what was set at boot,
+    # like :ansi_enabled.
+    @tag server_only:
+           "the getAll() test in test/javascript/erts/application_env_test.mjs covers it"
     test "default env of :elixir" do
       app_file = Application.app_dir(:elixir, "ebin/elixir.app")
       {:ok, [{:application, :elixir, spec}]} = :file.consult(app_file)

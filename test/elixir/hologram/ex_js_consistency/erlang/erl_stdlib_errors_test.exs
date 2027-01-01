@@ -1088,7 +1088,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets select and select_reverse with 3 args, the match spec: a bad one" do
+    test "ets select and select_reverse with 3 args: the match spec, a bad one" do
       for spec <- [:a, [], [:a], [{:_, [], [:"$_"]} | :a], [{:_, [], []}], make_ref()],
           fun <- [:select, :select_reverse] do
         stacktrace = [{:ets, fun, [:my_table, spec, 1], @error_info}]
@@ -1099,7 +1099,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets select and select_reverse with 3 args, the match spec: a compiled one is fine" do
+    test "ets select and select_reverse with 3 args: the match spec, a compiled one is fine" do
       compiled_spec = :ets.match_spec_compile([{:_, [], [:"$_"]}])
 
       for {limit, expected} <- [{1, %{}}, {0, %{3 => "out of range"}}],
@@ -1110,7 +1110,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets select and select_reverse with 3 args, the match spec: a bad one with other bad arguments" do
+    test "ets select and select_reverse with 3 args: the match spec, a bad one with other bad arguments" do
       id_message = "the table identifier does not refer to an existing ETS table"
       spec_message = "not a valid match specification"
 
@@ -1128,7 +1128,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     end
 
     # The client gives an empty map here.
-    test "ets select and select_reverse with 3 args, the match spec: one past the system limit raises" do
+    test "ets select and select_reverse with 3 args: the match spec, one past the system limit" do
       deep = Enum.reduce(1..50_000, [], fn _index, list -> [list] end)
 
       for fun <- [:select, :select_reverse] do
@@ -1773,25 +1773,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     # What io_lib:format("~ts (~tp)", ...) gives.
     @posix_text "operation not supported (enotsup)"
 
-    test "io: reasons of a device process: failed translation, with the device given" do
+    test "io: reasons of a device process, failed translation, with the device given" do
       for {name, args} <- @io_calls_with_device do
         assert format_io_error(name, args, @no_translation) == %{1 => @no_translation_text}
       end
     end
 
-    test "io: reasons of a device process: failed translation, without the device" do
+    test "io: reasons of a device process, failed translation, without the device" do
       for {name, args} <- @io_calls_without_device do
         assert format_io_error(name, args, @no_translation) == %{general: @no_translation_text}
       end
     end
 
-    test "io: reasons of a device process: failed translation, another function" do
+    test "io: reasons of a device process, failed translation, another function" do
       assert format_io_error(:get_line, [:my_device], @no_translation) == %{
                general: @no_translation_text
              }
     end
 
-    test "io: reasons of a device process: failed translation, encodings that aren't plain atoms" do
+    test "io: reasons of a device process, failed translation, encodings that aren't plain atoms" do
       long_list = Enum.to_list(1000..1030)
 
       test_cases = [
@@ -1835,19 +1835,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "io: reasons of a device process: POSIX error, with the device given" do
+    test "io: reasons of a device process, POSIX error, with the device given" do
       for {name, args} <- @io_calls_with_device do
         assert format_io_error(name, args, {:device, :enotsup}) == %{1 => @posix_text}
       end
     end
 
-    test "io: reasons of a device process: POSIX error, without the device" do
+    test "io: reasons of a device process, POSIX error, without the device" do
       for {name, args} <- @io_calls_without_device do
         assert format_io_error(name, args, {:device, :enotsup}) == %{general: @posix_text}
       end
     end
 
-    test "io: reasons of a device process: POSIX error, put_chars with bad characters" do
+    test "io: reasons of a device process, POSIX error, put_chars with bad characters" do
       bad_char_data = "not valid character data (an iodata term)"
 
       assert format_io_error(:put_chars, [:my_device, [:x]], {:device, :enotsup}) == %{
@@ -1861,12 +1861,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
-    test "io: reasons of a device process: POSIX error, another function" do
+    test "io: reasons of a device process, POSIX error, another function" do
       assert format_io_error(:get_line, [:my_device], {:device, :enotsup}) == %{}
     end
 
     # The JavaScript test also covers format and fwrite, which OTP explains by the format string.
-    test "io: reasons of a device process: another atom, quoted when Erlang quotes it" do
+    test "io: reasons of a device process, another atom, quoted when Erlang quotes it" do
       for {reason, text} <- [
             {:"Foo bar", "unknown error: 'Foo bar'"},
             {:zażółć, "unknown error: 'zażółć'"}
@@ -1878,7 +1878,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     end
 
     # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
-    test "io: reasons of a device process: a reason that isn't an atom" do
+    test "io: reasons of a device process, a reason that isn't an atom" do
       for {name, args} <- @io_calls_with_device ++ @io_calls_without_device do
         assert_raise ArgumentError, fn ->
           format_io_error(name, args, {:device, {:foo, 1}})

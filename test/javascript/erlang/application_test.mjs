@@ -48,7 +48,7 @@ describe("Erlang_Application", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("module carrying no metadata", () => {
+    it("loaded module that belongs to no application", () => {
       const result = get_application(Type.alias("MyModuleWithoutMetadata"));
 
       assert.deepStrictEqual(result, Type.atom("undefined"));

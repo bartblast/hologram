@@ -96,8 +96,8 @@ describe("Elixir_Exception", () => {
       );
     });
 
-    // Client-only: the server has such an application only when a test loads one, which async tests can't do.
-    it("names an application carrying no version by its name alone", () => {
+    // Client-only: on the server every loaded application has an entry for its version.
+    it("names an application that ERTS.appVersions doesn't have by its name alone", () => {
       ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
 
       const result = render(
