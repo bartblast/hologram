@@ -49,6 +49,8 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Entity.Module38
   alias Hologram.Test.Fixtures.Entity.Module4
   alias Hologram.Test.Fixtures.Entity.Module62, as: Entity62
+  alias Hologram.Test.Fixtures.Entity.Module70
+  alias Hologram.Test.Fixtures.Entity.Module71
   alias Hologram.Test.Fixtures.Policy.Module1, as: PolicyEntity
   alias Hologram.Test.Fixtures.Policy.Module2, as: PolicyParent
   alias Hologram.Test.Fixtures.Policy.Module33, as: PolicyVault
@@ -105,6 +107,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module216
   alias Hologram.Test.Fixtures.Template.Renderer.Module218
   alias Hologram.Test.Fixtures.Template.Renderer.Module220
+  alias Hologram.Test.Fixtures.Template.Renderer.Module227
   alias Hologram.WriteBatch.Record
 
   use_module_stub :asset_manifest_cache
@@ -1550,6 +1553,50 @@ defmodule Hologram.Template.RendererDerivedTest do
         render_dom({:component, Module203, [], []}, @env, @server)
 
       assert html == "items ready = true, item_count ready = true"
+    end
+  end
+
+  describe "the values a page hands its client" do
+    setup do
+      put_derived_definitions([Module70])
+      setup_page_rendering([{Module227, :dummy_module_227_digest}])
+
+      {:ok, box} = create(Module70.new(name: "full"))
+      {:ok, _item} = create(Module71.new(box_id: box.id))
+      {:ok, _item} = create(Module71.new(box_id: box.id))
+
+      [box: box, html: render_page_html(Module227)]
+    end
+
+    # One query includes the value, one filters by it and one filters by it on a related row.
+    test "carries a value read from a set of a lazy type, under each query reading it", %{
+      box: box,
+      html: html
+    } do
+      boot_data = boot_data(html)
+
+      values = %{
+        "Hologram.Test.Fixtures.Entity.Module70" => %{box.id => %{"item_count" => 2}}
+      }
+
+      lazy_keys =
+        boot_data
+        |> Map.fetch!("syncLazyKeys")
+        |> Map.keys()
+
+      assert length(lazy_keys) == 3
+      assert boot_data["syncLazyValues"] == Map.new(lazy_keys, &{&1, values})
+    end
+
+    test "hands the template a value only when its query included it", %{html: html} do
+      not_included =
+        %NotIncluded{__meta__: %{field: :item_count}}
+        |> inspect()
+        |> String.replace("\"", "&quot;")
+
+      assert String.contains?(html, "boxed = 2")
+      assert String.contains?(html, "counted = 2")
+      assert String.contains?(html, "filled = #{not_included}")
     end
   end
 

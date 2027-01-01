@@ -2761,6 +2761,7 @@ defmodule Hologram.Controller do
       syncCounts: mount_data.sync_counts,
       syncInverses: mount_data.sync_inverses,
       syncLazyKeys: mount_data.sync_lazy_keys,
+      syncLazyValues: mount_data.sync_lazy_values,
       syncLogSeq: mount_data.sync_log_seq,
       syncPoint: mount_data.sync_point,
       syncPolicyDigest: mount_data.sync_policy_digest,

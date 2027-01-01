@@ -1267,6 +1267,158 @@ defmodule Hologram.Query.WindowTest do
     end
   end
 
+  describe "embed/2 - the values the server states" do
+    defmodule WindowRoom do
+      use Hologram.Entity
+
+      relationship :markers, [Hologram.Query.WindowTest.WindowMarker], inverse: room
+      relationship :posts, [Hologram.Query.WindowTest.WindowPost], inverse: room
+
+      derived :marked_count, :integer, fn markers ->
+        markers
+        |> filter(room_post_count > 1)
+        |> count()
+      end
+
+      derived :post_count, :integer, fn posts -> count(posts) end
+
+      derived :recent_posts, [Hologram.Query.WindowTest.WindowPost], fn posts ->
+        take(posts, 2)
+      end
+    end
+
+    defmodule WindowMarker do
+      use Hologram.Entity
+
+      relationship :room, WindowRoom, optional: true
+
+      derived :room_post_count, :integer, fn room -> room.post_count end
+    end
+
+    defmodule WindowPost do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :parent, WindowPost, optional: true
+      relationship :replies, [Hologram.Query.WindowTest.WindowPost], inverse: parent
+      relationship :room, WindowRoom, optional: true
+
+      derived :reply_count, :integer, fn replies -> count(replies) end
+    end
+
+    setup do
+      put_derived_definitions([WindowMarker, WindowPost, WindowRoom])
+    end
+
+    test "embeds the value a filter compares" do
+      term =
+        WindowRoom
+        |> filter(post_count > 1)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{post_count: nil, posts: %Query{entity: WindowPost}}
+    end
+
+    test "embeds the value a filter's path ends at, on the row it is declared on" do
+      term =
+        WindowMarker
+        |> filter(room.post_count > 1)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               room: %Query{
+                 entity: WindowRoom,
+                 include: %{post_count: nil, posts: %Query{entity: WindowPost}}
+               }
+             }
+    end
+
+    test "embeds the value a sort key names" do
+      term =
+        WindowRoom
+        |> sort(post_count: :desc)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{post_count: nil, posts: %Query{entity: WindowPost}}
+    end
+
+    test "embeds the value a quantifier's condition compares, on the set's rows" do
+      term =
+        WindowRoom
+        |> filter(any(post <- posts, post.reply_count > 1))
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               posts: %Query{
+                 entity: WindowPost,
+                 include: %{replies: %Query{entity: WindowPost}, reply_count: nil}
+               }
+             }
+    end
+
+    test "embeds the value a field reads through a path beside the field's own" do
+      term =
+        WindowMarker
+        |> include(room_post_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               room: %Query{
+                 entity: WindowRoom,
+                 include: %{post_count: nil, posts: %Query{entity: WindowPost}}
+               },
+               room_post_count: nil
+             }
+    end
+
+    test "embeds the values a count's filter compares, on the rows it counts" do
+      term =
+        WindowRoom
+        |> include(marked_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               marked_count: nil,
+               markers: %Query{
+                 entity: WindowMarker,
+                 include: %{
+                   room: %Query{
+                     entity: WindowRoom,
+                     include: %{post_count: nil, posts: %Query{entity: WindowPost}}
+                   },
+                   room_post_count: nil
+                 }
+               }
+             }
+    end
+
+    test "embeds the value an include of a derived set names, on the rows the set is computed from" do
+      term =
+        WindowRoom
+        |> include(recent_posts.reply_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               posts: %Query{
+                 entity: WindowPost,
+                 include: %{replies: %Query{entity: WindowPost}, reply_count: nil}
+               },
+               recent_posts: term.include.recent_posts
+             }
+    end
+
+    test "embeds the value an included relationship's rows include" do
+      term =
+        WindowRoom
+        |> include(posts.reply_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include.posts.include == %{
+               replies: %Query{entity: WindowPost},
+               reply_count: nil
+             }
+    end
+  end
+
   describe "entity_types/1" do
     setup do
       put_derived_definitions([Module32, Module33, Module37, Module38])

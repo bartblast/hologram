@@ -1106,6 +1106,171 @@ defmodule Hologram.Entity.DerivedTest do
     end
   end
 
+  describe "stated_field?/2" do
+    defmodule StatedRoom do
+      use Hologram.Entity
+
+      attribute :name, :string
+
+      relationship :notes, [Hologram.Entity.DerivedTest.StatedNote], inverse: room
+      relationship :pinned_posts, [Hologram.Entity.DerivedTest.StatedPost]
+      relationship :poll, Hologram.Entity.DerivedTest.StatedPoll, inverse: room
+      relationship :posts, [Hologram.Entity.DerivedTest.StatedPost], inverse: room
+
+      derived :busy, :boolean, fn post_count -> query(post_count > 3) end
+
+      derived :fill, :integer, fn notes, posts, name ->
+        query(if name == "notes", do: count(notes), else: count(posts))
+      end
+
+      derived :label, :string, fn name, size -> query(name <> size) end
+
+      derived :note_count, :integer, fn notes -> count(notes) end
+
+      derived :pinned_count, :integer, fn pinned_posts -> count(pinned_posts) end
+
+      derived :post_count, :integer, fn posts -> count(posts) end
+
+      derived :post_note_count, :integer, fn posts -> count(posts.notes) end
+
+      derived :recent_count, :integer, fn recent_posts -> count(recent_posts) end
+
+      derived :recent_posts, [Hologram.Entity.DerivedTest.StatedPost], fn posts ->
+        take(posts, 2)
+      end
+
+      derived :size, :string, fn post_count ->
+        query(if post_count > 9, do: "big", else: "small")
+      end
+
+      derived :talked_note_count, :integer, fn notes ->
+        notes
+        |> filter(any(post <- room.posts, post.title == "a"))
+        |> count()
+      end
+
+      derived :titled_note_count, :integer, fn notes ->
+        notes
+        |> filter(post.title == "a")
+        |> count()
+      end
+
+      derived :vote_count, :integer, fn poll -> count(poll.votes) end
+    end
+
+    defmodule StatedPost do
+      use Hologram.Entity, sync_mode: :lazy
+
+      attribute :title, :string
+
+      relationship :notes, [Hologram.Entity.DerivedTest.StatedNote], inverse: post
+      relationship :room, StatedRoom, optional: true
+
+      derived :note_count, :integer, fn notes -> count(notes) end
+    end
+
+    defmodule StatedNote do
+      use Hologram.Entity
+
+      relationship :post, StatedPost, optional: true
+      relationship :room, StatedRoom, optional: true
+
+      derived :post_title, :string, fn post -> post.title end
+
+      derived :room_name, :string, fn room -> room.name end
+
+      derived :room_post_count, :integer, fn room -> room.post_count end
+    end
+
+    defmodule StatedPoll do
+      use Hologram.Entity, sync_mode: :lazy
+
+      relationship :room, StatedRoom, unique: true
+      relationship :votes, [Hologram.Entity.DerivedTest.StatedVote]
+    end
+
+    defmodule StatedVote do
+      use Hologram.Entity
+    end
+
+    setup do
+      put_derived_definitions([StatedNote, StatedPost, StatedRoom])
+    end
+
+    test "is true for a count of an inverse of a lazy type" do
+      assert stated_field?(StatedRoom, :post_count)
+    end
+
+    test "is true for a count of a to-many of a lazy type" do
+      assert stated_field?(StatedRoom, :pinned_count)
+    end
+
+    test "is false for a count of an eager type" do
+      refute stated_field?(StatedRoom, :note_count)
+    end
+
+    test "is false for a count of an eager type on a lazy type's row" do
+      refute stated_field?(StatedPost, :note_count)
+    end
+
+    test "is true for a count of eager rows read through a set of a lazy type" do
+      assert stated_field?(StatedRoom, :post_note_count)
+    end
+
+    test "is true for a count of eager rows whose filter reads a lazy type" do
+      assert stated_field?(StatedRoom, :titled_note_count)
+    end
+
+    # The client finds the one row among the rows of its type, as it finds a set's.
+    test "is true for a count read through an inverse holding one row of a lazy type" do
+      assert stated_field?(StatedRoom, :vote_count)
+    end
+
+    test "is true for a count of a derived set of a lazy type" do
+      assert stated_field?(StatedRoom, :recent_count)
+    end
+
+    test "is true for a field reading a stated one on its row" do
+      assert stated_field?(StatedRoom, :busy)
+    end
+
+    test "is true for a field reading a stated one through a path" do
+      assert stated_field?(StatedNote, :room_post_count)
+    end
+
+    test "is true for a count of eager rows whose filter quantifies over a lazy type" do
+      assert stated_field?(StatedRoom, :talked_note_count)
+    end
+
+    test "is true for an if whose condition reads a set of a lazy type" do
+      assert stated_field?(StatedRoom, :size)
+    end
+
+    test "is true for an if with one branch reading a set of a lazy type" do
+      assert stated_field?(StatedRoom, :fill)
+    end
+
+    test "is true for strings joined with a stated field" do
+      assert stated_field?(StatedRoom, :label)
+    end
+
+    test "is false for a value of a lazy type read along to-one relationships" do
+      refute stated_field?(StatedNote, :post_title)
+    end
+
+    test "is false for a value of an eager type read along to-one relationships" do
+      refute stated_field?(StatedNote, :room_name)
+    end
+
+    test "is false for a field holding rows of a lazy type" do
+      refute stated_field?(StatedRoom, :recent_posts)
+    end
+
+    test "is false for an attribute" do
+      refute stated_field?(StatedRoom, :name)
+    end
+  end
+
   describe "stored_reads/3" do
     alias Hologram.Entity.DerivedTest.ReadBoard
     alias Hologram.Entity.DerivedTest.ReadCard

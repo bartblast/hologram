@@ -42,7 +42,8 @@ defmodule Hologram.Query.Window do
   #
   # A DERIVED FIELD is computed from the rows its definition reads, so those are embedded where the
   # field is read: under the relationships its sources go through, narrowed by its definition's
-  # literal conditions as a quantifier's set is.
+  # literal conditions as a quantifier's set is. The ones the server states to the client (see
+  # `Hologram.Entity.Derived.stated_field?/2`) are embedded beside those rows, as values.
   #
   # A client that checks permissions answers each rule over the rows it holds, and a rule can read
   # rows other than the one it decides about - the row a `via:` leads to, the rows before the last
@@ -60,9 +61,10 @@ defmodule Hologram.Query.Window do
   Returns the given query term with the rows it reads beside the ones it returns embedded as
   includes, merged with its own, the sub-terms of its includes embedded the same way: the
   relationships its paths go through, the sets its quantifiers read, the rows the derived fields it
-  reads are computed from and, when the build has a page checking permissions on the client, the
-  chains the rules of the types it returns and includes read (see the module's comment for how
-  each is narrowed).
+  reads are computed from, the values of the ones among them the server states to the client (see
+  `Hologram.Entity.Derived.stated_field?/2`) and, when the build has a page checking permissions on
+  the client, the chains the rules of the types it returns and includes read (see the module's
+  comment for how each is narrowed).
 
   The term's own clauses stay as written - it answers the query as authored. An authored include
   of a set a quantifier reads, whole, is left as authored.
@@ -331,7 +333,8 @@ defmodule Hologram.Query.Window do
 
   # The rows the derived field of the given name, declared on the row the chain leads to, is
   # computed from, embedded under that row - recursively for the derived fields its definition
-  # reads. The field itself is never embedded: a client computes it.
+  # reads. The field itself is embedded, as a value, only when the server states it to the client:
+  # a client computes any other.
   defp put_definition(include, root, chain, name, permission_checking?) do
     root
     |> mapped_chains(chain)
@@ -339,7 +342,19 @@ defmodule Hologram.Query.Window do
       owner_type = Entity.path_target(root, mapped)
       definition = Derived.definition(owner_type, name)
 
-      put_definition_sources(acc, root, mapped, owner_type, definition, permission_checking?)
+      with_value =
+        if Derived.stated_field?(owner_type, name),
+          do: put_value_include(acc, root, mapped, name),
+          else: acc
+
+      put_definition_sources(
+        with_value,
+        root,
+        mapped,
+        owner_type,
+        definition,
+        permission_checking?
+      )
     end)
   end
 
@@ -637,6 +652,17 @@ defmodule Hologram.Query.Window do
     )
     |> put_derived_reads(term.entity, sort_reads, permission_checking?)
     |> put_included_terms(term.entity, [], derived_includes, permission_checking?)
+  end
+
+  # The derived field of the given name holding a value, included on the row the chain leads to.
+  defp put_value_include(include, _entity_type, [], name), do: Map.put(include, name, nil)
+
+  defp put_value_include(include, entity_type, [relationship_name | later_names], name) do
+    target_type = Entity.related_type(entity_type, relationship_name)
+    included = Map.get(include, relationship_name, %Query{entity: target_type})
+    nested = put_value_include(included.include, target_type, later_names, name)
+
+    Map.put(include, relationship_name, %{included | include: nested})
   end
 
   # Every set along the given chain embedded whole, and every to-one as it is.
