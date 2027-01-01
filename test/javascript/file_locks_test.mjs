@@ -298,6 +298,54 @@ describe("FileLocks", () => {
     it("replaces a lone surrogate", async () => {
       assert.equal(await lockName("a\uD800"), "hologram_files/A\uFFFD");
     });
+
+    describe("longer than Safari takes", () => {
+      // A folder whose own name is cut, and the longest one whose isn't.
+      const deepPath = Array(20).fill("a".repeat(100));
+      const longestName = "a".repeat(1024 - "hologram_files/".length);
+
+      for (const [label, paths] of [
+        ["a path to change", {exclusive: [[...deepPath, "b.txt"]]}],
+        ["a path to share", {shared: [[...deepPath, "b.txt"]]}],
+        ["a folder to create", {create: [deepPath]}],
+        ["a folder to create, for its second lock", {create: [[longestName]]}],
+      ]) {
+        it(`are cut, ${label}`, async () => {
+          const names = (await requestsFor(paths)).map(([name]) => name);
+
+          assert.equal(Math.max(...names.map(({length}) => length)), 1024);
+          assert.equal(new Set(names).size, names.length);
+        });
+      }
+
+      it("keep the stronger mode when they're cut to one", async () => {
+        const [name, mode] = (
+          await requestsFor({exclusive: [[...deepPath, "b.txt"]]})
+        ).at(-1);
+
+        assert.equal(name.length, 1024);
+        assert.equal(mode, "exclusive");
+      });
+
+      it("are well-formed when the cut splits a character", async () => {
+        const name = await lockName(`${longestName.slice(1)}\u{1F600}`);
+
+        assert.equal(name.length, 1024);
+        assert.isTrue(name.endsWith("A\uFFFD"));
+      });
+
+      for (const [label, startSecond] of [
+        ["one tab", start],
+        ["two tabs", startInAnotherTab],
+      ]) {
+        it(`changes of two files whose names are cut to one wait for each other, in ${label}`, () =>
+          assertWaits(
+            {exclusive: [[...deepPath, "b.txt"]]},
+            {exclusive: [[...deepPath, "c.txt"]]},
+            startSecond,
+          ));
+      }
+    });
   });
 
   describe("runs at the same time", () => {

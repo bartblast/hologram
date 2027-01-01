@@ -6,6 +6,9 @@
 // A path is a list of names, from the app's folder down, like ["dir", "a.txt"], and has at least one. The
 // app's folder itself has no lock, as it can't be deleted or renamed.
 export default class FileLocks {
+  // The most characters the name of a lock can have in Safari, which refuses a longer one.
+  static #MAX_NAME_LENGTH = 1024;
+
   // What the name of each lock starts with.
   static #PREFIX = "hologram_files";
 
@@ -80,14 +83,9 @@ export default class FileLocks {
   //
   // Without the lowercase "ẞ" differs from "ß", and without the NFD before the uppercase the order of the
   // combining marks can matter. No known letter needs the NFD after it, which only makes sure that the
-  // result is decomposed. A lone surrogate is replaced, as a browser could refuse it in the name of a lock.
+  // result is decomposed.
   static #foldName(name) {
-    return name
-      .toLowerCase()
-      .normalize("NFD")
-      .toUpperCase()
-      .normalize("NFD")
-      .toWellFormed();
+    return name.toLowerCase().normalize("NFD").toUpperCase().normalize("NFD");
   }
 
   // Tells whether a run with the locks has to wait for an earlier one with the claims.
@@ -99,9 +97,17 @@ export default class FileLocks {
     );
   }
 
+  // Gives the text as the name of a lock. A long one is cut in every browser. Paths that are cut to one name
+  // share its lock, so the only harm is that a few changes wait for no reason. A lone surrogate, which the
+  // cut can leave too, is replaced, as a browser could refuse it.
+  static #lockName(text) {
+    return text.slice(0, $.#MAX_NAME_LENGTH).toWellFormed();
+  }
+
   // Gives the names and the modes of the locks, each name once, in the order they're taken. A folder comes
-  // before what's in it. Also gives the claims, which are the same, except that a folder to create is
-  // exclusive: what's called after it can need the folder, while making it waits for nothing inside.
+  // before what's in it, or has the same name when that is cut. Also gives the claims, which are the same,
+  // except that a folder to create is exclusive: what's called after it can need the folder, while making it
+  // waits for nothing inside.
   static #locks({create, exclusive, shared}) {
     const modes = new Map();
 
@@ -114,7 +120,7 @@ export default class FileLocks {
     // Gives the name of the path's own lock.
     const addPath = (path, mode) =>
       path.reduce((parent, name, index) => {
-        const lockName = `${parent}/${$.#foldName(name)}`;
+        const lockName = $.#lockName(`${parent}/${$.#foldName(name)}`);
         add(lockName, index === path.length - 1 ? mode : "shared");
 
         return lockName;
@@ -131,11 +137,11 @@ export default class FileLocks {
     // Nothing can be in a folder that isn't there yet, so making one has to keep out only those that make,
     // change or delete the same path. With an exclusive lock on the folder, File.mkdir_p/1, which makes
     // each folder of its path, would wait for every change inside them. No path has a lock with a "/" at the
-    // end of its name.
+    // end of its name, unless the name is cut.
     const created = create.map((path) => addPath(path, "shared"));
 
     for (const name of created) {
-      add(`${name}/`, "exclusive");
+      add($.#lockName(`${name}/`), "exclusive");
     }
 
     return {
