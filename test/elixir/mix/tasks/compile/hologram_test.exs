@@ -8713,7 +8713,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     test "ships every ported function that a function of a bundle calls", %{opts: opts} do
-      run(opts)
+      run_rebuilding(opts, list_test_pages())
 
       %{
         call_graph: call_graph,
@@ -8722,13 +8722,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
         runtime: runtime
       } = cache_state()
 
-      page_mfas =
-        page_mfas_plt
-        |> PLT.get_all()
-        |> Map.values()
+      mfas_by_page = PLT.get_all(page_mfas_plt)
+
+      listed_pages =
+        mfas_by_page
+        |> Map.keys()
+        |> Enum.sort()
+
+      assert listed_pages == Enum.sort(list_test_pages())
 
       bundled_mfas =
-        [runtime.mfas | Map.values(chunks.mfas_by_signature) ++ page_mfas]
+        [runtime.mfas | Map.values(chunks.mfas_by_signature) ++ Map.values(mfas_by_page)]
         |> Enum.concat()
         |> MapSet.new()
 
