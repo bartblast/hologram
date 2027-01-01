@@ -10242,11 +10242,11 @@ describe("Erlang", () => {
       it("decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends", () => {
         const binary = Bitstring.fromBytes([
           131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
-          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 3,
         ]);
 
         const result = binary_to_term(binary);
-        const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
+        const expected = Type.reference("nonode@nohost", 0, [2, 1, 3]);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
       });

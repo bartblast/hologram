@@ -5658,11 +5658,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends" do
-      # NEWER_REFERENCE_EXT of nonode@nohost, Len=3, Creation=0, ID words 1, 2 and 3
-      binary = <<131, 90, 3::16, 119, 13, "nonode@nohost", 0::32, 1::32, 2::32, 3::32>>
+      # NEWER_REFERENCE_EXT of nonode@nohost, Len=3, Creation=0, ID words 2, 1 and 3. The second one is
+      # the scheduler's number, and list_to_ref/1 raises for a number over the count of schedulers.
+      binary = <<131, 90, 3::16, 119, 13, "nonode@nohost", 0::32, 2::32, 1::32, 3::32>>
 
       # The text has the ID words from the last one to the first.
-      assert :erlang.binary_to_term(binary) === :erlang.list_to_ref(~c"#Ref<0.3.2.1>")
+      assert :erlang.binary_to_term(binary) === :erlang.list_to_ref(~c"#Ref<0.3.1.2>")
     end
 
     test "raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node" do
