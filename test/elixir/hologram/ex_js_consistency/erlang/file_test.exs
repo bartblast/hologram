@@ -25,6 +25,12 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
     :calendar.universal_time_to_local_time(@modified_at)
   end
 
+  defp unzipped(path) do
+    path
+    |> File.read!()
+    |> :zlib.gunzip()
+  end
+
   setup %{tmp_dir: tmp_dir} do
     dir = tmp_dir <> "/dir"
     path = dir <> "/b.txt"
@@ -168,6 +174,190 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
     end
   end
 
+  describe "del_dir/1" do
+    test "empty directory", %{dir: dir} do
+      path = dir <> "/ż"
+
+      assert :file.del_dir(path) == :ok
+      refute File.exists?(path)
+    end
+
+    test "charlist path", %{dir: dir} do
+      path = dir <> "/ż"
+      charlist = String.to_charlist(path)
+
+      assert :file.del_dir(charlist) == :ok
+      refute File.exists?(path)
+    end
+
+    test "directory with entries", %{dir: dir} do
+      assert :file.del_dir(dir) == {:error, :eexist}
+    end
+
+    test "file", %{path: path} do
+      assert :file.del_dir(path) == {:error, :enotdir}
+    end
+
+    test "path that doesn't exist", %{dir: dir} do
+      assert :file.del_dir(dir <> "/nonexistent") == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.del_dir(path <> "/new") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.del_dir("") == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.del_dir([]) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{dir: dir} do
+      assert :file.del_dir(dir <> "/ż\0") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.del_dir(1) == {:error, :badarg}
+    end
+  end
+
+  describe "delete/1" do
+    test "file", %{path: path} do
+      assert :file.delete(path) == :ok
+      refute File.exists?(path)
+    end
+
+    test "charlist path", %{path: path} do
+      charlist = String.to_charlist(path)
+
+      assert :file.delete(charlist) == :ok
+      refute File.exists?(path)
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.delete(dir <> "/ż") == {:error, :eperm}
+    end
+
+    test "path that doesn't exist", %{dir: dir} do
+      assert :file.delete(dir <> "/nonexistent") == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.delete(path <> "/new") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.delete("") == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.delete([]) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{path: path} do
+      assert :file.delete(path <> "\0") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.delete(1) == {:error, :badarg}
+    end
+  end
+
+  describe "delete/2" do
+    test "file", %{path: path} do
+      assert :file.delete(path, []) == :ok
+      refute File.exists?(path)
+    end
+
+    test "charlist path", %{path: path} do
+      charlist = String.to_charlist(path)
+
+      assert :file.delete(charlist, []) == :ok
+      refute File.exists?(path)
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.delete(dir <> "/ż", []) == {:error, :eperm}
+    end
+
+    test "path that doesn't exist", %{dir: dir} do
+      assert :file.delete(dir <> "/nonexistent", []) == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.delete(path <> "/new", []) == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.delete("", []) == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.delete([], []) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{path: path} do
+      assert :file.delete(path <> "\0", []) == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.delete(1, []) == {:error, :badarg}
+    end
+  end
+
+  describe "delete/2, options" do
+    test "raw option", %{path: path} do
+      assert :file.delete(path, [:raw]) == :ok
+      refute File.exists?(path)
+    end
+
+    test "unknown option", %{path: path} do
+      assert :file.delete(path, [1]) == :ok
+      refute File.exists?(path)
+    end
+
+    test "error tuple in the options", %{path: path} do
+      assert :file.delete(path, [:raw, {:error, :my_reason}]) == {:error, :my_reason}
+      assert File.exists?(path)
+    end
+
+    test "error tuple in the options, before a term that can't be a path" do
+      assert :file.delete(1, [{:error, :my_reason}]) == {:error, :my_reason}
+    end
+
+    test "error tuple in an improper list of options", %{path: path} do
+      assert :file.delete(path, [{:error, :my_reason} | :raw]) == {:error, :my_reason}
+    end
+
+    test "term that can't be a path, raw option" do
+      assert :file.delete(1, [:raw]) == {:error, :badarg}
+    end
+
+    test "options that aren't a list, before a term that can't be a path" do
+      expected_msg = build_function_clause_error_msg(":file.delete/2", [1, :raw])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.delete(1, :raw)
+      end
+    end
+
+    test "improper list of options, before a term that can't be a path" do
+      expected_msg = build_function_clause_error_msg(":file.check_args/1", [1])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.delete(1, [:raw | 1])
+      end
+    end
+  end
+
   describe "get_cwd/0" do
     # The client starts at "/$hologram/files", whereas the server gives its own working directory.
     test "working directory" do
@@ -279,6 +469,137 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
 
     test "term that can't be a path" do
       assert :file.list_dir_all(1) == {:error, :badarg}
+    end
+  end
+
+  describe "make_dir/1" do
+    test "new directory", %{dir: dir} do
+      path = dir <> "/new"
+
+      assert :file.make_dir(path) == :ok
+      assert File.ls!(path) == []
+    end
+
+    test "charlist path", %{dir: dir} do
+      path = dir <> "/new"
+      charlist = String.to_charlist(path)
+
+      assert :file.make_dir(charlist) == :ok
+      assert File.exists?(path)
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.make_dir(dir) == {:error, :eexist}
+    end
+
+    test "file", %{path: path} do
+      assert :file.make_dir(path) == {:error, :eexist}
+    end
+
+    test "path in a directory that doesn't exist", %{dir: dir} do
+      assert :file.make_dir(dir <> "/nonexistent/new") == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.make_dir(path <> "/new") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.make_dir("") == {:error, :enoent}
+    end
+
+    test "empty list path" do
+      assert :file.make_dir([]) == {:error, :enoent}
+    end
+
+    test "binary with a null character", %{dir: dir} do
+      assert :file.make_dir(dir <> "/new\0") == {:error, :badarg}
+    end
+
+    test "term that can't be a path" do
+      assert :file.make_dir(1) == {:error, :badarg}
+    end
+  end
+
+  describe "make_link/2" do
+    test "empty link path", %{path: path} do
+      assert :file.make_link(path, "") == {:error, :enoent}
+    end
+
+    test "empty list link path", %{path: path} do
+      assert :file.make_link(path, []) == {:error, :enoent}
+    end
+
+    test "both paths empty" do
+      assert :file.make_link("", "") == {:error, :enoent}
+    end
+
+    test "first path with a null character", %{dir: dir, path: path} do
+      assert :file.make_link(path <> "\0", dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path with a null character", %{dir: dir, path: path} do
+      assert :file.make_link(path, dir <> "/link\0") == {:error, :badarg}
+    end
+
+    test "first path that can't be a path", %{dir: dir} do
+      assert :file.make_link(1, dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path that can't be a path", %{path: path} do
+      assert :file.make_link(path, 1) == {:error, :badarg}
+    end
+
+    test "first path that can't be a path, empty link path" do
+      assert :file.make_link(1, "") == {:error, :badarg}
+    end
+
+    test "empty first path, link path that can't be a path" do
+      assert :file.make_link("", 1) == {:error, :badarg}
+    end
+
+    test "empty first path", %{dir: dir} do
+      assert :file.make_link("", dir <> "/link") == {:error, :enoent}
+    end
+  end
+
+  describe "make_symlink/2" do
+    test "empty link path", %{path: path} do
+      assert :file.make_symlink(path, "") == {:error, :enoent}
+    end
+
+    test "empty list link path", %{path: path} do
+      assert :file.make_symlink(path, []) == {:error, :enoent}
+    end
+
+    test "both paths empty" do
+      assert :file.make_symlink("", "") == {:error, :enoent}
+    end
+
+    test "first path with a null character", %{dir: dir, path: path} do
+      assert :file.make_symlink(path <> "\0", dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path with a null character", %{dir: dir, path: path} do
+      assert :file.make_symlink(path, dir <> "/link\0") == {:error, :badarg}
+    end
+
+    test "first path that can't be a path", %{dir: dir} do
+      assert :file.make_symlink(1, dir <> "/link") == {:error, :badarg}
+    end
+
+    test "link path that can't be a path", %{path: path} do
+      assert :file.make_symlink(path, 1) == {:error, :badarg}
+    end
+
+    test "first path that can't be a path, empty link path" do
+      assert :file.make_symlink(1, "") == {:error, :badarg}
+    end
+
+    test "empty first path, link path that can't be a path" do
+      assert :file.make_symlink("", 1) == {:error, :badarg}
     end
   end
 
@@ -831,6 +1152,476 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
 
     test "term that can't be a path" do
       assert :file.set_cwd(1) == {:error, :badarg}
+    end
+  end
+
+  describe "write_file/2" do
+    test "new file", %{dir: dir} do
+      path = dir <> "/new.txt"
+
+      assert :file.write_file(path, <<120, 0, 255>>) == :ok
+      assert File.read!(path) == <<120, 0, 255>>
+    end
+
+    test "existing file", %{path: path} do
+      assert :file.write_file(path, "x") == :ok
+      assert File.read!(path) == "x"
+    end
+
+    test "empty data", %{path: path} do
+      assert :file.write_file(path, "") == :ok
+      assert File.read!(path) == ""
+    end
+
+    test "iolist data", %{path: path} do
+      assert :file.write_file(path, [97, ["bc", [100]] | "e"]) == :ok
+      assert File.read!(path) == "abcde"
+    end
+
+    test "charlist path", %{dir: dir} do
+      path = dir <> "/new.txt"
+      charlist = String.to_charlist(path)
+
+      assert :file.write_file(charlist, "x") == :ok
+      assert File.read!(path) == "x"
+    end
+
+    test "directory", %{dir: dir} do
+      assert :file.write_file(dir, "x") == {:error, :eisdir}
+    end
+
+    test "path in a directory that doesn't exist", %{dir: dir} do
+      assert :file.write_file(dir <> "/nonexistent/new.txt", "x") == {:error, :enoent}
+    end
+
+    # Windows gives :enoent for it.
+    @tag :skip_on_windows
+    test "path under a file", %{path: path} do
+      assert :file.write_file(path <> "/new.txt", "x") == {:error, :enotdir}
+    end
+
+    test "empty path" do
+      assert :file.write_file("", "x") == {:error, :enoent}
+    end
+
+    test "term that can't be a path" do
+      assert :file.write_file(1, "x") == {:error, :badarg}
+    end
+
+    test "list that isn't iodata", %{path: path} do
+      assert :file.write_file(path, [256]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "term that isn't iodata", %{path: path} do
+      assert :file.write_file(path, :abc) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "bitstring that isn't a binary", %{path: path} do
+      assert :file.write_file(path, <<5::size(3)>>) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "data that isn't iodata, before an empty path" do
+      assert :file.write_file("", :abc) == {:error, :badarg}
+    end
+  end
+
+  describe "write_file/3" do
+    setup %{dir: dir} do
+      [new_path: dir <> "/new.txt"]
+    end
+
+    test "no modes, existing file", %{path: path} do
+      assert :file.write_file(path, "x", []) == :ok
+      assert File.read!(path) == <<120>>
+    end
+
+    test "no modes, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", []) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "append, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:append]) == :ok
+      assert File.read!(path) == <<98, 0, 255, 120>>
+    end
+
+    test "append, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:append]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "read, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:read]) == :ok
+      assert File.read!(path) == <<120, 0, 255>>
+    end
+
+    test "read, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:read]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "read and append, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:read, :append]) == :ok
+      assert File.read!(path) == <<98, 0, 255, 120>>
+    end
+
+    test "read and append, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:read, :append]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "raw, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:raw]) == :ok
+      assert File.read!(path) == <<120>>
+    end
+
+    test "raw, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:raw]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "raw and append, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:raw, :append]) == :ok
+      assert File.read!(path) == <<98, 0, 255, 120>>
+    end
+
+    test "raw and append, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:raw, :append]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "binary and write, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:binary, :write]) == :ok
+      assert File.read!(path) == <<120>>
+    end
+
+    test "binary and write, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:binary, :write]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "modes that don't matter, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:delayed_write, :read_ahead, :sync]) == :ok
+      assert File.read!(path) == <<120>>
+    end
+
+    test "modes that don't matter, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:delayed_write, :read_ahead, :sync]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "terms that aren't modes, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:abc, 1, {:abc, 1}]) == :ok
+      assert File.read!(path) == <<120>>
+    end
+
+    test "terms that aren't modes, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:abc, 1, {:abc, 1}]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "raw and an error tuple, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:raw, {:error, :my_reason}]) == :ok
+      assert File.read!(path) == <<120>>
+    end
+
+    test "raw and an error tuple, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:raw, {:error, :my_reason}]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "raw and an encoding, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:raw, {:encoding, :abc}]) == :ok
+      assert File.read!(path) == <<120>>
+    end
+
+    test "raw and an encoding, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:raw, {:encoding, :abc}]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "exclusive, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:exclusive]) == :ok
+      assert File.read!(new_path) == "x"
+    end
+
+    test "exclusive, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:exclusive]) == {:error, :eexist}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "exclusive and append, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:exclusive, :append]) == {:error, :eexist}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "iolist data", %{path: path} do
+      assert :file.write_file(path, [97, "bc"], [:raw]) == :ok
+      assert File.read!(path) == "abc"
+    end
+
+    test "directory mode", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:directory]) == {:error, :einval}
+      refute File.exists?(new_path)
+    end
+
+    test "directory mode, before an empty path" do
+      assert :file.write_file("", "x", [:directory]) == {:error, :einval}
+    end
+
+    test "directory mode, after a path with a null character" do
+      assert :file.write_file("a\0", "x", [:directory]) == {:error, :badarg}
+    end
+
+    test "nothing written with ram", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:ram]) == :ok
+      refute File.exists?(new_path)
+    end
+
+    test "nothing written with ram, read, write, binary", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:ram, :read, :write, :binary]) == :ok
+      refute File.exists?(new_path)
+    end
+
+    test "ram, empty path" do
+      assert :file.write_file("", "x", [:ram]) == :ok
+    end
+
+    test "ram, path that isn't iodata" do
+      assert :file.write_file(:abc, "x", [:ram]) == {:error, :badarg}
+    end
+
+    test "ram with a mode it doesn't take", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:ram, :append]) == {:error, :badarg}
+      refute File.exists?(new_path)
+    end
+
+    test "ram and raw", %{path: path} do
+      assert_error ArgumentError, "argument error", fn ->
+        :file.write_file(path, "x", [:ram, :raw])
+      end
+    end
+
+    test "error tuple in the modes" do
+      modes = [{:encoding, :abc}, {:error, :my_reason}, {:error, :other_reason}]
+
+      assert :file.write_file("", "x", modes) == {:error, :my_reason}
+    end
+
+    test "error tuple in the modes, after a term that can't be a path" do
+      assert :file.write_file(1, "x", [{:error, :my_reason}]) == {:error, :badarg}
+    end
+
+    test "directory, append", %{dir: dir} do
+      assert :file.write_file(dir, "x", [:append]) == {:error, :eisdir}
+    end
+
+    test "path in a directory that doesn't exist, append", %{dir: dir} do
+      path = dir <> "/nonexistent/new.txt"
+
+      assert :file.write_file(path, "x", [:append]) == {:error, :enoent}
+    end
+
+    test "empty path, append" do
+      assert :file.write_file("", "x", [:append]) == {:error, :enoent}
+    end
+
+    test "term that can't be a path, append" do
+      assert :file.write_file(1, "x", [:append]) == {:error, :badarg}
+    end
+
+    test "directory, raw", %{dir: dir} do
+      assert :file.write_file(dir, "x", [:raw]) == {:error, :eisdir}
+    end
+
+    test "path in a directory that doesn't exist, raw", %{dir: dir} do
+      path = dir <> "/nonexistent/new.txt"
+
+      assert :file.write_file(path, "x", [:raw]) == {:error, :enoent}
+    end
+
+    test "empty path, raw" do
+      assert :file.write_file("", "x", [:raw]) == {:error, :enoent}
+    end
+
+    test "term that can't be a path, raw" do
+      assert :file.write_file(1, "x", [:raw]) == {:error, :badarg}
+    end
+
+    test "directory, exclusive", %{dir: dir} do
+      assert :file.write_file(dir, "x", [:exclusive]) == {:error, :eexist}
+    end
+
+    test "term that isn't iodata, append", %{path: path} do
+      assert :file.write_file(path, :abc, [:append]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "term that isn't iodata, raw", %{path: path} do
+      assert :file.write_file(path, :abc, [:raw]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "term that isn't iodata, ram", %{path: path} do
+      assert :file.write_file(path, :abc, [:ram]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "term that isn't iodata, before an error tuple in the modes", %{path: path} do
+      assert :file.write_file(path, :abc, [{:error, :my_reason}]) == {:error, :badarg}
+    end
+
+    test "modes that aren't a list, before a term that isn't iodata" do
+      expected_msg =
+        build_function_clause_error_msg(":file.write_file/3", ["/a.txt", :abc, :append])
+
+      assert_error FunctionClauseError, expected_msg, fn ->
+        :file.write_file("/a.txt", :abc, :append)
+      end
+    end
+
+    test "improper list of modes, before a term that isn't iodata", %{path: path} do
+      assert_error ArgumentError, build_argument_error_msg(2, "not a proper list"), fn ->
+        :file.write_file(path, :abc, [:append | :abc])
+      end
+    end
+
+    test "improper list of modes with raw", %{path: path} do
+      assert_error ArgumentError, build_argument_error_msg(2, "not a proper list"), fn ->
+        :file.write_file(path, "x", [:raw | :abc])
+      end
+    end
+
+    test "improper list of modes with raw, after a term that isn't iodata", %{path: path} do
+      assert :file.write_file(path, :abc, [:raw | :abc]) == {:error, :badarg}
+    end
+
+    test "encodings", %{path: path} do
+      text = <<97, 127, 128, 255>>
+      utf8 = <<97, 127, 194, 128, 195, 191>>
+      utf16 = <<0, 97, 0, 127, 0, 128, 0, 255>>
+      utf32 = <<97::32, 127::32, 128::32, 255::32>>
+
+      cases = [
+        {[:latin1], text},
+        {[:unicode], utf8},
+        {[encoding: :latin1], text},
+        {[encoding: :unicode], utf8},
+        {[encoding: :utf8], utf8},
+        {[encoding: :utf16], utf16},
+        {[encoding: {:utf16, :big}], utf16},
+        {[encoding: {:utf16, :little}], <<97, 0, 127, 0, 128, 0, 255, 0>>},
+        {[encoding: :utf32], utf32},
+        {[encoding: {:utf32, :big}], utf32},
+        {[encoding: {:utf32, :little}],
+         <<97::32-little, 127::32-little, 128::32-little, 255::32-little>>},
+        # The last one counts.
+        {[:unicode, {:encoding, :utf16}], utf16},
+        {[{:encoding, :utf16}, :latin1], text},
+        # An atom that is only an encoding, not a mode
+        {[:utf8], text},
+        {[:raw, :unicode], text}
+      ]
+
+      for {modes, content} <- cases do
+        assert {modes, :file.write_file(path, text, modes)} == {modes, :ok}
+        assert {modes, File.read!(path)} == {modes, content}
+      end
+    end
+
+    test "encoding, append", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, [:unicode, :append]) == :ok
+      assert File.read!(path) == <<98, 0, 255, 97, 127, 194, 128, 195, 191>>
+    end
+
+    test "encoding, no data", %{path: path} do
+      assert :file.write_file(path, "", [{:encoding, :utf16}]) == :ok
+      assert File.read!(path) == ""
+    end
+
+    test "wrong encodings", %{path: path} do
+      for encoding <- [:abc, "utf8", {:utf16, :abc}, {:utf8, :big}, {:utf16, :big, 1}] do
+        result = :file.write_file(path, "x", [{:encoding, encoding}])
+
+        assert {encoding, result} == {encoding, {:error, :badarg}}
+        assert File.read!(path) == <<98, 0, 255>>
+      end
+    end
+
+    test "wrong encoding, before a valid one", %{path: path} do
+      assert :file.write_file(path, "x", [{:encoding, :abc}, :unicode]) == {:error, :badarg}
+    end
+
+    test "wrong encoding, before an empty path" do
+      assert :file.write_file("", "x", [{:encoding, :abc}]) == {:error, :badarg}
+    end
+
+    test "compressed, new file", %{new_path: new_path} do
+      cases = [
+        {"x", [:compressed]},
+        {"x", [:compressed, :raw]},
+        {"x", [:compressed, :exclusive]},
+        {"", [:compressed]}
+      ]
+
+      for {data, modes} <- cases do
+        File.rm(new_path)
+
+        assert {modes, :file.write_file(new_path, data, modes)} == {modes, :ok}
+        assert {modes, unzipped(new_path)} == {modes, data}
+      end
+    end
+
+    test "compressed, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed]) == :ok
+      assert unzipped(path) == "x"
+    end
+
+    test "compressed, an encoding is applied first", %{path: path} do
+      assert :file.write_file(path, <<233>>, [:compressed, :unicode]) == :ok
+      assert unzipped(path) == <<195, 169>>
+    end
+
+    # The BEAM logs the crash of the process that compresses.
+    @tag :capture_log
+    test "compressed, errors", %{path: path} do
+      cases = [
+        {[:compressed, :append], :einval},
+        {[:compressed, :read], :einval},
+        {[:compressed, :directory], :einval},
+        {[:compressed, :exclusive], :eexist},
+        {[:compressed, :compressed], :function_clause},
+        {[:compressed_one], :function_clause},
+        {[:compressed_one, :append], :einval},
+        {[:compressed_one, :directory], :function_clause},
+        {[:compressed, {:zstd, %{}}], :function_clause},
+        {[{:zstd, %{}}, :append], :einval},
+        {[{:zstd, 1}], :badarg},
+        {[:compressed_one, {:encoding, :abc}], :badarg}
+      ]
+
+      for {modes, reason} <- cases do
+        assert {modes, :file.write_file(path, "x", modes)} == {modes, {:error, reason}}
+        assert File.read!(path) == <<98, 0, 255>>
+      end
+    end
+
+    test "compressed, wrong paths" do
+      cases = [
+        {"", [:compressed], :enoent},
+        {"", [:compressed, :append], :einval},
+        {"a\0", [:compressed, :append], :einval},
+        {1, [:compressed, :append], :badarg},
+        {1, [:compressed, :append, :raw], :einval}
+      ]
+
+      for {path, modes, reason} <- cases do
+        assert {path, modes, :file.write_file(path, "x", modes)} ==
+                 {path, modes, {:error, reason}}
+      end
     end
   end
 end

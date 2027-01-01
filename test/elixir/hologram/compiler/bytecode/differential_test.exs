@@ -1660,11 +1660,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # the client.
   @tag :skip_on_windows
   test ":filelib", %{tmp_dir: tmp_dir} do
-    # The run calls each function on the BEAM too, even a skipped one, and these create the directories
-    # they're given.
-    writing = [ensure_dir: 1, ensure_path: 1]
+    # The run calls each function on the BEAM too, and these create the directories they're given.
+    # test/elixir/hologram/compiler/bytecode/differential/file_changes_test.exs has them.
+    creating = [ensure_dir: 1, ensure_path: 1]
 
-    not_run = [module_info: 0, module_info: 1] ++ writing ++ filelib_waiting_functions()
+    not_run = [module_info: 0, module_info: 1] ++ creating ++ filelib_waiting_functions()
 
     assert_runs_like_beam_in_both_modes(:filelib, tmp_dir,
       only: :filelib.module_info(:exports) -- not_run,
@@ -1711,8 +1711,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # The run calls each function on the BEAM too, so the ones that write aren't here, and neither are the
   # ones that open a file, which the client can't do yet (#3184).
-  # test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs has the ones that give a
-  # file's info or change the working directory.
+  # test/elixir/hologram/compiler/bytecode/differential/file_changes_test.exs has the ones that write,
+  # make and delete, and test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs the
+  # ones that give a file's info or change the working directory.
   @tag :skip_on_windows
   test ":file", %{tmp_dir: tmp_dir} do
     dir = FilesFixture.create!(tmp_dir)

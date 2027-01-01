@@ -20,11 +20,10 @@ defmodule Hologram.Conformance.Elixir.RecordTest do
            "doesn't have", [:"test nested records preserve side-effects order"]},
         {"define a module, which the client can't do yet (#3287)",
          [
+           :"test docs metadata",
            :"test macro and record with the same name defined",
            :"test records defined multiple times"
          ]},
-        {"defines a module (#3287) and writes it to a file (#3180), which the client can't do yet",
-         [:"test docs metadata"]},
         {"calls ExUnit's capture server, which the page doesn't start, and past that defines " <>
            "a module, which the client can't do yet (#3287)",
          [:"test warnings warns on bad record update input"]},
