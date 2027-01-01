@@ -13308,6 +13308,29 @@ describe("Erlang", () => {
       assertBoxedTrue(bump_reductions(Type.integer(2n ** 59n - 1n)));
     });
 
+    // Client-only
+    describe("what is left of the slice", () => {
+      const counter = Interpreter.reductions;
+
+      beforeEach(() => {
+        counter.n = 1_000;
+      });
+
+      afterEach(() => {
+        counter.n = 4_000;
+      });
+
+      it("goes down by the number", () => {
+        bump_reductions(Type.integer(300));
+        assert.strictEqual(counter.n, 700);
+      });
+
+      it("doesn't go below 0", () => {
+        bump_reductions(Type.integer(2n ** 59n - 1n));
+        assert.strictEqual(counter.n, 0);
+      });
+    });
+
     it("integer that is too large", () => {
       assertBoxedError(
         () => bump_reductions(Type.integer(2n ** 59n)),
@@ -37204,7 +37227,7 @@ describe("Erlang", () => {
       );
     }
 
-    describe("current_function, heap_size, initial_call, reductions and stack_size", () => {
+    describe("current_function, heap_size, initial_call and stack_size", () => {
       function assertInfos(pid) {
         assertInfo(pid, "current_function", Type.atom("undefined"));
         assertInfo(pid, "heap_size", integer0);
@@ -37215,7 +37238,6 @@ describe("Erlang", () => {
           Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
         );
 
-        assertInfo(pid, "reductions", integer0);
         assertInfo(pid, "stack_size", integer0);
       }
 
@@ -37231,6 +37253,42 @@ describe("Erlang", () => {
       // Client-only
       it("the root process while another process runs", () => {
         runInProcess(() => assertInfos(ERTS.INIT_PID));
+      });
+    });
+
+    describe("reductions", () => {
+      const bump_reductions = Erlang["bump_reductions/1"];
+
+      it("the process itself", () => {
+        runInProcess(() => {
+          const {pid} = Scheduler.current();
+
+          assertInfo(pid, "reductions", integer0);
+          bump_reductions(Type.integer(300));
+          assertInfo(pid, "reductions", Type.integer(300));
+        });
+      });
+
+      it("a process that isn't running", () => {
+        const process = Scheduler.spawn(() => {
+          bump_reductions(Type.integer(300));
+
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+
+        assertInfo(process.pid, "reductions", Type.integer(300));
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        bump_reductions(Type.integer(200));
+
+        runInProcess(() => {
+          bump_reductions(Type.integer(300));
+          assertInfo(ERTS.INIT_PID, "reductions", Type.integer(200));
+        });
       });
     });
 
@@ -44856,6 +44914,7 @@ describe("Erlang", () => {
           const runnable = Scheduler.spawn(() => null, []);
           const suspended = Scheduler.spawn(() => null, []);
 
+          suspended.reductions = 300;
           Scheduler.register(Type.atom("my name"), runnable);
           Scheduler.send(runnable.pid, atomA);
           Scheduler.send(runnable.pid, atomB);
@@ -44866,7 +44925,7 @@ describe("Erlang", () => {
             `=proc:${root}\nState: Running\nMessage queue length: 0\nLink list: []\nReductions: 0\n` +
               deviceEntries +
               `=proc:${pidText(runnable.pid)}\nState: Scheduled\nName: 'my name'\nMessage queue length: 2\nReductions: 0\n` +
-              `=proc:${pidText(suspended.pid)}\nState: Suspended\nMessage queue length: 0\nLink list: []\nReductions: 0\n`,
+              `=proc:${pidText(suspended.pid)}\nState: Suspended\nMessage queue length: 0\nLink list: []\nReductions: 300\n`,
           );
         });
       });

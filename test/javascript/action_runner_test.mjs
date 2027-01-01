@@ -444,6 +444,30 @@ describe("ActionRunner", () => {
           assert.include(error.message, hint);
         });
 
+        it("says it when the action was preempted before it failed", async () => {
+          const fun = globalThis.Elixir_ActionRunnerTest_Search["action/3"];
+          let isPreempted = false;
+
+          fun.entry = (stack) => {
+            if (!isPreempted) {
+              isPreempted = true;
+
+              return Scheduler.preempt(fun.entry);
+            }
+
+            Scheduler.state.x[0] = fun(...Scheduler.state.x.slice(0, 3));
+
+            return stack.pop();
+          };
+
+          const promise = ActionRunner.execute(dispatched("search", "page"));
+          Scheduler.run();
+          const error = await promise.catch((error) => error);
+
+          assert.isTrue(isPreempted);
+          assert.include(error.message, hint);
+        });
+
         it("says it when the page changed to one without the component before the action failed", async () => {
           const error = await lateErrorOf(dispatched("search", "page"), () =>
             ComponentRegistry.clear(),
@@ -1977,6 +2001,216 @@ describe("ActionRunner", () => {
             LocalDatabase.actorKeyChanges = prevActorKeyChanges;
             LocalDatabase.isActorKeySet = prevIsActorKeySet;
           }
+        });
+
+        describe("that computes for more than one slice", () => {
+          // The block of a function that counts itself the given number of times, like compiled code.
+          const counting = (count) => () => {
+            let left = count;
+
+            const loop = (stack) => {
+              if (--Interpreter.reductions.n <= 0) {
+                return Scheduler.preempt(loop);
+              }
+
+              return --left === 0 ? stack.pop() : loop;
+            };
+
+            return loop;
+          };
+
+          const computing = (first, second, count = 9_000) =>
+            pausable(function* () {
+              write(first);
+              yield counting(count);
+              write(second);
+
+              return result();
+            });
+
+          afterEach(() => {
+            Scheduler.runLimit = Infinity;
+          });
+
+          it("commits at once under one slice", () => {
+            actionFuns.a = computing("a1", "a2", 3_000);
+
+            assert.isUndefined(ActionRunner.execute(actionNamed("a", cid1)));
+            assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
+          });
+
+          it("gives a promise and commits once it ends", async () => {
+            actionFuns.a = computing("a1", "a2");
+
+            const promise = ActionRunner.execute(actionNamed("a", cid1));
+
+            assert.instanceOf(promise, Promise);
+            assert.isNull(Batches.current());
+            assert.deepStrictEqual(pending(), []);
+
+            await promise;
+
+            assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
+            sinon.assert.calledOnce(renderStub);
+          });
+
+          it("raises its error as an unhandled rejection, and none of its writes stay", async () => {
+            const boom = new Error("boom");
+
+            actionFuns.a = pausable(function* () {
+              write("a1");
+              yield counting(9_000);
+
+              throw boom;
+            });
+
+            const rejections = await rejectionsOf(() => enqueue("a", cid1));
+
+            assert.isNotEmpty(rejections);
+            assert.isTrue(rejections.every((error) => error === boom));
+            assert.deepStrictEqual(pending(), []);
+            assert.isFalse(Overlay.names("MyApp.Task", "a1"));
+            sinon.assert.notCalled(renderStub);
+          });
+
+          it("lets a shorter action of another component end first, whose render shows its writes so far", async () => {
+            const seen = [];
+
+            // Each slice gets its own turn of the event loop, so an action ends before the next slice.
+            Scheduler.runLimit = 0;
+
+            renderStub.callsFake(() =>
+              seen.push(
+                ["a1", "a2", "b2"].filter((id) =>
+                  Overlay.names("MyApp.Task", id),
+                ),
+              ),
+            );
+
+            actionFuns.a = computing("a1", "a2", 13_000);
+            actionFuns.b = computing("b1", "b2", 5_000);
+
+            enqueue("a", cid1);
+            enqueue("b", cid2);
+
+            while (seen.length < 2) {
+              await waitForEventLoop();
+            }
+
+            assert.deepStrictEqual(pending(), [
+              [cid2, ["b1", "b2"]],
+              [cid1, ["a1", "a2"]],
+            ]);
+
+            assert.deepStrictEqual(seen, [
+              ["a1", "b2"],
+              ["a1", "a2", "b2"],
+            ]);
+          });
+
+          it("keeps the component's next action back", async () => {
+            actionFuns.a = computing("a1", "a2");
+            actionFuns.b = result;
+
+            enqueue("a", cid1);
+            enqueue("b", cid1);
+            assert.deepStrictEqual(starts, ["a"]);
+
+            await waitForEventLoop();
+            assert.deepStrictEqual(starts, ["a", "b"]);
+          });
+
+          it("raises at its next DB call when the logged-in user changed in between", async () => {
+            const prevActorKeyChanges = LocalDatabase.actorKeyChanges;
+            const fun = syncFunFixture([], () => Type.atom("ok"));
+
+            actionFuns.a = pausable(function* () {
+              yield counting(9_000);
+              Elixir_Hologram_DB["transaction/2"](fun, Type.list([]));
+
+              return result();
+            });
+
+            try {
+              const promise = ActionRunner.execute(actionNamed("a", cid1));
+              ++LocalDatabase.actorKeyChanges;
+
+              const error = await promise.catch((error) => error);
+
+              assert.include(
+                error.message,
+                "was called after the logged-in user changed while this action was suspended",
+              );
+            } finally {
+              LocalDatabase.actorKeyChanges = prevActorKeyChanges;
+            }
+          });
+
+          it("has its result dropped when its page has been left in between", async () => {
+            sinon.stub(console, "warn");
+            actionFuns.a = computing("a1", "a2");
+
+            enqueue("a", cid1);
+            PageEpochs.domEpoch = 1;
+            PageEpochs.registryEpoch = 1;
+
+            try {
+              await waitForEventLoop();
+
+              assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
+              sinon.assert.notCalled(renderStub);
+            } finally {
+              PageEpochs.domEpoch = 0;
+              PageEpochs.registryEpoch = 0;
+            }
+          });
+
+          it("has its result held for its page's restore when a snapshot holds the page it left", async () => {
+            sinon.stub(BackForward, "restorableSnapshots").returns([{}]);
+            actionFuns.a = computing("a1", "a2");
+
+            enqueue("a", cid1);
+            PageEpochs.domEpoch = 1;
+            PageEpochs.registryEpoch = 1;
+
+            try {
+              await waitForEventLoop();
+
+              assert.equal(AwaitingActions.list(0).length, 1);
+              sinon.assert.notCalled(renderStub);
+            } finally {
+              PageEpochs.domEpoch = 0;
+              PageEpochs.registryEpoch = 0;
+            }
+
+            ActionRunner.run();
+
+            assert.deepStrictEqual(AwaitingActions.list(0), []);
+            sinon.assert.calledOnce(renderStub);
+          });
+
+          it("runs the fun of a transaction in one piece", () => {
+            const fun = syncFunFixture([], () => {
+              write("a1");
+              Scheduler.callEntry(counting(9_000), []);
+              write("a2");
+
+              return Type.atom("ok");
+            });
+
+            actionFuns.a = pausable(function* () {
+              yield (stack) => {
+                Elixir_Hologram_DB["transaction/2"](fun, Type.list([]));
+
+                return stack.pop();
+              };
+
+              return result();
+            });
+
+            assert.isUndefined(ActionRunner.execute(actionNamed("a", cid1)));
+            assert.deepStrictEqual(pending(), [[cid1, ["a1", "a2"]]]);
+          });
         });
 
         // Case 4, and the callbacks JavaScript calls: neither can wait.

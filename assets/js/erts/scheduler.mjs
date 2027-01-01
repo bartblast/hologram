@@ -13,6 +13,7 @@ import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
 import ProcessNumber from "./process_number.mjs";
+import reductions, {SLICE} from "./reductions.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
@@ -58,11 +59,11 @@ import WaitingCall from "./waiting_call.mjs";
 //    be a label, with its function on top of the stack. The root process can't pause, and no process
 //    can during a call from JS, so pause() raises then.
 // 6. Registers aren't kept across a pause. A block that pauses keeps on the stack what it needs, and
-//    resume's values are loaded into x[0..] when the process runs again. A process is switched out
-//    only when it pauses or ends, so the loop never saves registers, and they are cleared when the
-//    loop ends. Registers aren't kept across a call of a plain JS function either, like a port, since
-//    it may call callEntry(): a block mustn't keep anything in x during such a call. The functions
-//    marked "For blocks" here that only load registers or drop a frame are safe.
+//    resume's values are loaded into x[0..] when the process runs again. Only preempt() saves them, as
+//    13 says. They are cleared when the loop ends. Registers aren't kept across a call of a plain JS
+//    function either, like a port, since it may call callEntry(): a block mustn't keep anything in x
+//    during such a call. The functions marked "For blocks" here that only load registers or drop a
+//    frame are safe.
 // 7. A function that can handle an error thrown while its callee runs has a catches property set to
 //    true, and a call always pushes it with a label. When a block throws a HologramBoxedError, the
 //    loop pops the stack down to the nearest such function and calls it with the stack, the label
@@ -112,6 +113,13 @@ import WaitingCall from "./waiting_call.mjs";
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
 //    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
 //    block of a compiled function that can pause, and it gets a call stack frame as in 8.
+// 13. The functions that can pause count their reductions, as on the BEAM. Interpreter.reductions.n is what
+//    the running process has left of its slice of 4000. The entry of a function takes 1, also when it's
+//    entered by a jump, and with 0 or less left it puts its args in x and returns
+//    Scheduler.preempt(entry), where entry is the JS function that starts it, without the frame of 8. A
+//    return takes 1 too. The loop counts the ones that come to it as a label, and ends the slice below 0. A
+//    return that goes on in place counts itself, which it may do only with more than 0 left. A label that
+//    isn't a return, like the timeoutNext of a receive, gets its 1 back (see uncounted()).
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -364,9 +372,9 @@ import WaitingCall from "./waiting_call.mjs";
 // JS outside the loop isn't a running loop, so the microtask runs the process after the call. Past the
 // limit described next, a later run() takes it instead.
 //
-// In a build with the worker pool, the processes run for RUN_LIMIT milliseconds per turn of the event
-// loop, and then the thread takes a break. So a worker reads the messages of the other threads, and the
-// page handles events and paints, also while processes keep each other busy. The limit counts over all
+// The processes run for Scheduler.runLimit milliseconds per turn of the event loop, and then the thread
+// takes a break. So a worker reads the messages of the other threads, and the page handles events and
+// paints, also while processes keep each other busy. The limit counts over all
 // the run() calls of a turn, since a process that waits for a settled promise goes on in a microtask,
 // which comes before all of that too. Only a task of its own shows that a turn is over, so the first
 // run() of a turn posts a message to itself. Until it arrives, every run() shares the limit. Past the
@@ -374,11 +382,16 @@ import WaitingCall from "./waiting_call.mjs";
 // message runs what is queued. What is spawned or resumed meanwhile is queued behind the others.
 // start(), runIn() and callEntry() work as at any other time outside the loop, and the limit doesn't stop
 // them.
-// A process that computes without pausing isn't interrupted.
+//
+// A process that computes without pausing is preempted once it has used up its slice: preempt() puts it at the
+// back of the queue, with its registers, and it goes on from there when its turn comes again. So the others
+// run in between, and the limit above holds for it too. What runs as plain JS, like a port or a function that
+// can't pause, isn't interrupted. Neither is the root process nor a call from JS: preempt() only starts a new
+// slice there.
 //
 // start() is for JS code outside the loop that needs the result of a function that may wait. It makes
-// a process for the function and runs it at once, until it ends or first pauses, and no other process
-// runs in that call. When the process ended, start() returns its result or throws its error.
+// a process for the function and runs it at once, until it ends, first pauses or is preempted, and no
+// other process runs in that call. When the process ended, start() returns its result or throws its error.
 // Otherwise it returns a promise, which settles once the process has ended. An exit of any kind, also
 // a normal one or one by an exit signal, is an error here. The promise's handlers run in a microtask,
 // so after the loop that ended the process. The promise never settles when reset() drops the process,
@@ -508,9 +521,6 @@ const NO_PARENS_REMOTE_FRAME = {
   site: 0,
 };
 
-// For how many milliseconds processes run in one turn of the event loop (see the header).
-const RUN_LIMIT = 5;
-
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes and the standard output devices by their number. The root process isn't
@@ -571,9 +581,9 @@ let droppedMessagesHead = 0;
 // A reportDroppedMessages() is in progress.
 let reportingDropped = false;
 
-// The channel whose message ends a turn of the event loop. Null before the first turn with a run() and
-// after reset(), and always without the worker pool.
-let turnChannel = null;
+// The two ports of the channel whose message ends a turn of the event loop. The first one gets the message
+// of the current turn. Null before the first turn with a run() and after reset().
+let turnPorts = null;
 
 // The message that ends the turn is on its way.
 let turnEndPosted = false;
@@ -1105,6 +1115,11 @@ function endResidentTurn(process) {
   }
 }
 
+// Adds what the process has used of its current slice to its count. The caller starts another slice.
+function chargeSlice(process) {
+  process.reductions += SLICE - reductions.n;
+}
+
 // The block callEntry() puts below everything a call pushes: ends the call, with its result in x[0].
 function callExit() {
   return null;
@@ -1142,9 +1157,9 @@ function describedBlock({type, fun, module, name, args}) {
 }
 
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
-// run, as start() does, or when the loop threw. enqueue() left them to this loop, or run() took over
-// their microtask, so they get a new run() here. Then reports the messages dropped meanwhile. Never
-// throws.
+// run, as start() does, when the turn's limit ended the loop, or when it threw. enqueue() left
+// them to this loop, or run() took over their microtask, so they get a new run() here. Then reports the
+// messages dropped meanwhile. Never throws.
 function endLoop() {
   running = false;
   state.process = null;
@@ -1161,6 +1176,10 @@ function endLoop() {
 // Runs when the message of startTurn() arrives. What the last turn left in the queue starts a new one.
 function endTurn() {
   turnEndPosted = false;
+
+  // In Node, a port that gets messages keeps the program alive.
+  turnPorts[0].unref?.();
+
   drain();
 }
 
@@ -1500,7 +1519,7 @@ function awaitSettled(next, subscribe) {
       // On the stack while something can throw, so that a continuation that catches errors has its
       // label, and a frame marker pops its frame.
       stack.push(next);
-      return finishPlainCall(takeValue());
+      return uncounted(finishPlainCall(takeValue()));
     };
 
     Scheduler.resume(process);
@@ -1938,7 +1957,7 @@ function callBlock(fun, args) {
 }
 
 // Runs a process that is ready to run its first block for JS code outside the loop, until it ends, ends its
-// turn or first pauses. Returns the result or throws the error when it's over, and otherwise returns a
+// turn, first pauses or is preempted. Returns the result or throws the error when it's over, and otherwise returns a
 // promise of them. A suspended process isn't run: dropSuspender() queues it later. The options are the ones
 // of Scheduler.start().
 function runForCaller(
@@ -2047,6 +2066,11 @@ function runBlocks(process, block, base) {
             typeof block === "number"
               ? stack.pop()(stack, block)
               : block(stack);
+
+          // Only a label that a block returned is a return, not the one the blocks start with.
+          if (typeof block === "number" && --reductions.n < 0) {
+            block = Scheduler.preempt(block);
+          }
         }
 
         return block;
@@ -2071,7 +2095,15 @@ function runProcess(process) {
   // also when it's empty, so only root.frames tells whether a process is switched in.
   const root = getRootProcess();
 
+  // While the process is switched in, the root's count has all it used, and it gets both back at the end.
+  const rootUsed = root.reductions;
+  const rootLeft = reductions.n;
+  chargeSlice(root);
+
   try {
+    reductions.n = process.nextSlice;
+    process.nextSlice = SLICE;
+
     // Switching the process in. Anything else that has to follow the running process goes here
     // and in the switch out below.
     state.process = process;
@@ -2142,6 +2174,12 @@ function runProcess(process) {
       state.process = null;
       state.stack = null;
     }
+
+    chargeSlice(process);
+    root.reductions = rootUsed;
+
+    // After a reset() in the process there's a new root process, with a slice of its own.
+    reductions.n = root === rootProcess ? rootLeft : SLICE;
   }
 
   try {
@@ -2420,14 +2458,24 @@ function startOnDemand(nameText) {
 
 // Starts the limit of this turn of the event loop, and posts the message that ends the turn.
 function startTurn() {
-  if (turnChannel === null) {
-    turnChannel = new MessageChannel();
-    turnChannel.port1.onmessage = endTurn;
+  if (turnPorts === null) {
+    const {port1, port2} = new MessageChannel();
+    turnPorts = [port1, port2];
+
+    for (const port of turnPorts) {
+      port.onmessage = endTurn;
+      port.unref?.();
+    }
   }
 
+  // The ports take turns, since Node handles up to 1000 messages of one port before it lets a timer run.
+  turnPorts.reverse();
+  const [receiver, sender] = turnPorts;
+
   turnEndPosted = true;
-  turnDeadline = performance.now() + RUN_LIMIT;
-  turnChannel.port2.postMessage(null);
+  turnDeadline = performance.now() + Scheduler.runLimit;
+  receiver.ref?.();
+  sender.postMessage(null);
 }
 
 // Tells the timers on other slots, given as the remoteTimers of the process on homeSlot that they send to, what
@@ -2481,6 +2529,19 @@ function takeFromQueue() {
   }
 
   return process;
+}
+
+// Returns what a block returns, and gives a label's reduction back, which the loop takes for a return. For a
+// label that isn't one. With client stacktraces on, a port's frame marker comes first and returns what is
+// below it, which can also be a function, and the loop takes nothing for that.
+function uncounted(block) {
+  const next = block === frameMarker ? state.stack.at(-1) : block;
+
+  if (typeof next === "number") {
+    ++reductions.n;
+  }
+
+  return block;
 }
 
 // Pops the running process's stack down to the nearest function above base that catches errors, along
@@ -2551,6 +2612,10 @@ export default class Scheduler {
   // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
   static processTable = processTable;
 
+  // For how many milliseconds processes run in one turn of the event loop (see the header). Not a constant,
+  // so that the unit tests don't depend on the speed of the machine.
+  static runLimit = 5;
+
   // Gives the marker that a process with the given entry starts with, or undefined for none. The code
   // loader sets it (see CodeLoader.install()), so the runtime, which every page has, holds nothing of the
   // loader. Null on a page without the loader.
@@ -2600,7 +2665,7 @@ export default class Scheduler {
   static apply(module, name, argsList) {
     return (
       Scheduler.applyEntry(module, name, argsList) ??
-      finishPlainCall(Interpreter.applySync(module, name, argsList))
+      uncounted(finishPlainCall(Interpreter.applySync(module, name, argsList)))
     );
   }
 
@@ -2629,7 +2694,7 @@ export default class Scheduler {
   static applyFun(fun, argsList) {
     return (
       Scheduler.applyFunEntry(fun, argsList) ??
-      finishPlainCall(Erlang["apply/2"](fun, argsList))
+      uncounted(finishPlainCall(Erlang["apply/2"](fun, argsList)))
     );
   }
 
@@ -2697,7 +2762,7 @@ export default class Scheduler {
     const [task] = state.x;
 
     if (!canPause() || !Type.isStruct(task, "Task")) {
-      return finishPlainCall(Elixir_Task["await/1"](task));
+      return uncounted(finishPlainCall(Elixir_Task["await/1"](task)));
     }
 
     // TODO: in #3154, await a task made in Elixir too.
@@ -2805,12 +2870,12 @@ export default class Scheduler {
       lambda !== Interpreter.PENDING_LAMBDA &&
       lambda.entry === undefined
     ) {
-      return finishPlainCall(callPlainLambda(fun, args));
+      return uncounted(finishPlainCall(callPlainLambda(fun, args)));
     }
 
     return (
       callableFunEntry(fun, args) ??
-      finishPlainCall(Interpreter.callCheckedFunSync(fun, args))
+      uncounted(finishPlainCall(Interpreter.callCheckedFunSync(fun, args)))
     );
   }
 
@@ -2959,7 +3024,7 @@ export default class Scheduler {
   // Returns the function's entry block, with the args loaded into x[0..], or makes the plain call when
   // it can't pause, and returns the continuation on the stack.
   static enterFunction(fun, args) {
-    return loadEntry(fun, args) ?? finishPlainCall(fun(...args));
+    return loadEntry(fun, args) ?? uncounted(finishPlainCall(fun(...args)));
   }
 
   // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a
@@ -3707,16 +3772,20 @@ export default class Scheduler {
       activeSignals = null;
     }
 
-    if (turnChannel !== null) {
-      turnChannel.port1.onmessage = null;
-      turnChannel.port1.close();
-      turnChannel = null;
+    if (turnPorts !== null) {
+      for (const port of turnPorts) {
+        port.onmessage = null;
+        port.close();
+      }
+
+      turnPorts = null;
       turnEndPosted = false;
     }
 
     state.process = null;
     state.stack = null;
     state.x.length = 0;
+    reductions.n = SLICE;
     ERTS.etsTables.reset();
     ERTS.systemFlags.releaseAllHeld();
     ERTS.globalNames.reset();
@@ -3754,6 +3823,39 @@ export default class Scheduler {
     process.mailbox.reset();
   }
 
+  // For blocks: ends the slice of the running process, which has used up its reductions. The block is what it
+  // goes on with: the label of a return that was counted already, or the entry block of a function that counts
+  // itself again when it runs, which gets one reduction more for that. Puts the process behind the ones that
+  // are ready to run, with its registers saved, and returns null. Where the code can't pause, it starts a new
+  // slice at once and returns the block. This isn't a wait, so a receive the process is in goes on.
+  static preempt(block) {
+    const nextSlice = SLICE + (typeof block === "function" ? 1 : 0);
+
+    if (!canPause()) {
+      chargeSlice(Scheduler.current());
+      reductions.n = nextSlice;
+
+      return block;
+    }
+
+    const process = state.process;
+    process.nextSlice = nextSlice;
+    process.next = block;
+    process.x = state.x.slice();
+    process.status = "runnable";
+    enqueue(process);
+
+    return null;
+  }
+
+  // How many reductions the live process has used in all.
+  static reductionsOf(process) {
+    return (
+      process.reductions +
+      (process === Scheduler.current() ? SLICE - reductions.n : 0)
+    );
+  }
+
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
   // wait for a message or a promise too, so neither wakes the process a second time. The timer of a
   // receive with a timeout stays, since the receive isn't over.
@@ -3786,9 +3888,7 @@ export default class Scheduler {
       return;
     }
 
-    const hasLimit = ERTS.threads !== null;
-
-    if (hasLimit && !turnEndPosted) {
+    if (!turnEndPosted) {
       startTurn();
     }
 
@@ -3799,8 +3899,8 @@ export default class Scheduler {
       while (queueHead < queue.length) {
         const process = takeFromQueue();
 
-        // A block can resume its own process and then throw or end it, which leaves a finished
-        // process in the queue. A suspended process is queued again when its last suspend is gone.
+        // A block can resume its own process and then throw or end it, and a signal can end a preempted
+        // one, which leaves a finished process in the queue. A suspended process is queued again when its last suspend is gone.
         if (process.status !== "runnable" || process.suspendedBy !== null) {
           continue;
         }
@@ -3808,7 +3908,7 @@ export default class Scheduler {
         runProcess(process);
 
         // endLoop() leaves the processes still queued to the message that ends the turn.
-        if (hasLimit && performance.now() >= turnDeadline) {
+        if (performance.now() >= turnDeadline) {
           break;
         }
       }
@@ -3997,7 +4097,7 @@ export default class Scheduler {
 
   // For JS code outside the loop: runs the JS function with the args (a JS array of terms) in a
   // process of its own. Returns its result or throws its error when the process ends before it first
-  // pauses, and otherwise returns a promise of them. The function mustn't be an async one, since the
+  // pauses or is preempted, and otherwise returns a promise of them. The function mustn't be an async one, since the
   // promise it returns would count as its result, which ends the process. The options are origin, the
   // page and the user the process works for, by default the one a process spawned here has, and
   // switchIn and switchOut, which the header describes. Raises when isBusy().
@@ -4336,7 +4436,7 @@ export default class Scheduler {
     const process = Scheduler.current();
 
     if (timeout === 0 && process.receiveTimer === null) {
-      return timeoutNext;
+      return uncounted(timeoutNext);
     }
 
     if (!canPause()) {
@@ -4347,7 +4447,7 @@ export default class Scheduler {
 
     if (process.receiveTimer !== null) {
       if (process.receiveTimer.timeLeft() === 0) {
-        return timeoutNext;
+        return uncounted(timeoutNext);
       }
     } else if (timeout !== Infinity) {
       process.receiveTimer = new Timer(performance.now() + timeout, () =>
@@ -4416,7 +4516,7 @@ export default class Scheduler {
   // can't pause it returns true at once, like the port.
   static yield(stack) {
     if (!canPause()) {
-      return finishPlainCall(Erlang["yield/0"]());
+      return uncounted(finishPlainCall(Erlang["yield/0"]()));
     }
 
     Scheduler.pause(stack.pop());

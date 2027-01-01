@@ -338,7 +338,8 @@ function preparedCodesOf(references) {
 // The scheduler doesn't run that process: it stands in for the caller during the function.
 // TODO: in #3299, let the scheduler run it, so that the function can wait. Until then what the function
 // puts in the process dictionary stays with the caller, and process_info/2 gives the caller's dictionary
-// and stacktrace for the function's process. A function called from the root process also stops when it
+// and stacktrace for the function's process. The two also share one slice, so what one of them used can be
+// in the reductions of the other. A function called from the root process also stops when it
 // ends the root process, and its module isn't loaded, where on the BEAM it goes on and can still load it.
 function runOnLoad(name, file) {
   const {scheduler} = ERTS;

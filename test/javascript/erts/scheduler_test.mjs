@@ -10,6 +10,7 @@ import {
   buildFunctionClauseErrorMsg,
   buildMultiArgumentErrorMsg,
   collectGarbage,
+  contextFixture,
   defineInspectFixture,
   defineRuntimeGlobals,
   sinon,
@@ -12900,6 +12901,7 @@ describe("Scheduler", () => {
 
       ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
+      Scheduler.runLimit = 5;
       sinon.stub(performance, "now").callsFake(() => now);
     });
 
@@ -12909,6 +12911,7 @@ describe("Scheduler", () => {
 
       ERTS.scheduler = originalScheduler;
       ERTS.threads = null;
+      Scheduler.runLimit = Infinity;
     });
 
     it("stops the loop, which goes on in the next turn", async () => {
@@ -12998,6 +13001,41 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(log, ["a", "b", "c"]);
     });
 
+    // In Node, a port that gets messages keeps the program alive.
+    it("keeps a port referenced only while its message is on its way, and uses the ports in turn", async () => {
+      // Makes the ports, and ends with the message handled.
+      Scheduler.spawn(worker, ["a", 10]);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      const calls = [];
+      const {ref, unref} = MessagePort.prototype;
+
+      sinon.stub(MessagePort.prototype, "ref").callsFake(function () {
+        calls.push(["ref", this]);
+        ref.call(this);
+      });
+
+      sinon.stub(MessagePort.prototype, "unref").callsFake(function () {
+        calls.push(["unref", this]);
+        unref.call(this);
+      });
+
+      Scheduler.spawn(worker, ["b", 10]);
+      Scheduler.spawn(worker, ["c", 10]);
+      await waitUntil(() => calls.length > 3);
+
+      assert.deepStrictEqual(
+        calls.slice(0, 4).map(([name]) => name),
+        ["ref", "unref", "ref", "unref"],
+      );
+
+      const ports = calls.slice(0, 4).map(([_name, port]) => port);
+
+      assert.strictEqual(ports[0], ports[1]);
+      assert.strictEqual(ports[2], ports[3]);
+      assert.notStrictEqual(ports[0], ports[2]);
+    });
+
     it("posts nothing while no process runs", async () => {
       Scheduler.spawn(worker, ["a", 10]);
       await runLoop();
@@ -13009,18 +13047,20 @@ describe("Scheduler", () => {
       sinon.assert.notCalled(postMessageSpy);
     });
 
-    it("doesn't exist without the worker pool", () => {
-      const channelSpy = sinon.spy(globalThis, "MessageChannel");
+    it("exists without the worker pool too", async () => {
       ERTS.threads = null;
 
       Scheduler.spawn(worker, ["a", 10]);
       Scheduler.spawn(worker, ["b", 10]);
       Scheduler.spawn(worker, ["c", 10]);
 
-      Scheduler.run();
+      await runLoop();
+
+      assert.deepStrictEqual(log, ["a"]);
+
+      await waitUntil(() => log.length > 2);
 
       assert.deepStrictEqual(log, ["a", "b", "c"]);
-      sinon.assert.notCalled(channelSpy);
     });
 
     it("lets a message of another thread end processes that keep each other busy", async () => {
@@ -13156,6 +13196,698 @@ describe("Scheduler", () => {
       await waitUntil(() => log.length > 2);
 
       assert.deepStrictEqual(log, ["a", "b", "c"]);
+    });
+  });
+
+  describe("preemption", () => {
+    const reductions = Interpreter.reductions;
+    const originalScheduler = ERTS.scheduler;
+
+    // The entry block of a function that counts its reductions, like the ones the compiler makes.
+    const counted = (body) => {
+      const entry = (stack) =>
+        --reductions.n <= 0 ? Scheduler.preempt(entry) : body(stack, entry);
+
+      return entry;
+    };
+
+    // Calls itself x[0] times and returns x[1]. Runs onStep before each call.
+    const looper = (onStep = () => {}) =>
+      counted((stack, entry) => {
+        onStep();
+
+        return x[0]-- === 0 ? identityOf(stack) : entry;
+      });
+
+    const identityOf = (stack) => {
+      x[0] = x[1];
+
+      return stack.pop();
+    };
+
+    // Never ends by itself.
+    const endless = counted((_stack, entry) => entry);
+
+    // Spawns a process that calls the function once the processes queued before it had a slice.
+    const spawnObserver = (fun) =>
+      Scheduler.spawn((stack) => {
+        fun();
+
+        return stack.pop();
+      }, []);
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = originalScheduler;
+      Scheduler.runLimit = Infinity;
+    });
+
+    it("runs other processes between the slices of one that never waits", () => {
+      const log = [];
+      let count = 0;
+
+      const long = Scheduler.spawn(
+        looper(() => {
+          if (++count % 4_000 === 1) {
+            log.push("long");
+          }
+        }),
+        [9_000, "result"],
+      );
+
+      const short = Scheduler.spawn(() => {
+        log.push("short");
+
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["long", "short", "long", "long"]);
+      assert.strictEqual(long.result, "result");
+      assert.strictEqual(short.status, "done");
+    });
+
+    it("lets a macrotask run while a process never waits", async () => {
+      // One slice per turn.
+      Scheduler.runLimit = 0;
+      const process = Scheduler.spawn(endless, []);
+
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "runnable");
+
+      const used = process.reductions;
+
+      while (process.reductions === used) {
+        await nextMacrotask();
+      }
+
+      assert.strictEqual(process.status, "runnable");
+    });
+
+    it("keeps the registers, stack, dictionary and frames", () => {
+      const key = Type.atom("my_key");
+      const frame = buildFrame("my_fun");
+      let seen;
+
+      const body = counted((stack) => {
+        seen = {
+          dictionary: ProcessDictionary.get(key),
+          frames: CallStack.snapshot(),
+          registers: x.slice(0, 2),
+          stack: stack.slice(-2),
+        };
+
+        x[0] = "result";
+        stack.length -= 2;
+
+        return stack.pop();
+      });
+
+      const process = Scheduler.spawn((stack) => {
+        ProcessDictionary.put(key, 1);
+        CallStack.push(frame);
+        stack.push("saved 1", "saved 2");
+        x[0] = "arg 1";
+        x[1] = "arg 2";
+        reductions.n = 1;
+
+        return body;
+      }, []);
+
+      // Overwrites what the processes share.
+      Scheduler.spawn(() => {
+        ProcessDictionary.put(key, 2);
+        assert.isUndefined(seen);
+        x[1] = "other";
+
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(seen, {
+        dictionary: 1,
+        frames: [frame],
+        registers: ["arg 1", "arg 2"],
+        stack: ["saved 1", "saved 2"],
+      });
+
+      assert.strictEqual(process.result, "result");
+    });
+
+    it("keeps the result and the label of a return that ends the slice", () => {
+      let otherStatus, seen;
+
+      const process = Scheduler.spawn((stack) => {
+        stack.push((stack, label) => {
+          otherStatus = other.status;
+          seen = [label, x[0]];
+
+          return stack.pop();
+        }, 3);
+
+        x[0] = "returned";
+        reductions.n = 0;
+
+        return stack.pop();
+      }, []);
+
+      const other = Scheduler.spawn(identity, [1]);
+      Scheduler.run();
+
+      assert.strictEqual(otherStatus, "done");
+      assert.deepStrictEqual(seen, [3, "returned"]);
+      assert.strictEqual(process.status, "done");
+    });
+
+    it("counts an entry once when it's preempted there", () => {
+      const process = Scheduler.spawn(looper(), [9_999, "result"]);
+
+      const totals = [];
+
+      const observer = counted((stack, entry) => {
+        totals.push(process.reductions);
+        reductions.n = 1;
+
+        return process.status === "done" ? stack.pop() : entry;
+      });
+
+      Scheduler.spawn(observer, []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(totals, [4_000, 8_000, 10_000]);
+      assert.strictEqual(process.result, "result");
+    });
+
+    it("counts a return that comes to the loop as a label", () => {
+      const callee = counted((stack) => stack.pop());
+
+      const process = Scheduler.spawn((stack) => {
+        stack.push((stack) => stack.pop(), 1);
+
+        return callee;
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.reductions, 2);
+    });
+
+    it("counts no label that isn't a return", async () => {
+      // Goes on at a label, and returns how many reductions the process had used by then.
+      const usedAt = async (block) => {
+        const process = Scheduler.spawn((stack) => {
+          stack.push((stack) => {
+            x[0] = Scheduler.reductionsOf(Scheduler.current());
+
+            return stack.pop();
+          });
+
+          return block(stack);
+        }, []);
+
+        Scheduler.run();
+        await waitForEventLoop();
+
+        return process.result;
+      };
+
+      assert.strictEqual(await usedAt(() => 1), 1);
+
+      assert.strictEqual(
+        await usedAt(() => Scheduler.waitForMessage(1, 0, 2)),
+        0,
+      );
+
+      assert.strictEqual(
+        await usedAt(() => Scheduler.awaitPromise(Promise.resolve(1), 1)),
+        0,
+      );
+    });
+
+    it("counts no label after a receive timeout that passed while the process was queued", () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      try {
+        const timeoutBlock = (stack) => {
+          Scheduler.resetReceive();
+          x[0] = Scheduler.reductionsOf(Scheduler.current());
+
+          return stack.pop();
+        };
+
+        const wait = (stack) => {
+          stack.push(timeoutBlock);
+
+          return Scheduler.waitForMessage(wait, 100, 1);
+        };
+
+        const process = Scheduler.spawn(wait, []);
+        Scheduler.run();
+
+        // The timeout passes before the process runs again, and its timer doesn't fire. Restoring the
+        // clock drops the change of now().
+        const passed = performance.now() + 101;
+        performance.now = () => passed;
+        Scheduler.send(process.pid, Type.atom("a"));
+        Scheduler.run();
+
+        assert.strictEqual(process.result, 0);
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it("counts no label after a plain call, or yield() and awaitTask() that can't wait", () => {
+      // The reductions used by the label after the block, in code that can't pause.
+      const usedInCall = (block) => {
+        const before = Scheduler.reductionsOf(Scheduler.current());
+
+        Scheduler.callEntry((stack) => {
+          stack.push((stack) => stack.pop(), 1);
+
+          return block(stack);
+        }, []);
+
+        return Scheduler.reductionsOf(Scheduler.current()) - before;
+      };
+
+      const fun = syncFunFixture([], () => Type.atom("ok"));
+      const capture = Type.functionCapture(
+        ":erlang",
+        "node",
+        0,
+        contextFixture(),
+      );
+      const noArgs = Type.list();
+
+      assert.strictEqual(
+        usedInCall(() => Scheduler.callFun(fun, [])),
+        0,
+      );
+
+      assert.strictEqual(
+        usedInCall(() => Scheduler.callFun(capture, [])),
+        0,
+      );
+
+      assert.strictEqual(
+        usedInCall(() => Scheduler.applyFun(fun, noArgs)),
+        0,
+      );
+
+      assert.strictEqual(
+        usedInCall(() => Scheduler.enterFunction(() => Type.atom("ok"), [])),
+        0,
+      );
+
+      assert.strictEqual(
+        usedInCall(() =>
+          Scheduler.apply(Type.atom("erlang"), Type.atom("node"), noArgs),
+        ),
+        0,
+      );
+
+      assert.strictEqual(
+        usedInCall((stack) => Scheduler.yield(stack)),
+        0,
+      );
+
+      globalThis.Elixir_Task = {"await/1": () => Type.atom("ok")};
+
+      try {
+        assert.strictEqual(
+          usedInCall(() => Scheduler.awaitTask(state.stack)),
+          0,
+        );
+      } finally {
+        delete globalThis.Elixir_Task;
+      }
+    });
+
+    for (const stacktraces of [false, true]) {
+      it(`counts no label after a port that waited, with client stacktraces ${stacktraces ? "on" : "off"}`, async () => {
+        globalThis.Hologram.config.stacktraces = stacktraces;
+
+        try {
+          const port = Scheduler.tracedEntry(
+            buildFrame("my_port"),
+            Scheduler.portEntry("my_module", "my_port", 0, () =>
+              Promise.resolve(1),
+            ),
+          );
+
+          const process = Scheduler.spawn((stack) => {
+            stack.push((stack) => stack.pop(), 1);
+
+            return port;
+          }, []);
+
+          Scheduler.run();
+          await waitForEventLoop();
+
+          assert.strictEqual(process.status, "done");
+          assert.strictEqual(process.reductions, 0);
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+        }
+      });
+    }
+
+    it("gives nothing back after a traced port that waited with no label below it", async () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        const port = Scheduler.tracedEntry(
+          buildFrame("my_port"),
+          Scheduler.portEntry("my_module", "my_port", 0, () =>
+            Promise.resolve(1),
+          ),
+        );
+
+        const last = Scheduler.spawn(port, []);
+
+        const beforeFunction = Scheduler.spawn((stack) => {
+          stack.push((stack) => stack.pop());
+
+          return port;
+        }, []);
+
+        Scheduler.run();
+        await waitForEventLoop();
+
+        for (const process of [last, beforeFunction]) {
+          assert.strictEqual(process.status, "done");
+          assert.strictEqual(process.reductions, 0);
+        }
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+      }
+    });
+
+    it("gives the new root process a full slice after a reset() in a process", () => {
+      reductions.n = 10;
+
+      Scheduler.spawn(() => {
+        Scheduler.reset();
+
+        return null;
+      }, []);
+
+      // The process ends with an error, as it has nothing left to go on with.
+      try {
+        Scheduler.run();
+      } catch {
+        // Only the count matters here.
+      }
+
+      assert.strictEqual(reductions.n, 4_000);
+      assert.strictEqual(Scheduler.reductionsOf(Scheduler.current()), 0);
+    });
+
+    it("calls switchOut and switchIn around each slice", async () => {
+      const log = [];
+
+      await Scheduler.start(pausable(looper()), [9_000, "result"], {
+        switchIn: () => log.push("in"),
+        switchOut: () => log.push("out"),
+      });
+
+      assert.deepStrictEqual(log, ["in", "out", "in", "out", "in", "out"]);
+    });
+
+    it("fails the process when switchOut throws after a slice, and it doesn't run again", async () => {
+      const error = new HologramBoxedError(Type.atom("my_reason"));
+      let stepCount = 0;
+
+      assert.throws(
+        () =>
+          Scheduler.start(
+            pausable(looper(() => ++stepCount)),
+            [9_000, "result"],
+            {switchOut: buildThrower(error)},
+          ),
+        HologramBoxedError,
+      );
+
+      const stepCountAtError = stepCount;
+      await waitForEventLoop();
+
+      assert.isAbove(stepCountAtError, 0);
+      assert.strictEqual(stepCount, stepCountAtError);
+    });
+
+    it("rejects the promise of start() when the preempted process is killed", async () => {
+      let process;
+
+      const promise = Scheduler.start(
+        pausable(
+          looper(() => {
+            process = Scheduler.current();
+          }),
+        ),
+        [9_000, "result"],
+      );
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      const error = await promise.catch((error) => error);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, Type.atom("killed"));
+    });
+
+    it("doesn't preempt the root process or a call from JS, and starts a new slice there", () => {
+      const other1 = Scheduler.spawn(identity, [1]);
+      const used = Scheduler.reductionsOf(Scheduler.current());
+
+      assert.strictEqual(
+        Scheduler.callEntry(looper(), [9_999, "result"]),
+        "result",
+      );
+
+      assert.strictEqual(other1.status, "runnable");
+
+      assert.strictEqual(
+        Scheduler.reductionsOf(Scheduler.current()) - used,
+        10_000,
+      );
+
+      let statusAfterCall;
+
+      const caller = Scheduler.spawn(() => {
+        Scheduler.callEntry(looper(), [9_999, "result"]);
+        statusAfterCall = other2.status;
+
+        return state.stack.pop();
+      }, []);
+
+      const other2 = Scheduler.spawn(identity, [1]);
+      Scheduler.run();
+
+      assert.strictEqual(statusAfterCall, "runnable");
+      assert.strictEqual(caller.reductions, 10_000);
+    });
+
+    it("gives the root process its own slice back after another one ran", () => {
+      reductions.n = 1_234;
+      const root = Scheduler.current();
+      let rootTotal;
+
+      Scheduler.spawn(() => {
+        rootTotal = Scheduler.reductionsOf(root);
+
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(rootTotal, 2_766);
+      assert.strictEqual(reductions.n, 1_234);
+      assert.strictEqual(Scheduler.reductionsOf(root), 2_766);
+    });
+
+    it("gives a full slice after a wait", () => {
+      let left;
+
+      const process = Scheduler.spawn(() => {
+        reductions.n = 10;
+
+        return Scheduler.pause((stack) => {
+          left = reductions.n;
+
+          return stack.pop();
+        });
+      }, []);
+
+      Scheduler.run();
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.strictEqual(left, 4_000);
+      assert.strictEqual(process.reductions, 3_990);
+    });
+
+    it("keeps the timeout of a receive that is preempted while it looks for its message", () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      try {
+        const timeoutBlock = (stack) => {
+          Scheduler.resetReceive();
+          x[0] = "timed out";
+
+          return stack.pop();
+        };
+
+        const loop = counted(() => {
+          if (Scheduler.peekMessage() === undefined) {
+            return Scheduler.waitForMessage(loop, 100, timeoutBlock);
+          }
+
+          Scheduler.nextMessage();
+
+          return loop;
+        });
+
+        const process = Scheduler.spawn(loop, []);
+        Scheduler.run();
+        clock.tick(60);
+
+        for (let i = 0; i < 5_000; ++i) {
+          Scheduler.send(process.pid, Type.integer(i));
+        }
+
+        let seen;
+
+        spawnObserver(
+          () => (seen = [process.status, process.receiveTimer !== null]),
+        );
+
+        Scheduler.run();
+        assert.deepStrictEqual(seen, ["runnable", true]);
+        assert.strictEqual(process.status, "waiting");
+
+        clock.tick(39);
+        assert.strictEqual(process.status, "waiting");
+
+        clock.tick(2);
+        Scheduler.run();
+        assert.strictEqual(process.result, "timed out");
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it("lets a preempted process be killed", () => {
+      const process = Scheduler.spawn(endless, []);
+
+      spawnObserver(() =>
+        Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit"),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+      assert.strictEqual(process.reductions, 4_000);
+    });
+
+    it("lets a preempted process be suspended", () => {
+      const root = Scheduler.current();
+      const process = Scheduler.spawn(looper(), [9_999, "result"]);
+      spawnObserver(() => Scheduler.suspend(root, process));
+
+      Scheduler.run();
+      assert.strictEqual(process.reductions, 4_000);
+
+      Scheduler.unsuspend(root, process);
+      Scheduler.run();
+      assert.strictEqual(process.result, "result");
+    });
+
+    it("pauses the receive timer of a preempted process while it's suspended", () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      try {
+        const root = Scheduler.current();
+
+        const timeoutBlock = (stack) => {
+          Scheduler.resetReceive();
+          x[0] = "timed out";
+
+          return stack.pop();
+        };
+
+        const loop = counted(() => {
+          if (Scheduler.peekMessage() === undefined) {
+            return Scheduler.waitForMessage(loop, 100, timeoutBlock);
+          }
+
+          Scheduler.nextMessage();
+
+          return loop;
+        });
+
+        const process = Scheduler.spawn(loop, []);
+        Scheduler.run();
+        clock.tick(60);
+
+        for (let i = 0; i < 5_000; ++i) {
+          Scheduler.send(process.pid, Type.integer(i));
+        }
+
+        spawnObserver(() => Scheduler.suspend(root, process));
+        Scheduler.run();
+
+        // One for the run that waited, and a slice.
+        assert.strictEqual(process.reductions, 4_001);
+
+        clock.tick(1_000);
+        Scheduler.unsuspend(root, process);
+        Scheduler.run();
+        assert.strictEqual(process.status, "waiting");
+
+        clock.tick(39);
+        assert.strictEqual(process.status, "waiting");
+
+        clock.tick(2);
+        Scheduler.run();
+        assert.strictEqual(process.result, "timed out");
+      } finally {
+        clock.restore();
+      }
+    });
+
+    it("gives a promise for a function that start() runs for more than a slice", async () => {
+      assert.strictEqual(
+        Scheduler.start(pausable(looper()), [3_000, "short"]),
+        "short",
+      );
+
+      const promise = Scheduler.start(pausable(looper()), [9_000, "long"]);
+
+      assert.instanceOf(promise, Promise);
+      assert.strictEqual(await promise, "long");
+    });
+
+    it("keeps the total of a resident process between its turns", async () => {
+      const process = Scheduler.createResident(() => {});
+
+      Scheduler.runIn(process, pausable(looper()), [99, "a"]);
+      assert.strictEqual(Scheduler.reductionsOf(process), 100);
+
+      await Scheduler.runIn(process, pausable(looper()), [4_999, "b"]);
+      assert.strictEqual(Scheduler.reductionsOf(process), 5_100);
     });
   });
 

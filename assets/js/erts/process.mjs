@@ -1,6 +1,7 @@
 "use strict";
 
 import Mailbox from "./mailbox.mjs";
+import {SLICE} from "./reductions.mjs";
 
 // A process run by the scheduler (erts/scheduler.mjs), which owns all the logic. A process keeps
 // its own stack of frames, so a call deep in its code never grows the JS stack.
@@ -13,8 +14,11 @@ import Mailbox from "./mailbox.mjs";
 //   but during a call from JS (see Scheduler.callEntry()). A resident process's is empty between turns.
 // - next: the block to run when it next runs, or a label, whose function is on top of the stack.
 //   Null while it runs, while it's idle and once it has ended.
-// - x: the values to load into the registers when it next runs (the spawn args or the resume
-//   values). Null once loaded.
+// - x: the values to load into the registers when it next runs (the spawn args, the resume
+//   values or the registers at its preemption). Null once loaded.
+// - reductions: how many reductions it used in its earlier slices. What it used in the current one comes on
+//   top while it runs (see Scheduler.reductionsOf()). A resident process keeps its count between turns.
+// - nextSlice: how many reductions it gets when it next runs.
 // - status: "runnable", "running", "waiting", or how it ended: "done" when its first function
 //   returned, "failed" when something thrown ended it, "exited" when an exit signal or
 //   Scheduler.stopResident() did. A resident process is "idle" between turns, and "done" only from the
@@ -98,6 +102,8 @@ export default class Process {
     this.stack = [];
     this.next = entry;
     this.x = args.slice();
+    this.reductions = 0;
+    this.nextSlice = SLICE;
     this.status = "runnable";
     this.isResident = false;
     this.stopReason = null;

@@ -65,8 +65,8 @@ export default class ActionRunner {
     }
   }
 
-  // This function is intentionally NOT async. An action that waits, like at Task.await/1, gives
-  // a Promise, but we handle it with .then() instead of async/await. Making this
+  // This function is intentionally NOT async. An action that waits, like at Task.await/1, or that
+  // gets preempted, gives a Promise, but we handle it with .then() instead of async/await. Making this
   // function async would wrap ALL errors (including from sync actions) in rejected
   // Promises, breaking ChromeDriver/Wallaby error detection which relies on the
   // synchronous "error" event. Async action errors are caught separately via the
@@ -594,10 +594,11 @@ export default class ActionRunner {
   }
 
   // Calls the action's function in its component's process. Returns its result, or a promise of it when
-  // the action waits. The component's next action isn't run meanwhile (see AwaitingActions), so the
-  // process is never in the middle of another one. The batch is in the slot whenever the process runs,
-  // and out of it while the process waits, since other actions can run in full before it goes on. The
-  // end needs no slot: the action names its batch then.
+  // the action waits, or computes for longer than one slice and gets preempted. The rest here is the
+  // same for both: a preempted action waits for its turn. The component's next action isn't run
+  // meanwhile (see AwaitingActions), so the process is never in the middle of another one. The batch is
+  // in the slot whenever the process runs, and out of it while the process waits, since other actions
+  // can run in full before it goes on. The end needs no slot: the action names its batch then.
   //
   // During the action the process works for the action's page and the user of now, which run() has just
   // checked the action is for. The count the action was stamped with can be an older one (see

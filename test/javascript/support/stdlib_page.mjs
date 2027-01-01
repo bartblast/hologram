@@ -223,9 +223,8 @@ function defineFileCompiler() {
 // ported. A case turns the switch on and then sets things the client doesn't have, like the reductions
 // a process has left, while what it checks can still hold. So setting succeeds and does nothing, and the
 // switch always reads as on. Only forcing the functions of ets to pause answers that it isn't supported,
-// as on a regular build of the BEAM, since only a debug build can do it. The reductions left always read
-// as 4000, a full slice on the BEAM, since the client never pauses in the middle of a function to use
-// them up. The count of the places where a regex yields always reads as undefined, as on a regular build
+// as on a regular build of the BEAM, since only a debug build can do it. The reductions left are
+// the scheduler's. The count of the places where a regex yields always reads as undefined, as on a regular build
 // of the BEAM, since only a debug build keeps it. The status of a process is the one the scheduler has,
 // or undefined once the process has ended. The links and the monitors of a process are the scheduler's
 // too (see linkRows() and monitorRows()), so the cases can check that none is left behind. Any other
@@ -233,7 +232,7 @@ function defineFileCompiler() {
 function defineInternalState() {
   replaceFunction("erts_debug", "get_internal_state", 1, (item) => {
     if (Interpreter.isStrictlyEqual(item, REDUCTIONS_LEFT)) {
-      return Type.integer(4000);
+      return Type.integer(Interpreter.reductions.n);
     }
 
     if (Interpreter.isStrictlyEqual(item, REGEX_YIELD_COVERAGE)) {

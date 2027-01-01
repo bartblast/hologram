@@ -116,7 +116,7 @@ export default class WorkerRuntime {
 
       const scheduler = Interpreter.scheduler();
 
-      // A promise when the function pauses.
+      // A promise when the function pauses or is preempted.
       const result = await scheduler.start(
         {entry: () => scheduler.apply(module, fun, args)},
         [],

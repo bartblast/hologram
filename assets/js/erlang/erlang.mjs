@@ -3570,6 +3570,7 @@ const Erlang = {
           registeredName,
           messageCount,
           links,
+          reductions,
         ) => [
           `=proc:${itemText(pid)}`,
           `State: ${state}`,
@@ -3578,17 +3579,17 @@ const Erlang = {
             : [`Name: ${itemText(registeredName)}`]),
           `Message queue length: ${messageCount}`,
           ...(links === null ? [] : [`Link list: [${links.join(", ")}]`]),
-          "Reductions: 0",
+          `Reductions: ${reductions}`,
         ];
 
         // Without a scheduler there are only the root process, which runs, and the standard output
         // devices.
         if (scheduler === null) {
           const deviceLines = (pid, deviceName) =>
-            processLines(pid, "Waiting", Type.atom(deviceName), 0, null);
+            processLines(pid, "Waiting", Type.atom(deviceName), 0, null, 0);
 
           return [
-            ...processLines(ERTS.INIT_PID, "Running", null, 0, null),
+            ...processLines(ERTS.INIT_PID, "Running", null, 0, null, 0),
             ...deviceLines(standardDevices.userPid, "user"),
             ...deviceLines(standardDevices.standardErrorPid, "standard_error"),
           ];
@@ -3636,6 +3637,7 @@ const Erlang = {
             process.registeredName,
             process.mailbox.length,
             hasLinkList ? links : null,
+            scheduler.reductionsOf(process),
           );
         });
       },
@@ -5800,8 +5802,6 @@ const Erlang = {
   // End bsr/2
   // Deps: []
 
-  // TODO: in #2311, make this use up the given number of the calling process's reductions. Until then
-  // it's a placeholder that checks its argument and counts nothing.
   // Start bump_reductions/1
   "bump_reductions/1": (reductions) => {
     // The BEAM takes only small integers.
@@ -5814,6 +5814,10 @@ const Erlang = {
         reductions,
       ]);
     }
+
+    // At most what is left of the slice, so the caller is preempted at its next call or return.
+    const counter = Interpreter.reductions;
+    counter.n = Math.max(0, counter.n - Number(reductions));
 
     return Type.boolean(true);
   },
@@ -9474,7 +9478,7 @@ const Erlang = {
   // Deps: [:erlang._process_flag_value/2]
 
   // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
-  // initial_call, reductions and stack_size, which are the same for every process here.
+  // initial_call and stack_size, which are the same for every process here.
   // The links come in the order they were made, while the BEAM gives them in the order of its own
   // link table.
   // Start process_info/2
@@ -9580,7 +9584,9 @@ const Erlang = {
         ),
       message_queue_len: (process) => Type.integer(process.mailbox.length),
       messages: (process) => Type.list(process.mailbox.toArray()),
-      reductions: (_process) => Type.integer(0),
+      // Nothing counts them without a scheduler.
+      reductions: (process) =>
+        Type.integer(scheduler === null ? 0 : scheduler.reductionsOf(process)),
       registered_name: (process) => process.registeredName ?? Type.list(),
       stack_size: (_process) => Type.integer(0),
       // The root process always has the running status, but it has nothing to run while another

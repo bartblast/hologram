@@ -1212,7 +1212,7 @@ const Erlang_Erts_Internal = {
   // Start map_next/3
   "map_next/3": (path, map, acc) => {
     // Returns every remaining entry at once, never a continuation:
-    // the client has no reductions to yield on.
+    // the client doesn't stop a port partway when its reductions run out.
     const raiseBadarg = () =>
       Interpreter.raiseBifError("badarg", "erts_internal", "map_next", [
         path,

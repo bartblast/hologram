@@ -11,6 +11,7 @@ import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import Inspector from "./inspector.mjs";
 import LiteralSet from "./literal_set.mjs";
 import ProcessExit from "./errors/process_exit.mjs";
+import reductions from "./erts/reductions.mjs";
 import ScriptEvaluator from "./script_evaluator.mjs";
 import StringOrder from "./string_order.mjs";
 import Type from "./type.mjs";
@@ -105,6 +106,10 @@ export default class Interpreter {
     moduleInfos,
     nativeRecords,
   ];
+
+  // The counter of the reductions the running process has left, for compiled code (see
+  // erts/reductions.mjs).
+  static reductions = reductions;
 
   // The proxies a call to a module the client doesn't have reads its functions from, by the
   // module's atom text (see missingModule()).

@@ -7081,6 +7081,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "bump_reductions/1" do
+    # The client-only tests have no counterparts here:
+    # "what is left of the slice: goes down by the number"
+    # "what is left of the slice: doesn't go below 0"
+
     test "zero" do
       assert :erlang.bump_reductions(0) == true
     end
@@ -20778,7 +20782,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "process_info/2" do
     # The client-only tests have no counterpart here:
-    # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
+    # "current_function, heap_size, initial_call and stack_size: the root process while
     #   another process runs"
     # "current_stacktrace: a process that hasn't run yet"
     # "current_stacktrace: a standard output device"
@@ -20786,6 +20790,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "current_stacktrace: leaves out the frame of process_info/2 itself"
     # "current_stacktrace: the root process while another process runs"
     # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "reductions: the root process while another process runs"
     # "status: the root process while it's suspended"
     # "status: the root process while another process runs"
     # "throws the error of a function that isn't ported for the other valid items"
@@ -20825,14 +20830,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                current_function: {module, function, arity},
                heap_size: heap_size,
                initial_call: {:erlang, :apply, 2},
-               reductions: reductions,
                stack_size: stack_size
              ] =
                :erlang.process_info(pid, [
                  :current_function,
                  :heap_size,
                  :initial_call,
-                 :reductions,
                  :stack_size
                ])
 
@@ -20840,13 +20843,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert is_atom(function)
       assert is_integer(arity)
 
-      for size <- [heap_size, reductions, stack_size] do
+      for size <- [heap_size, stack_size] do
         assert is_integer(size)
         assert size >= 0
       end
     end
 
-    test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
+    test "current_function, heap_size, initial_call and stack_size: the process itself" do
       test_pid = self()
 
       # The test process is spawned with a module and function, which give another initial call.
@@ -20858,8 +20861,38 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive :done
     end
 
-    test "current_function, heap_size, initial_call, reductions and stack_size: a waiting process" do
+    test "current_function, heap_size, initial_call and stack_size: a waiting process" do
       assert_placeholder_shapes(spawn_waiting_process())
+    end
+
+    # A process also counts its calls here, so the numbers are only bounds.
+    test "reductions: the process itself" do
+      reductions = fn ->
+        {:reductions, count} = :erlang.process_info(self(), :reductions)
+        count
+      end
+
+      before = reductions.()
+      :erlang.bump_reductions(300)
+
+      assert reductions.() - before >= 300
+    end
+
+    test "reductions: a process that isn't running" do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          :erlang.bump_reductions(300)
+          send(test_pid, :bumped)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :bumped
+      wait_for_status(pid, :waiting)
+
+      assert {:reductions, count} = :erlang.process_info(pid, :reductions)
+      assert count >= 300
     end
 
     test "current_stacktrace: the process itself" do

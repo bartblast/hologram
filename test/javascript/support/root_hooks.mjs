@@ -6,6 +6,7 @@ import AwaitingActions from "../../../assets/js/awaiting_actions.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import LeftPageStores from "../../../assets/js/left_page_stores.mjs";
 import PendingActions from "../../../assets/js/pending_actions.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 
 // The client numbers atoms by when it first compares them (see AtomOrder), and a flat map sorts its
 // top-level atom keys by those numbers. Numbering these atoms here, before any test file loads,
@@ -28,6 +29,10 @@ const SEEDED_ATOMS = [
 for (const name of SEEDED_ATOMS) {
   AtomOrder.number(name);
 }
+
+// Without a limit, whether a process runs in a microtask or in a later turn of the event loop doesn't depend
+// on the speed of the machine. The tests of the limit set their own, along with the clock.
+Scheduler.runLimit = Infinity;
 
 // The real timer functions, kept before the wrappers below take their place on globalThis.
 const REAL_TIMERS = {
