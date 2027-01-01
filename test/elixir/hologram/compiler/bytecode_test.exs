@@ -14,6 +14,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.BodyAtoms
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
@@ -22,6 +23,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module11
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module2
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module3
 
@@ -287,15 +289,6 @@ defmodule Hologram.Compiler.BytecodeTest do
       ]
 
       assert compile_f(body) =~ "(x0) => {\nreturn f1(x0);\n});\n"
-    end
-
-    test "returns the expression in waiting mode" do
-      body = [{:call, 1, {:m, :g, 1}}, :return]
-      async_js = compile_f(body, async_mfas: MapSet.put(@f_mfas, {:m, :g, 1}))
-      copy_js = compile_f(body, copy_mfas: MapSet.put(@f_mfas, {:m, :g, 1}))
-
-      assert async_js =~ "async (x0) => {\nreturn (await f1(x0));\n});\n"
-      assert copy_js =~ "async (x0) => {\nreturn (await w1(x0));\n});\n"
     end
 
     test "returns only the last of several expressions" do
@@ -635,88 +628,23 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
-  describe "compile/3 with :copy_mfas" do
-    @source """
-    -module(copy_test).
-    -export([a/1, b/1]).
-    a(X) -> c(X).
-    b(X) -> X.
-    c(X) -> X.
-    """
-
-    test "gives a function of the set a waiting copy right after its plain function" do
-      js =
-        compile_source(@source,
-          functions: MapSet.new(a: 1, b: 1),
-          copy_mfas: MapSet.new([{:copy_test, :a, 1}])
-        )
-
-      assert definitions(js) == [
-               {"f0", "defineErlangFunction", "a/1"},
-               {"w0", "defineErlangFunctionCopy", "a/1"},
-               {"f1", "defineErlangFunction", "b/1"},
-               {"f2", "defineErlangFunction", "c/1"}
-             ]
-
-      assert js =~
-               ~s/const w0 = Interpreter.defineErlangFunctionCopy(m, "a", 1, async (x0) => {\n/ <>
-                 ~s/Interpreter.markTailCall("copy_test.erl", 3);\nreturn f2(x0);\n});\n/
-    end
-
-    test "gives a kept local function of the set a non-exported copy" do
-      js =
-        compile_source(@source,
-          functions: MapSet.new(a: 1),
-          copy_mfas: MapSet.new([{:copy_test, :c, 1}, {:copy_test, :b, 1}])
-        )
-
-      assert definitions(js) == [
-               {"f0", "defineErlangFunction", "a/1"},
-               {"f2", "defineErlangFunction", "c/1"},
-               {"w2", "defineErlangFunctionCopy", "c/1"}
-             ]
-
-      assert js =~
-               ~s/const w2 = Interpreter.defineErlangFunctionCopy(m, "c", 1, async (x0) => {\n/ <>
-                 ~s/return x0;\n}, false);\n/
-    end
-
-    test "gives a function of the async set no copy" do
-      mfas = MapSet.new([{:copy_test, :b, 1}])
-
-      js =
-        compile_source(@source,
-          functions: MapSet.new(a: 1, b: 1),
-          async_mfas: mfas,
-          copy_mfas: mfas
-        )
-
-      assert definitions(js) == [
-               {"f0", "defineErlangFunction", "a/1"},
-               {"f1", "defineErlangFunction", "b/1"},
-               {"f2", "defineErlangFunction", "c/1"}
-             ]
-
-      assert js =~ ~s/Interpreter.defineErlangFunction(m, "b", 1, async (x0) => {/
-    end
-
+  describe "a function whose name ends in @async" do
     @tag :tmp_dir
-    test "copies run like their plain functions", %{tmp_dir: tmp_dir} do
-      binary = compile_erlang(@source)
-      copy_mfas = MapSet.new([{:copy_test, :a, 1}, {:copy_test, :c, 1}])
+    test "is told apart from the one named without it", %{tmp_dir: tmp_dir} do
+      {_module, binary, _path} = :code.get_object_code(Module11)
 
-      assert run_js(binary, [{:a@async, [1]}, {:a, [2]}], tmp_dir, copy_mfas: copy_mfas) ==
-               [{:ok, 1}, {:ok, 2}]
-    end
+      both = [{:foo, 1}, {:foo@async, 1}]
+      calls = [foo: [1], foo@async: [1], call_local: [1], call_remote: [1], call_captured: [1]]
 
-    # The JS name, the defining function and the function/arity of each function the JS defines,
-    # in order.
-    defp definitions(js) do
-      ~r/^const (\w+) = Interpreter\.(defineErlangFunction(?:Copy)?)\(m, "([^"]+)", (\d+)/m
-      |> Regex.scan(js, capture: :all_but_first)
-      |> Enum.map(fn [name, define, function, arity] ->
-        {name, define, "#{function}/#{arity}"}
-      end)
+      for opts <- [[], [pausable: :all]] do
+        assert run_js(binary, calls, tmp_dir, opts) == [
+                 {:ok, {:foo, 1}},
+                 {:ok, {:foo@async, 1}},
+                 {:ok, both},
+                 {:ok, both},
+                 {:ok, both ++ both}
+               ]
+      end
     end
   end
 
@@ -838,50 +766,25 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile_source(@source, pausable_mfas: MapSet.new([{:other, :a, 1}])) == js
     end
 
-    test "gives a function of the copy set its pausable version and its copy" do
-      mfas = MapSet.new([{:pausable_test, :b, 1}])
-
-      js =
-        compile_source(@source,
-          functions: MapSet.new(b: 1),
-          copy_mfas: mfas,
-          pausable_mfas: mfas
-        )
-
-      assert js =~ ~s/const f1 = Interpreter.definePausableFunction(m, "b", 1, /
-
-      assert js =~
-               ~s/const w1 = Interpreter.defineErlangFunctionCopy(m, "b", 1, async/
-    end
-
-    test "raises for a function in the async set too" do
-      mfas = MapSet.new([{:pausable_test, :b, 1}])
-
-      assert_raise ArgumentError,
-                   ":pausable_test.b/1 is in both the pausable set and the async set",
-                   fn -> compile_source(@source, async_mfas: mfas, pausable_mfas: mfas) end
-    end
-
-    test "raises for a bad function that's left out of the output too" do
-      mfas = MapSet.new([{:pausable_test, :b, 1}])
-
-      assert_raise ArgumentError,
-                   ":pausable_test.b/1 is in both the pausable set and the async set",
-                   fn ->
-                     compile_source(@source,
-                       functions: MapSet.new(t: 1),
-                       async_mfas: mfas,
-                       pausable_mfas: mfas
-                     )
-                   end
-    end
-
     test "raises for a skipped function" do
       assert_raise ArgumentError,
                    ":pausable_test.b/1 is in the pausable set, but it's skipped, so it has no " <>
                      "pausable version",
                    fn ->
                      compile_source(@source,
+                       skip: MapSet.new(b: 1),
+                       pausable_mfas: MapSet.new([{:pausable_test, :b, 1}])
+                     )
+                   end
+    end
+
+    test "raises for a bad function that's left out of the output too" do
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in the pausable set, but it's skipped, so it has no " <>
+                     "pausable version",
+                   fn ->
+                     compile_source(@source,
+                       functions: MapSet.new(t: 1),
                        skip: MapSet.new(b: 1),
                        pausable_mfas: MapSet.new([{:pausable_test, :b, 1}])
                      )
@@ -910,19 +813,8 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert js =~ ~s/X[0] = x0; $.dropFrame(); return Erlang_Pausable_Test["b\/1"].entry;/
     end
 
-    test "raises for an external function in the async set or skipped too" do
-      mfas = MapSet.new([{:pausable_test, :b, 1}])
+    test "raises for an external function that's skipped too" do
       external = MapSet.new(b: 1)
-
-      assert_raise ArgumentError,
-                   ":pausable_test.b/1 is in both the pausable set and the async set",
-                   fn ->
-                     compile_source(@source,
-                       external: external,
-                       async_mfas: mfas,
-                       pausable_mfas: mfas
-                     )
-                   end
 
       assert_raise ArgumentError,
                    ":pausable_test.b/1 is in the pausable set, but it's skipped, so it has no " <>
@@ -931,7 +823,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                      compile_source(@source,
                        external: external,
                        skip: external,
-                       pausable_mfas: mfas
+                       pausable_mfas: MapSet.new([{:pausable_test, :b, 1}])
                      )
                    end
     end
@@ -1020,7 +912,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     # The JS names of the functions the JS defines, in order.
     defp function_names(js) do
-      ~r/^const ([fw]\d+g?) = /m
+      ~r/^const (f\d+g?) = /m
       |> Regex.scan(js, capture: :all_but_first)
       |> List.flatten()
     end
@@ -1173,15 +1065,6 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert function_names(js) == ["f0", "f1", "f2"]
     end
-
-    test "puts the waiting copy of a function after them" do
-      js =
-        compile_groups(@source,
-          copy_mfas: MapSet.new([{:group_test, :a, 1}, {:group_test, :c, 1}])
-        )
-
-      assert function_names(js) == ["f0g", "f0", "f2", "w0", "f1", "w1"]
-    end
   end
 
   describe "compile/3 with :stacktraces?" do
@@ -1256,13 +1139,6 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert js =~
                ~s/Interpreter.raiseFunctionClause(m, "local", [x0]);/
 
-      assert location_marks(js) == []
-    end
-
-    test "off leaves out the locations in waiting code" do
-      js = compile_locations(async_mfas: location_mfas(), stacktraces?: false)
-
-      assert js =~ ~s/Interpreter.defineErlangFunction(m, "run", 2, async (/
       assert location_marks(js) == []
     end
 
@@ -1348,11 +1224,7 @@ defmodule Hologram.Compiler.BytecodeTest do
           pausable_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}, {:m, :h, 1}])
         )
 
-      waiting = compile(beam_file, families(), async_mfas: MapSet.new([{:m, :f, 1}, {:m, :h, 1}]))
-
       assert sites(plain, "f") == [{2, 1}, {2, 2}, {2, 4}, {3, 0}, {2, 5}]
-      assert sites(waiting, "f") == [{2, 1}, {2, 2}, {2, 4}, {3, 0}, {2, 5}]
-      assert waiting =~ "await "
       assert sites(pausable, "f") == [{2, 1}, {2, 4}, {3, 0}, {2, 5}]
 
       assert sites(plain, "g") == [{2, 0}]
@@ -1545,7 +1417,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
 
     test "apply with a module or function known at run time only" do
-      apply_calls = [:callback, {:erlang, :apply, 3}]
+      apply_calls = [{:erlang, :apply, 3}]
 
       assert calls("""
              -export([f/2, g/2]).
@@ -1555,7 +1427,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
 
     test "apply with an args list of unknown length" do
-      apply_calls = [:callback, {:erlang, :apply, 3}]
+      apply_calls = [{:erlang, :apply, 3}]
 
       assert calls("""
              -export([f/3, g/3, h/2]).
@@ -1674,7 +1546,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              """) == %{
                {:f, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
                {:g, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
-               {:h, 2} => [:callback, {:erlang, :spawn, 3}, {:m, :w, 1}]
+               {:h, 2} => [{:erlang, :spawn, 3}, {:m, :w, 1}]
              }
     end
 
@@ -1835,7 +1707,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              -export([f/1, g/1]).
              f(F) -> [F(1)].
              g(F) -> F(1).
-             """) == %{{:f, 1} => [:callback], {:g, 1} => [:callback]}
+             """) == %{{:f, 1} => [], {:g, 1} => []}
     end
 
     test "lambda, recorded with its env values in the arity" do
@@ -2134,7 +2006,6 @@ defmodule Hologram.Compiler.BytecodeTest do
              light(X) -> io_lib:format("~s", X).
              """) == %{
                {:by_name, 2} => [
-                 :callback,
                  {:option_by_name, :pretty_print},
                  {:erlang, :apply, 3}
                ],
@@ -2492,6 +2363,55 @@ defmodule Hologram.Compiler.BytecodeTest do
       terms_js = Enum.map_join([attributes, compile_info, md5], ", ", &Constant.encode/1)
 
       assert String.ends_with?(js, "() => [#{terms_js}]);")
+    end
+  end
+
+  describe "undefined function handler" do
+    @handler {:"$handle_undefined_function", 2}
+
+    # The BEAM file exports the given functions and defines them and the private ones.
+    defp handler_beam_file(exports, private \\ []) do
+      %{info_beam_file(exports ++ private, nil) | exports: MapSet.new(exports)}
+    end
+
+    defp handler_js(beam_file, opts \\ []) do
+      beam_file
+      |> compile(@families, opts)
+      |> String.split("\n")
+      |> Enum.filter(&(&1 =~ "defineUndefinedFunctionHandler"))
+    end
+
+    test "registers all the exports, sorted, also the ones left out of the output" do
+      beam_file = handler_beam_file([{:"g \"x\"", 2}, {:f, 1}, @handler, {:f, 0}], priv: 1)
+
+      expected = [
+        ~S|Interpreter.defineUndefinedFunctionHandler(m, ["$handle_undefined_function/2", "f/0", "f/1", "g \"x\"/2"]);|
+      ]
+
+      assert handler_js(beam_file) == expected
+      assert handler_js(beam_file, functions: MapSet.new([@handler])) == expected
+      assert handler_js(beam_file, skip: MapSet.new(f: 0)) == expected
+    end
+
+    test "registers nothing when the handler isn't among the functions" do
+      beam_file = handler_beam_file([{:f, 0}, @handler])
+
+      assert handler_js(handler_beam_file(f: 0)) == []
+      assert handler_js(beam_file, functions: MapSet.new(f: 0)) == []
+      assert handler_js(beam_file, external: MapSet.new([@handler])) == []
+    end
+
+    test "registers nothing when the handler is private" do
+      assert handler_js(handler_beam_file([f: 0], [@handler])) == []
+    end
+
+    test "adds no atoms for the functions left out of the output" do
+      js =
+        compile(handler_beam_file([{:f, 0}, @handler]), @families,
+          functions: MapSet.new([@handler])
+        )
+
+      assert BodyAtoms.list(js) == []
     end
   end
 

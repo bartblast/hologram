@@ -5,6 +5,7 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
   alias HologramFeatureTests.Components.JavaScriptInterop.AsyncInitComponent
   alias HologramFeatureTests.JavaScriptInterop.AsyncPage
   alias HologramFeatureTests.JavaScriptInterop.AsyncTemplatePage
+  alias HologramFeatureTests.JavaScriptInterop.AwaitingStringCharsPage
   alias HologramFeatureTests.JavaScriptInterop.DispatchActionPage
   alias HologramFeatureTests.JavaScriptInterop.DispatchEventPage
   alias HologramFeatureTests.JavaScriptInterop.DOMPatchingPage
@@ -335,6 +336,30 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> visit(AsyncPage)
       |> click(button("Await module in variable"))
       |> assert_text(css("#call_result"), "{42, true}")
+    end
+
+    feature "module held in a variable of a private function", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Await module in private function"))
+      |> assert_text(css("#call_result"), "{42, true}")
+    end
+  end
+
+  describe "Task.await/1 in a String.Chars implementation" do
+    feature "to_string/1 in an action", %{session: session} do
+      session
+      |> visit(AwaitingStringCharsPage)
+      |> click(button("Run to_string/1"))
+      |> assert_text(css("#result"), "text of the task")
+    end
+
+    # Every page's bundle can reach the implementation through the protocol.
+    feature "a page that doesn't use the struct", %{session: session} do
+      session
+      |> visit(AsyncTemplatePage)
+      |> click(button("Await nowhere"))
+      |> assert_text(css("#init_sum"), "0")
     end
   end
 

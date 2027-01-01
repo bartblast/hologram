@@ -1,6 +1,7 @@
 "use strict";
 
 import BackForward from "./back_forward.mjs";
+import ERTS from "./erts.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
@@ -190,6 +191,17 @@ export default class PageCode {
     $.mountedChunkDigests.set(pageName, mountedDigests);
   }
 
+  // Marks every script the tab knows outdated, as its page code moves to another build (see
+  // ScriptRegistry.outdateScripts). The web workers do the same (see WorkerPool.outdateScripts).
+  //
+  // For a tab whose first page has mounted. Called before the scripts of the new build's page are
+  // required (see MountGate.require) and requested, since they'd be outdated as well otherwise.
+  static outdateScripts() {
+    const {forgotten, outdated} = ScriptRegistry.outdateScripts();
+
+    ERTS.workerPool?.outdateScripts({forgotten: forgotten, outdated: outdated});
+  }
+
   // Mirrors Hologram.Router.Helpers.page_bundle_path/2
   static pageBundlePath(pageModule, pageDigest) {
     return `/hologram/page-${Interpreter.moduleExName(pageModule)}-${pageDigest}.js`;
@@ -211,25 +223,35 @@ export default class PageCode {
   // The server names the chunks with shared code that a page uses, and the chunks a value on its way
   // to the browser needs: those of the types whose struct or module it holds, with their blame/2, and
   // those of exception/1 only for a type whose module it holds.
+  //
+  // For what knows no build: a pushed action, a command's reply and a restore from a snapshot. An
+  // outdated chunk whose functions the tab has isn't defined again for them, and one that was set
+  // aside when it arrived is defined before this returns (see ScriptRegistry.request). The chunks a
+  // navigation's payload names go through requestPageChunks.
   static requestChunks(digests) {
     $.noteChunks(digests);
 
-    ScriptRegistry.request(
-      digests.map((digest) => ({
-        digest: digest,
-        path: $.chunkBundlePath(digest),
-      })),
-    );
+    if (ScriptRegistry.request($.#chunkScripts(digests))) {
+      $.#defineScriptsAgain();
+    }
   }
 
-  // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
-  // bundle that cannot be fetched ends the navigation: see handleScriptFailure.
+  // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry), or
+  // defines it again when the tab has it from another build (see #requestPageScripts). A bundle that
+  // cannot be fetched ends the navigation: see handleScriptFailure.
   static requestPageBundle(pageModule, pageDigest) {
     LiveReload.recordPageBundleRequest(pageModule, pageDigest);
 
-    ScriptRegistry.request([
+    $.#requestPageScripts([
       {digest: pageDigest, path: $.pageBundlePath(pageModule, pageDigest)},
     ]);
+  }
+
+  // Fetches the chunks a navigation's payload names, as requestChunks does, or defines again the ones
+  // the tab has from another build (see #requestPageScripts).
+  static requestPageChunks(digests) {
+    $.noteChunks(digests);
+    $.#requestPageScripts($.#chunkScripts(digests));
   }
 
   // The digest of the runtime bundle this document runs, read from the path the asset manifest from
@@ -272,6 +294,49 @@ export default class PageCode {
     const path = globalThis.Hologram.assetManifest?.[staticPath];
 
     return path?.match(/-([^-]+)\.js$/)?.[1] ?? null;
+  }
+
+  // The chunks with the given digests, as the scripts ScriptRegistry takes.
+  static #chunkScripts(digests) {
+    return digests.map((digest) => ({
+      digest: digest,
+      path: $.chunkBundlePath(digest),
+    }));
+  }
+
+  // Defines the functions of the scripts ScriptRegistry put back to be defined. An error a definition
+  // raises is raised outside the current call, so that it doesn't cut short the navigation, the
+  // restore or the pushed action that needs the scripts. The script is failed by then.
+  //
+  // It leaves the waiting mount alone, unlike defineLoadedScripts: while a navigation asks for its
+  // scripts, the mount can still be the one of the navigation it replaces, and its own mount checks
+  // the scripts by itself (see MountGate.mountWhenReady).
+  static #defineScriptsAgain() {
+    try {
+      $.definePendingScripts();
+    } catch (error) {
+      queueMicrotask(() => {
+        throw error;
+      });
+    }
+  }
+
+  // Gets the given scripts, each given as {digest, path} and named by the server for the current
+  // build, and makes the outdated ones current again (see ScriptRegistry.renew). The ones whose code
+  // the tab has are defined again before this returns, over what other builds' scripts defined since,
+  // and the rest are fetched.
+  static #requestPageScripts(scripts) {
+    const renewedDigests = ScriptRegistry.renew(scripts);
+
+    if (renewedDigests.length > 0) {
+      $.#defineScriptsAgain();
+    }
+
+    // One that was defined again just now and raised is failed, and isn't to be fetched by the same
+    // call.
+    ScriptRegistry.request(
+      scripts.filter(({digest}) => !renewedDigests.includes(digest)),
+    );
   }
 }
 

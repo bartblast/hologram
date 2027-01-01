@@ -131,9 +131,10 @@ export function defineWaitingPorts(ports) {
 // lacks, making a module proxy when the client lacks the whole module. Checked with `in`, since a
 // missing function read from a module proxy is a function raising undef. A stub is exported, so
 // apply/3 reaches it too, but function_exported/3 reports it as absent, as on a client without the
-// function. A [module, function, arity] import the BEAM lacks too raises undef, as on the BEAM. The
-// runtime does that by itself, except on a plain module object, so only those get a function
-// raising it, which stays unexported. Checked by reading the function, which a proxy always gives.
+// function. A [module, function, arity] import the BEAM lacks too runs the process's error handler, or
+// raises undef, as on the BEAM. The runtime does that by itself, except on a plain module object, so
+// only those get a function doing it, which stays unexported. Pausable code enters it through its
+// entry, as it enters a missing function of a proxy. Checked by reading the function, which a proxy always gives.
 export function installMissingImportStubs(stubbedImports, absentImports) {
   // Function/arity keys by module, since a module or function name can hold a colon.
   const stubbedKeys = new Map();
@@ -166,12 +167,34 @@ export function installMissingImportStubs(stubbedImports, absentImports) {
     const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
     if (moduleGlobal !== undefined && moduleGlobal[key] === undefined) {
-      moduleGlobal[key] = (...args) =>
+      const callFor = (args) =>
+        Interpreter.undefinedFunctionCall(
+          Type.atom(module),
+          functionName,
+          args,
+        ) ??
         Interpreter.raiseUndefinedFunctionError(
           Type.atom(module),
           functionName,
           args,
         );
+
+      const fun = (...args) => {
+        const [handler, handlerArgs] = callFor(args);
+
+        return handler(...handlerArgs);
+      };
+
+      fun.entry = () => {
+        const scheduler = Interpreter.scheduler();
+
+        return scheduler.enterFunction(
+          ...callFor(scheduler.state.x.slice(0, arity)),
+          () => `:${module}.${functionName}/${arity}`,
+        );
+      };
+
+      moduleGlobal[key] = fun;
     }
   }
 
@@ -202,27 +225,26 @@ function hideStubsFromFunctionExported(stubbedKeys) {
 }
 
 // Calls the function in the current process and returns {returned: value} or {thrown: error}, both as
-// they are. A pausable function runs to its end there too, so it can't wait for a message. A function
-// compiled as async, or a waiting copy (named f@async), returns a promise, which is awaited. Any
-// other function's result isn't, so a promise it returns is the value.
-export async function callRaw(moduleProxy, name, args, isAwaited) {
+// they are. A pausable function runs to its end there too, so it can't wait for a message. A promise
+// the function returns is the value.
+export function callRaw(moduleProxy, name, args) {
   try {
     const result = moduleProxy[`${name}/${args.length}`](...args);
 
-    // Nothing awaits a promise the call wasn't expected to return, so its rejection would end the
-    // node process. Encoding it crashes the call instead (see encodeOutcome).
-    if (!isAwaited && result instanceof Promise) {
+    // Nothing awaits the promise, so its rejection would end the node process. Encoding it crashes the
+    // call instead (see encodeOutcome).
+    if (result instanceof Promise) {
       result.catch(() => {});
     }
 
-    return {returned: isAwaited ? await result : result};
+    return {returned: result};
   } catch (error) {
     return {thrown: error};
   }
 }
 
 // Calls the function and returns its encoded result. A pausable function runs as a process of its own.
-async function callResult(moduleProxy, name, args, isAwaited) {
+async function callResult(moduleProxy, name, args) {
   const key = `${name}/${args.length}`;
 
   // Asked first, since the proxy gives a stub with an entry for a function it doesn't have.
@@ -230,7 +252,7 @@ async function callResult(moduleProxy, name, args, isAwaited) {
 
   return encodeOutcome(
     entry === undefined
-      ? await callRaw(moduleProxy, name, args, isAwaited)
+      ? callRaw(moduleProxy, name, args)
       : await callInProcess(entry, args),
   );
 }
@@ -422,7 +444,7 @@ function crashText(error) {
   }
 }
 
-// Calls each [name, args, isAwaited] function of the module and prints one result line per call: a
+// Calls each [name, args] function of the module and prints one result line per call: a
 // value, a raised boxed error, a missing function the call reached, or a crash for any other
 // exception, which leaves the later calls running.
 export async function runCalls(module, calls) {
@@ -432,14 +454,13 @@ export async function runCalls(module, calls) {
     globalThis[Interpreter.moduleJsName(module)] ??
     Interpreter.missingModule(module);
 
-  for (const [name, args, isAwaited] of calls) {
+  for (const [name, args] of calls) {
     // So a message or a timer an earlier call left doesn't reach this one, and a key it put isn't in
     // the process dictionary.
     Scheduler.reset();
 
     console.log(
-      RESULT_MARKER +
-        resultJson(await callResult(moduleProxy, name, args, isAwaited)),
+      RESULT_MARKER + resultJson(await callResult(moduleProxy, name, args)),
     );
   }
 

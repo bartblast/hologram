@@ -1,6 +1,5 @@
 "use strict";
 
-import ActionLock from "../action_lock.mjs";
 import CallStack from "./call_stack.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
@@ -93,17 +92,22 @@ import WaitingCall from "./waiting_call.mjs";
 //    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
 //    and the entry blocks call them where blocks run but can't pause. In code that can pause,
 //    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
-// 11. String.replace/3, elixir_erl_pass:no_parens_remote/2 and file:format_error/1 are ported by hand
-//    and call a function that can wait. Their entry blocks are Scheduler.replaceString,
-//    Scheduler.noParensRemote and Scheduler.formatFileError, which call it as a block. The one of
-//    Task.await/1, which is ported by hand too, is Scheduler.awaitTask. IO.inspect/1,2,3, IO.warn/1,2
-//    and IO.warn_once/3 can wait for an output device of the app's own and for the app's String.Chars
-//    code, which makes the text of a label or a message, and the last one for its message function
-//    too. Their entry blocks, Scheduler.inspect1, inspect2, inspect3, warn1, warn2 and warnOnce, run
-//    the port itself, with one more argument that tells it whether it can wait. The port then returns
-//    its result, or a WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block
-//    makes as a block. All of these are used like the ones in 10, but on the BEAM they aren't
-//    implemented in C, so a tail call of one drops the caller's frame first, as in 8.
+// 11. String.replace/3, elixir_erl_pass:no_parens_remote/2, file:format_error/1,
+//    error_handler:undefined_function/3 and error_handler:undefined_lambda/3 are ported by hand and call
+//    a function that can wait. Their entry blocks are Scheduler.replaceString, Scheduler.noParensRemote,
+//    Scheduler.formatFileError, Scheduler.undefinedFunction and Scheduler.undefinedLambda, which call it
+//    as a block. The one of Task.await/1, which is ported by hand too, is Scheduler.awaitTask.
+//    IO.inspect/1,2,3, IO.warn/1,2 and IO.warn_once/3 can wait for an output device of the app's own
+//    and for the app's String.Chars code, which makes the text of a label or a message, and the last
+//    one for its message function too. Macro.inspect_atom/3 can wait for the escape function it's
+//    given, and ErlangError.normalize/2 for the formatter that an error_info names.
+//    Module.ParallelChecker.verify/1 can wait for the function it's given, which runs evaluated code.
+//    The entry blocks of these, Scheduler.inspect1, inspect2, inspect3, warn1, warn2, warnOnce,
+//    inspectAtom, normalizeError and verifyModules, run the port itself, with one more argument that
+//    tells it whether it can wait. The port then returns its result, or a WaitingCall
+//    (erts/waiting_call.mjs) with the call to wait for, which the block makes as a block.
+//    All of these are used like the ones in 10, but on the BEAM they aren't implemented in C, so a tail
+//    call of one drops the caller's frame first, as in 8.
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
 //    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
 //    block of a compiled function that can pause, and it gets a call stack frame as in 8.
@@ -117,7 +121,8 @@ import WaitingCall from "./waiting_call.mjs";
 // the BEAM gives, and drops everything that holds the process. A process that failed with an error,
 // a throw or an error of the runtime logs a crash report (see logCrash()). One that returned, failed with an exit
 // or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
-// the error.
+// the error. Only that error has its report built (see HologramBoxedError), as nobody reads the one of
+// any other process.
 //
 // closeProcess() runs no code of the app and sends nothing to a process. It takes the process fully apart,
 // gives its ETS tables to their heirs, and collects what the end sends in a list of signals: what tells the
@@ -218,9 +223,9 @@ import WaitingCall from "./waiting_call.mjs";
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
-// frees the registered and the global names and drops the aliases and the ETS tables. The counter also
-// starts over in each page load, but each has its own creation (see NodeTable.clientCreation), so the
-// PIDs of another page load or tab match no process here.
+// frees the registered and the global names and the global locks, and drops the aliases and the ETS
+// tables. The counter also starts over in each page load, but each has its own creation (see
+// NodeTable.clientCreation), so the PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -270,11 +275,13 @@ import WaitingCall from "./waiting_call.mjs";
 // Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
 // for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
 // page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
-// of them starts it. When it ends, the next ask starts a new one. For kernel_sup and erl_signal_server
-// that's because the BEAM stops the whole node then, which a page can't do. For elixir_config it's
-// because its supervisor on the BEAM starts a new one. While a server lives without its name, nothing
-// starts another. Its group leader is user, whoever asked for it, since on the BEAM its output doesn't
-// go to the asker's group leader either.
+// of them starts it. When it ends, the next ask starts a new one. For kernel_sup, erl_signal_server
+// and global_name_server that's because the BEAM stops the whole node then, which a page can't do. For
+// elixir_config it's because its supervisor on the BEAM starts a new one. While a server lives without
+// its name, nothing starts another. Its group leader is user, whoever asked for it, since on the BEAM
+// its output doesn't go to the asker's group leader either. All of them but elixir_config trap exits
+// from the start, not only once their code sets the flag, since on the BEAM they have set it before any
+// code of the app runs. So an exit signal sent before the first run becomes a message too.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -384,12 +391,19 @@ import WaitingCall from "./waiting_call.mjs";
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
 
-// The servers that start when something asks for their name (see the header): the key of the
-// function in the hologram_kernel module that starts each, by the name's string.
+// The servers that start when something asks for their name (see the header), by the name's string: the
+// key of the function in the hologram_kernel module that starts each, and whether it traps exits.
 const ON_DEMAND_SERVERS = new Map([
-  ["elixir_config", "start_elixir_config/1"],
-  ["erl_signal_server", "start_erl_signal_server/1"],
-  ["kernel_sup", "start_kernel_sup/1"],
+  ["elixir_config", {startKey: "start_elixir_config/0", trapExit: false}],
+  [
+    "erl_signal_server",
+    {startKey: "start_erl_signal_server/0", trapExit: true},
+  ],
+  [
+    "global_name_server",
+    {startKey: "start_global_name_server/0", trapExit: true},
+  ],
+  ["kernel_sup", {startKey: "start_kernel_sup/0", trapExit: true}],
 ]);
 
 // The call stack frame of Scheduler.formatFileError, as Interpreter.definePausableFunction() makes one.
@@ -426,6 +440,30 @@ const WARN_FRAME = {...INSPECT_FRAME, function: "warn", arityOrArgs: 2};
 // The call stack frame of Scheduler.warnOnce while its message function runs. Then it tail calls
 // IO.warn/2, as on the BEAM, which has the frame above.
 const WARN_ONCE_FRAME = {...INSPECT_FRAME, function: "warn_once"};
+
+// The call stack frame of Scheduler.inspectAtom while its escape function runs.
+const INSPECT_ATOM_FRAME = {
+  ...INSPECT_FRAME,
+  module: "Macro",
+  function: "inspect_atom",
+};
+
+// The call stack frame of Scheduler.verifyModules while its function runs.
+const VERIFY_MODULES_FRAME = {
+  ...INSPECT_FRAME,
+  module: "Module.ParallelChecker",
+  function: "verify",
+  arityOrArgs: 1,
+};
+
+// The call stack frame of Scheduler.normalizeError while it waits. The formatter runs in a step of the
+// port with a frame of its own above it (see elixir/erlang_error.mjs).
+const NORMALIZE_ERROR_FRAME = {
+  ...INSPECT_FRAME,
+  module: "ErlangError",
+  function: "normalize",
+  arityOrArgs: 2,
+};
 
 // The call stack frame of Scheduler.noParensRemote.
 const NO_PARENS_REMOTE_FRAME = {
@@ -641,6 +679,18 @@ function addTransfers(pid, signals) {
   }
 }
 
+// Frees what a process that ended holds outside the scheduler, given its own PID object: its ETS tables and
+// fixations, system flags, global names and global locks. Adds the messages to the heirs of its tables to the
+// list of signals. The process must be out of the process table, so one that is the heir of its own table
+// counts as ended. It can run again for the same process, for one whose code went on after it ended (see
+// runOnLoad() in erts/code_loader.mjs).
+function releaseHeldBy(pid, signals) {
+  addTransfers(pid, signals);
+  ERTS.etsTables.releaseFixedBy(pid);
+  ERTS.systemFlags.releaseHeldBy(pid);
+  ERTS.globalNames.releaseOwnedBy(pid);
+}
+
 // Throws when the process has ended, since nothing would ever take a link of it away.
 function assertCanLink(process) {
   if (process.exitReason !== null) {
@@ -694,10 +744,7 @@ function closeProcess(process, status, reason, signals) {
   process.switchOut = null;
   process.mailbox = null;
   processTable.delete(process.id);
-  addTransfers(process.pid, signals);
-  ERTS.etsTables.releaseFixedBy(process.pid);
-  ERTS.systemFlags.releaseHeldBy(process.pid);
-  ERTS.globalNames.releaseOwnedBy(process.pid);
+  releaseHeldBy(process.pid, signals);
 
   if (process.aliases !== null) {
     for (const key of process.aliases) {
@@ -1247,30 +1294,46 @@ function frameMarker(stack) {
 }
 
 // The text a crash report gives for a boxed error, in the format of Elixir's Logger. A throw nobody
-// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw.
+// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw. The text is worked
+// out here, outside the process, as the server's Logger does, so it's read from a new error: the thrown
+// one can have parts that were worked out inside the process.
 function formatCrash(error) {
-  try {
-    const reported =
-      Type.atomToString(error.kind) === "throw"
-        ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          new HologramBoxedError(nocatchReason(error.value))
-        : error;
+  const isThrow = Type.atomToString(error.kind) === "throw";
+  const {stacktrace} = error;
+  const previous = HologramBoxedError.deferring;
 
-    return Interpreter.formatBoxedError({
+  // Nobody reads the report of the new error, or of one raised while the text is worked out.
+  HologramBoxedError.deferring = true;
+
+  try {
+    const reported = HologramBoxedError.underived(
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      type: reported.type,
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      text: reported.text,
-      // Without the limit of crashStacktrace(), but empty in the same case.
-      stacktrace: globalThis.Hologram.config.stacktraces
-        ? error.stacktrace
-        : Type.list(),
-    });
-  } catch {
-    // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
-    // stop the loop, so the report gives what the error already says about itself.
+      isThrow ? nocatchReason(error.value) : error.value,
+    );
+
+    reported.stacktrace = stacktrace;
+    reported.maxTraceDepth = error.maxTraceDepth;
+    reported.hint = error.hint;
+    reported.rederive();
+
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    return `** (${error.type}) ${error.text}`;
+    const {type, text} = reported;
+
+    try {
+      return Interpreter.formatBoxedError({
+        type,
+        text,
+        // Without the limit of crashStacktrace(), but empty in the same case.
+        stacktrace: globalThis.Hologram.config.stacktraces
+          ? stacktrace
+          : Type.list(),
+      });
+    } catch {
+      // Formatting the stacktrace runs transpiled Elixir, which can raise on a term that resists it.
+      return `** (${type}) ${text}`;
+    }
+  } finally {
+    HologramBoxedError.deferring = previous;
   }
 }
 
@@ -1339,20 +1402,19 @@ function awaitSettled(next, subscribe) {
 // such a fun, in fewer steps, which makes a call like lists:foldl/3 about a quarter faster.
 function callPlainLambda(fun, args) {
   const env = fun.env;
-  const mark = ActionLock.mark();
 
-  const result =
-    env.length === 0 ? fun.lambda(...args) : fun.lambda(...args, ...env);
-
-  if (result instanceof Promise) {
-    Interpreter.raiseCallbackCantWaitError(result, fun, null, mark);
-  }
-
-  return result;
+  return env.length === 0 ? fun.lambda(...args) : fun.lambda(...args, ...env);
 }
 
 // The funEntry() of a fun that Interpreter.canCallFun() accepted with the args.
 function callableFunEntry(fun, args) {
+  // The page doesn't hold the fun's code, but the process's error handler can answer for it.
+  if (fun.lambda === Interpreter.PENDING_LAMBDA) {
+    const call = Interpreter.undefinedLambdaCall(fun, args);
+
+    return call === null ? null : loadEntry(...call);
+  }
+
   if (fun.lambda !== null) {
     return loadEntry(fun.lambda, args, fun.env);
   }
@@ -1388,34 +1450,58 @@ function callNoParensRemote(stack) {
   return Scheduler.apply(module, name, Type.list());
 }
 
-// Makes the call a port waits for, and goes on in finishWaitingCall() with its result. A tail call
-// takes the port's place instead, so nothing of the port is left on the stack.
+// Makes the call a port waits for, and goes on in finishWaitingCall() with its result, or in
+// settleWaitingCall() when the port handles the call's errors too. A tail call takes the port's place
+// instead, so nothing of the port is left on the stack.
 function enterWaitingCall(stack, waitingCall) {
   if (waitingCall.finish === null) {
     Scheduler.dropFrame();
-  } else {
+  } else if (waitingCall.recover === null) {
     stack.push(waitingCall, finishWaitingCall);
+  } else {
+    // A function that catches errors is always pushed with a label (see 7 in the header). This one
+    // has a single place to go on at, so it doesn't read it.
+    stack.push(waitingCall, settleWaitingCall, 0);
   }
 
   return waitingCall.enter(Scheduler);
 }
 
-// The continuation of enterWaitingCall(): ends the port's block, or makes the next call it waits for.
+// The continuation of enterWaitingCall() for a port that leaves the errors of its call to its caller.
 function finishWaitingCall(stack) {
-  const result = stack.pop().finish(state.x[0]);
+  return finishWaitingPort(stack, stack.pop().finish(state.x[0]));
+}
 
+// Ends the port's block with the result its WaitingCall gave, or makes the next call it waits for.
+function finishWaitingPort(stack, result) {
   return result instanceof WaitingCall
     ? enterWaitingCall(stack, result)
     : finishPlainCall(result);
 }
 
-// Makes the entry block of the port of the IO module with the "name/arity", which may return a
-// WaitingCall when it's given true after its own args (see 11 in the header). In code that can't pause
-// it's given false, so it makes a plain call instead. The port runs with a frame of its own, like in
-// any plain call, and the given one is on the call stack while the call it waits for runs.
-function waitingPortEntry(key, arity, frame) {
+// The continuation of enterWaitingCall() for a port that handles the errors of its call. The
+// WaitingCall is off the stack before its functions run, so what they throw goes on to the caller.
+function settleWaitingCall(stack, _label, thrown) {
+  const waitingCall = stack.pop();
+
+  return finishWaitingPort(
+    stack,
+    thrown === undefined
+      ? waitingCall.finish(state.x[0])
+      : waitingCall.recover(thrown),
+  );
+}
+
+settleWaitingCall.catches = true;
+
+// Makes the entry block of a port, which may return a WaitingCall when it's given true after its own
+// args (see 11 in the header). In code that can't pause it's given false, so it makes a plain call
+// instead. getPort returns the port. It's called on each call, since the ports aren't defined yet when
+// the blocks are made. The port runs with a frame of its own, like in any plain call, and the given
+// one is on the call stack while the call it waits for runs.
+function waitingPortEntry(getPort, arity, frame) {
   return (stack) => {
-    const result = Elixir_IO[key](...state.x.slice(0, arity), canPause());
+    const result = getPort()(...state.x.slice(0, arity), canPause());
 
     return result instanceof WaitingCall
       ? Scheduler.tracedEntry(frame, () => enterWaitingCall(stack, result))(
@@ -1510,6 +1596,9 @@ function logIgnoredExit(from, reason) {
 // it has none (see 10 and 11 in the header).
 function schedulerEntry(moduleText, key) {
   switch (moduleText) {
+    case "Elixir.ErlangError":
+      return key === "normalize/2" ? Scheduler.normalizeError : null;
+
     case "Elixir.IO":
       switch (key) {
         case "inspect/1":
@@ -1534,6 +1623,12 @@ function schedulerEntry(moduleText, key) {
           return null;
       }
 
+    case "Elixir.Macro":
+      return key === "inspect_atom/3" ? Scheduler.inspectAtom : null;
+
+    case "Elixir.Module.ParallelChecker":
+      return key === "verify/1" ? Scheduler.verifyModules : null;
+
     case "Elixir.String":
       return key === "replace/3" ? Scheduler.replaceString : null;
 
@@ -1555,6 +1650,18 @@ function schedulerEntry(moduleText, key) {
           return null;
       }
 
+    case "error_handler":
+      switch (key) {
+        case "undefined_function/3":
+          return Scheduler.undefinedFunction;
+
+        case "undefined_lambda/3":
+          return Scheduler.undefinedLambda;
+
+        default:
+          return null;
+      }
+
     case "file":
       return key === "format_error/1" ? Scheduler.formatFileError : null;
 
@@ -1565,7 +1672,9 @@ function schedulerEntry(moduleText, key) {
 
 // The entry block for a call of the module's function with the name (a JS string) and the args, with
 // the args loaded into x[0..], or null when the function can't pause or the module's proxy doesn't
-// have it. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
+// have it. When the process's error handler or the module's $handle_undefined_function/2 answers for
+// the function (see Interpreter.undefinedFunctionCall()), it's the entry block for the call of the
+// handler. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
 // asked first. erlang:apply/2,3 are plain functions that call their target, so the entry is the
 // target's. The ports the scheduler has an entry block for (see 10 and 11 in the header) have no entry
 // of their own, so the entry is the scheduler's.
@@ -1582,6 +1691,14 @@ function namedFunctionEntry(module, name, args) {
 
   const moduleProxy = Interpreter.moduleProxy(module);
   const key = `${name}/${args.length}`;
+
+  if (moduleProxy === undefined || Interpreter.isUnexported(moduleProxy, key)) {
+    const call = Interpreter.undefinedFunctionCall(module, name, args);
+
+    if (call !== null) {
+      return loadEntry(...call);
+    }
+  }
 
   if (moduleProxy === undefined || !(key in moduleProxy)) {
     return null;
@@ -1652,9 +1769,9 @@ function pauseTimers(process) {
   process.receiveTimer?.pause(now);
 }
 
-// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with. An
-// exit signal gives an exit error with its reason, since a ProcessExit isn't reported when nothing
-// catches it.
+// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with,
+// which runProcess() has settled. An exit signal gives an exit error with its reason, since a
+// ProcessExit isn't reported when nothing catches it.
 function processOutcome(process) {
   switch (process.status) {
     case "done":
@@ -1685,8 +1802,9 @@ function runAppJs(fn) {
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
 //
 // The deferring flag is on while the blocks run (see HologramBoxedError), so an error that a
-// continuation catches doesn't build its report. It's written directly in the finally block, since a
-// call there could overflow the JS stack and leave it on.
+// continuation catches doesn't build its report. Neither does the error thrown here: the caller
+// settles it when somebody gets it. The flag is written directly in the finally block, since a call
+// there could overflow the JS stack and leave it on.
 function runBlocks(process, block, base) {
   const stack = process.stack;
   const previousDeferring = HologramBoxedError.deferring;
@@ -1707,7 +1825,7 @@ function runBlocks(process, block, base) {
         block = unwind(process, error, base);
 
         if (block === null) {
-          throw HologramBoxedError.settle(error, previousDeferring);
+          throw error;
         }
       }
     }
@@ -1752,10 +1870,10 @@ function runProcess(process) {
     process.next = null;
     process.status = "running";
 
-    // The loop runs with the deferring flag off, so an error thrown here has its report built, and
-    // the crash log can read it. An error whose report can't be built is already replaced by what
-    // building it raised. Only start() can be called with the flag on, and then the code that turned it
-    // on builds the report.
+    // The error of a process made by start() gets its report here, since its caller gets the error. It's
+    // built while the process is switched in, as message/1 can read what belongs to the process, and
+    // before failProcess(), as code in it can catch errors only while the process is running. When
+    // start() was called with the deferring flag on, the code that turned it on builds the report.
     try {
       const returned = runBlocks(process, block, 0);
 
@@ -1768,6 +1886,14 @@ function runProcess(process) {
         );
       }
     } catch (error) {
+      if (process.onEnd !== null) {
+        try {
+          HologramBoxedError.settleEnding(error, HologramBoxedError.deferring);
+        } catch {
+          // JS code changed the error so that it can't be read. The process has to end all the same.
+        }
+      }
+
       failProcess(process, error);
     }
 
@@ -2012,14 +2138,15 @@ function setMonitor(
 }
 
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
-// what's sent to it before it runs waits in its mailbox. Returns its process, or null when there's no
-// such server or the page doesn't have its code. The key has to be the module's own, since a module
-// gives a stub for a function it doesn't have. Returns null too when the last one still lives, so when
-// unregister() took its name, and in a web worker (see the header).
+// what's sent to it before it runs waits in its mailbox. Its trap_exit flag is set from the start too, so
+// that goes for exit signals as well. Returns its process, or null when there's no such server or the
+// page doesn't have its code. The key has to be the module's own, since a module gives a stub for a
+// function it doesn't have. Returns null too when the last one still lives, so when unregister() took
+// its name, and in a web worker (see the header).
 function startOnDemand(nameText) {
-  const startKey = ON_DEMAND_SERVERS.get(nameText);
+  const server = ON_DEMAND_SERVERS.get(nameText);
 
-  if (startKey === undefined || isInWorker()) {
+  if (server === undefined || isInWorker()) {
     return null;
   }
 
@@ -2029,11 +2156,12 @@ function startOnDemand(nameText) {
 
   const module = Interpreter.moduleProxy("hologram_kernel");
 
-  if (module === undefined || !Object.hasOwn(module, startKey)) {
+  if (module === undefined || !Object.hasOwn(module, server.startKey)) {
     return null;
   }
 
-  const process = Scheduler.spawn(module[startKey].entry, [ERTS.INIT_PID]);
+  const process = Scheduler.spawn(module[server.startKey].entry, []);
+  process.trapExit = server.trapExit;
   process.groupLeader = ERTS.standardDevices.userPid;
   process.origin = null;
   Scheduler.register(Type.atom(nameText), process);
@@ -2124,21 +2252,61 @@ function unwind(process, error, base) {
 export default class Scheduler {
   // The entry blocks of IO.inspect/1,2,3, which can wait for an output device of the app's own, and
   // for the String.Chars code of a label.
-  static inspect1 = waitingPortEntry("inspect/1", 1, INSPECT_FRAME);
-  static inspect2 = waitingPortEntry("inspect/2", 2, INSPECT_FRAME);
-  static inspect3 = waitingPortEntry("inspect/3", 3, INSPECT_FRAME);
+  static inspect1 = waitingPortEntry(
+    () => Elixir_IO["inspect/1"],
+    1,
+    INSPECT_FRAME,
+  );
+  static inspect2 = waitingPortEntry(
+    () => Elixir_IO["inspect/2"],
+    2,
+    INSPECT_FRAME,
+  );
+  static inspect3 = waitingPortEntry(
+    () => Elixir_IO["inspect/3"],
+    3,
+    INSPECT_FRAME,
+  );
+
+  // The entry block of Macro.inspect_atom/3, which can wait for the escape function it's given.
+  static inspectAtom = waitingPortEntry(
+    () => Elixir_Macro["inspect_atom/3"],
+    3,
+    INSPECT_ATOM_FRAME,
+  );
+
+  // The entry block of ErlangError.normalize/2, which can wait for the formatter that an error_info
+  // names. The port is in the error bundle, so it's never imported here. Until that is loaded, the
+  // module's proxy gives a stub that loads it (see ErrorCode).
+  static normalizeError = waitingPortEntry(
+    () => globalThis.Elixir_ErlangError["normalize/2"],
+    2,
+    NORMALIZE_ERROR_FRAME,
+  );
 
   // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
   static processTable = processTable;
 
   static state = state;
 
+  // The entry block of Module.ParallelChecker.verify/1, which can wait for the function it's given. It
+  // runs the code that the functions of Code evaluate.
+  static verifyModules = waitingPortEntry(
+    () => Elixir_Module_ParallelChecker["verify/1"],
+    1,
+    VERIFY_MODULES_FRAME,
+  );
+
   // The entry blocks of IO.warn/1,2 and IO.warn_once/3, which can wait for an output device of the
   // app's own, and for the String.Chars code of the message. The last one can wait for its message
   // function too.
-  static warn1 = waitingPortEntry("warn/1", 1, WARN_FRAME);
-  static warn2 = waitingPortEntry("warn/2", 2, WARN_FRAME);
-  static warnOnce = waitingPortEntry("warn_once/3", 3, WARN_ONCE_FRAME);
+  static warn1 = waitingPortEntry(() => Elixir_IO["warn/1"], 1, WARN_FRAME);
+  static warn2 = waitingPortEntry(() => Elixir_IO["warn/2"], 2, WARN_FRAME);
+  static warnOnce = waitingPortEntry(
+    () => Elixir_IO["warn_once/3"],
+    3,
+    WARN_ONCE_FRAME,
+  );
 
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
   // whether it was made with the priority option. Throws when the process has ended, since nothing
@@ -2169,8 +2337,9 @@ export default class Scheduler {
 
   // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
   // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist,
-  // gets too many args or the terms are invalid. For a port the scheduler has an entry block for (see
-  // 10 and 11 in the header), that's the entry. Never raises.
+  // gets too many args or the terms are invalid. For a function that doesn't exist but that a handler
+  // answers for, it's the handler's entry (see namedFunctionEntry()). For a port the scheduler has an
+  // entry block for (see 10 and 11 in the header), that's the entry. Never raises.
   static applyEntry(module, name, argsList) {
     if (
       !Type.isAtom(module) ||
@@ -2325,6 +2494,9 @@ export default class Scheduler {
       }
 
       return x[0];
+    } catch (error) {
+      // runBlocks() has put the flag back.
+      throw HologramBoxedError.settle(error, HologramBoxedError.deferring);
     } finally {
       // Near the JS stack limit the unwinding can overflow too, which leaves entries of the call
       // behind. No function is called before both stacks are cut, since that could overflow as well.
@@ -2491,6 +2663,13 @@ export default class Scheduler {
       stack.pop();
       CallStack.pop();
     }
+  }
+
+  // For blocks: ends the block with a call of the JS function with the args (a JS array of terms).
+  // Returns the function's entry block, with the args loaded into x[0..], or makes the plain call when
+  // it can't pause, and returns the continuation on the stack.
+  static enterFunction(fun, args) {
+    return loadEntry(fun, args) ?? finishPlainCall(fun(...args));
   }
 
   // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a
@@ -3082,6 +3261,23 @@ export default class Scheduler {
       : ERTS.threads.remoteProcesses.prepareSend(process.id, message, slot);
   }
 
+  // The number of live processes: the root process, the standard output devices and the spawned ones.
+  static processCount() {
+    installDevices();
+
+    return processTable.size + 1;
+  }
+
+  // The live processes, as an array ordered by their numbers: the root process, the standard output
+  // devices and the spawned ones. The process table can have the devices after a spawned one.
+  static processes() {
+    installDevices();
+
+    return [getRootProcess(), ...processTable.values()].sort(
+      (process1, process2) => process1.id - process2.id,
+    );
+  }
+
   // The whole milliseconds the message timer with the given reference has left, or null when the
   // reference has no active timer. 0 when its time has passed and its message isn't sent yet. The time
   // of a paused timer stands still.
@@ -3110,12 +3306,12 @@ export default class Scheduler {
     ];
   }
 
-  // For the code loader, whose process can go on after its end: lets go of the ETS tables it made since then,
-  // given its own PID object. Tells the heirs, and throws like exitSignal(), since telling them can run code
-  // of the app that sends signals.
-  static releaseTables(pid) {
+  // For the code loader, whose process can go on after its end: frees what it holds since then, given its
+  // own PID object. Tells the heirs of its ETS tables, and throws like exitSignal(), since telling them can
+  // run code of the app that sends signals.
+  static releaseHeldBy(pid) {
     const signals = [];
-    addTransfers(pid, signals);
+    releaseHeldBy(pid, signals);
     deliverAndStop(signals);
   }
 
@@ -3675,6 +3871,69 @@ export default class Scheduler {
     return true;
   }
 
+  // The entry block of error_handler:undefined_function/3: enters the function when the page has it and
+  // it's exported, or else the module's $handle_undefined_function/2, as a block, so it can wait. When
+  // neither is there or can pause, it calls the port. Like the port, it never asks the process's own
+  // error handler, which can be what called it, and leaves no frame of its own.
+  static undefinedFunction() {
+    const [module, name, argsList] = state.x;
+    let entry = null;
+
+    if (
+      Type.isAtom(module) &&
+      Type.isAtom(name) &&
+      Type.isProperList(argsList)
+    ) {
+      const moduleProxy = Interpreter.moduleProxy(module);
+      const nameText = Type.atomToString(name);
+      const args = Type.listToArray(argsList);
+
+      if (
+        moduleProxy !== undefined &&
+        !Interpreter.isUnexported(moduleProxy, `${nameText}/${args.length}`)
+      ) {
+        entry = Scheduler.applyEntry(module, name, argsList);
+      } else {
+        const call = Interpreter.defaultUndefinedFunctionCall(
+          module,
+          nameText,
+          args,
+        );
+
+        entry = call === null ? null : loadEntry(...call);
+      }
+    }
+
+    return (
+      entry ??
+      finishPlainCall(
+        Erlang_Error_Handler["undefined_function/3"](module, name, argsList),
+      )
+    );
+  }
+
+  // The entry block of error_handler:undefined_lambda/3: enters the fun as a block, so it can wait. When
+  // the page doesn't hold the fun's code, or the fun can't pause or be called, it calls the port. Like
+  // the port, it never asks the process's own error handler about the fun, only about the function that a
+  // capture names when that one is missing, and it leaves no frame of its own.
+  static undefinedLambda() {
+    const [module, fun, argsList] = state.x;
+
+    const entry =
+      Type.isAtom(module) &&
+      Interpreter.moduleProxy(module) !== undefined &&
+      !Interpreter.isMissingLambda(fun, argsList)
+        ? Scheduler.applyFunEntry(fun, argsList)
+        : null;
+
+    return (
+      entry ??
+      finishPlainCall(
+        Erlang_Error_Handler["undefined_lambda/3"](module, fun, argsList),
+      )
+    );
+  }
+
   // Takes the link between two processes of one slot away. Does nothing when they aren't linked.
   static unlink(process1, process2) {
     process1.links?.delete(Type.encodeMapKey(process2.pid));
@@ -3792,6 +4051,15 @@ export default class Scheduler {
     process.timeoutNext = timeoutNext;
 
     return Scheduler.pause(next);
+  }
+
+  // The block of a step of a port, for the enter of a WaitingCall. The step stands for a function of its
+  // own on the server, so the given frame is on the call stack while it runs. callable does the step,
+  // and may return a WaitingCall. The result goes to the finish of the WaitingCall the step is for.
+  static waitingStep(frame, callable) {
+    return Scheduler.tracedEntry(frame, (stack) =>
+      finishWaitingPort(stack, callable()),
+    );
   }
 
   // Notes that a timer on another slot, with the given key there, sends to the process with the number, so

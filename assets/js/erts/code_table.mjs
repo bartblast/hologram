@@ -395,21 +395,9 @@ export default class CodeTable {
 
   // Returns the names of the modules that have current or old code.
   static loadedNames() {
-    const names = new Set(oldModules.keys());
-
-    // Only the globals named like a module are read, since reading some of the browser's own ones
-    // logs a warning.
-    for (const jsName of Object.keys(globalThis)) {
-      if (/^(Elixir|Erlang)([_$]|$)/.test(jsName)) {
-        const module = globalThis[jsName]?.__exModule__;
-
-        if (module !== undefined) {
-          names.add(Type.atomToString(module));
-        }
-      }
-    }
-
-    return [...names];
+    return [
+      ...new Set([...oldModules.keys(), ...Interpreter.loadedModuleNames()]),
+    ];
   }
 
   // Drops the old code of the given module, whose funs still work, and kills the processes that run it.

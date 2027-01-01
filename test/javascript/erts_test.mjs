@@ -713,6 +713,21 @@ describe("ERTS", () => {
     });
   });
 
+  describe("referenceOfKey()", () => {
+    it("returns the reference with the key", () => {
+      const ref = ERTS.uniqueReference();
+
+      assert.deepStrictEqual(ERTS.referenceOfKey(Type.encodeMapKey(ref)), ref);
+    });
+
+    it("returns a reference whose highest word isn't zero", () => {
+      const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
+      const ref = Type.reference(CLIENT_NODE, clientCreation, [1, 2, 3]);
+
+      assert.deepStrictEqual(ERTS.referenceOfKey(Type.encodeMapKey(ref)), ref);
+    });
+  });
+
   describe("uniqueReference()", () => {
     it("returns a reference", () => {
       const result = ERTS.uniqueReference();

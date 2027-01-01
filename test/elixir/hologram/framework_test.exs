@@ -1146,17 +1146,6 @@ defmodule Hologram.FrameworkTest do
              |> Enum.any?(fn {module, _fun, _arity} -> Reflection.alias?(module) end)
     end
 
-    test "callback call vertex is not a key", %{
-      stdlib_call_graph: graph,
-      erlang_funs_availability: availability
-    } do
-      callback_call_vertex = CallGraph.callback_call_vertex()
-
-      assert Digraph.has_edge?(graph, {:erlang, :apply, 2}, callback_call_vertex)
-      assert Map.has_key?(availability, {:erlang, :apply, 2})
-      refute Map.has_key?(availability, callback_call_vertex)
-    end
-
     test "option vertices are not keys", %{
       stdlib_call_graph: graph,
       erlang_funs_availability: availability
@@ -1570,38 +1559,6 @@ defmodule Hologram.FrameworkTest do
       assert {:erlang, :==, 2} in result
       assert {:erlang, :"/=", 2} in result
       assert {:erlang, :"=:=", 2} in result
-    end
-
-    test "doesn't count async versions as ported functions" do
-      test_dir =
-        Path.join([@tmp_dir, "tests", "framework", "list_ported_erlang_funs_1", "async_versions"])
-
-      clean_dir(test_dir)
-
-      content = """
-      const Erlang = {
-        // Start apply/2
-        "apply/2": (fun, args) => {
-          return fun(...args);
-        },
-        // End apply/2
-        // Deps: []
-
-        // Start async apply/2
-        "apply@async/2": async (fun, args) => {
-          return await fun(...args);
-        },
-        // End async apply/2
-      };
-      """
-
-      test_dir
-      |> Path.join("erlang.mjs")
-      |> File.write!(content)
-
-      result = list_ported_erlang_funs(test_dir)
-
-      assert result == [{:erlang, :apply, 2}]
     end
 
     test "returns empty list for files without ported functions" do

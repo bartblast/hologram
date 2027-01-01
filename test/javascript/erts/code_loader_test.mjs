@@ -14,6 +14,7 @@ import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
+import Erlang_Global from "../../../assets/js/erlang/global.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -83,6 +84,35 @@ const definePageScript = (fun) => {
     ScriptRegistry.defineLoaded({});
   } finally {
     delete globalThis.Hologram.pendingScripts;
+    ScriptRegistry.statuses.clear();
+  }
+};
+
+// Has the page run the script that defines its functions with the given function, and then, after its
+// code moved to another build and back, run it again, before one that runs the other function.
+const definePageScriptTwice = (fun, laterFun) => {
+  const script = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
+
+  try {
+    globalThis.Hologram.pendingScripts = [{define: fun, digest: "AAAAAAAA"}];
+    ScriptRegistry.defineLoaded({});
+
+    ScriptRegistry.outdateScripts();
+    ScriptRegistry.renew([script]);
+
+    globalThis.Hologram.pendingScripts.push({
+      define: laterFun,
+      digest: "BBBBBBBB",
+    });
+
+    ScriptRegistry.defineLoaded({});
+  } finally {
+    delete globalThis.Hologram.pendingScripts;
+    ScriptRegistry.defineFunctions.clear();
+    ScriptRegistry.neededDigests.clear();
+    ScriptRegistry.outdatedDigests.clear();
+    ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
     ScriptRegistry.statuses.clear();
   }
 };
@@ -169,7 +199,7 @@ describe("CodeLoader", () => {
       assert.throws(
         () => CodeLoader.compileModule(Type.bitstring("")),
         HologramInterpreterError,
-        /:erts_internal\.prepare_loading\/2 is not yet ported for BEAM files \(see https:\/\/github\.com\/bartblast\/hologram\/issues\/2330\)/,
+        /:erts_internal\.prepare_loading\/2 is not yet ported for BEAM files \(see https:\/\/github\.com\/bartblast\/hologram\/issues\/3297\)/,
       );
     });
   });
@@ -1436,6 +1466,40 @@ describe("CodeLoader", () => {
       Erlang_Ets["delete/1"](table);
 
       assert.deepStrictEqual(fixed, Type.boolean(false));
+
+      const formerLockCount = ERTS.globalNames.locks.size;
+      let lockResult = null;
+
+      loadFromRoot(() => {
+        Erlang["exit/2"](self(), Type.atom("kill"));
+
+        lockResult = Erlang_Global["set_lock_on_nodes/2"](
+          Type.tuple([Type.atom("my_resource"), Type.atom("my_requester")]),
+          Type.list([Type.atom(ERTS.nodeTable.CLIENT_NODE)]),
+        );
+
+        return Type.atom("ok");
+      });
+
+      assert.deepStrictEqual(lockResult, Type.boolean(true));
+      assert.equal(ERTS.globalNames.locks.size, formerLockCount);
+
+      let flagResult = null;
+
+      loadFromRoot(() => {
+        Erlang["exit/2"](self(), Type.atom("kill"));
+
+        flagResult = Erlang["system_flag/2"](
+          Type.atom("multi_scheduling"),
+          Type.atom("block"),
+        );
+
+        return Type.atom("ok");
+      });
+
+      assert.deepStrictEqual(flagResult, Type.atom("blocked"));
+      assert.equal(ERTS.systemFlags.multiSchedulingState(), "enabled");
+
       assert.equal(Scheduler.current(), root);
       assert.isNull(root.exitReason);
     });
@@ -1948,6 +2012,36 @@ describe("CodeLoader", () => {
 
       assert.equal(ERTS.codeLoader, CodeLoader);
       assert.equal(Interpreter.nativeRecordEntry, nativeRecordEntry);
+    });
+
+    it("keeps the first install when the script runs again, and the scripts after it define the page's modules", () => {
+      const {nativeRecordEntry} = Interpreter;
+      const install = sinon.spy(() => {
+        CodeLoader.install({
+          ERTS,
+          HologramBoxedError,
+          HologramInterpreterError,
+          Interpreter,
+          Type,
+        });
+      });
+
+      define(NAME, "page");
+      load(NAME, "v1");
+
+      definePageScriptTwice(install, () =>
+        define(NAME, "page", "defined_later"),
+      );
+
+      sinon.assert.calledTwice(install);
+      assert.equal(ERTS.codeLoader, CodeLoader);
+      assert.equal(Interpreter.nativeRecordEntry, nativeRecordEntry);
+
+      assert.equal(call(NAME), "v1");
+      CodeTable.deleteModule(NAME);
+
+      assert.equal(call(NAME), "page");
+      assert.equal(call(NAME, "defined_later"), "page");
     });
 
     // The scripts of a page run in any order, and a later page can bring the loader to a runtime that

@@ -64,6 +64,82 @@ const Erlang = {
   // End _adler32_iodata/2
   // Deps: [:erlang._iolist_chunks/2, :zlib._adler32/2]
 
+  // Returns the names of the allocators that the BEAM implements itself, as JS strings, in the order
+  // system_info/1 gives them.
+  // Start _alloc_util_allocators/0
+  "_alloc_util_allocators/0": () => {
+    return [
+      "temp_alloc",
+      "sl_alloc",
+      "std_alloc",
+      "ll_alloc",
+      "eheap_alloc",
+      "ets_alloc",
+      "fix_alloc",
+      "literal_alloc",
+      "binary_alloc",
+      "driver_alloc",
+    ];
+  },
+  // End _alloc_util_allocators/0
+  // Deps: []
+
+  // Returns an [allocator, info] pair for each allocator in the boxed list, in its order, or JS null
+  // when the BEAM would refuse the list. The client has only sys_alloc, the allocator of the system, so
+  // the info is JS null for the others, as for one that's off on the BEAM. That includes the ones that
+  // are always on there: temp_alloc, literal_alloc, mseg_alloc, alloc_util and erts_mmap. With the kind
+  // "allocator", a JS string, the info has the options of the allocator. The other kinds ask for sizes,
+  // which the client doesn't know.
+  // Start _allocator_info/2
+  "_allocator_info/2": (kind, allocators) => {
+    if (!Type.isProperList(allocators) || Type.isEmptyList(allocators)) {
+      return null;
+    }
+
+    const unusedNames = new Set([
+      "sys_alloc",
+      ...Erlang["_alloc_util_allocators/0"](),
+      "test_alloc",
+      "mseg_alloc",
+      "alloc_util",
+      "erts_mmap",
+    ]);
+
+    const result = [];
+
+    for (const allocator of Type.listItems(allocators)) {
+      const name = Type.isAtom(allocator) ? Type.atomToString(allocator) : null;
+
+      // The BEAM refuses a name given twice too.
+      if (!unusedNames.delete(name)) {
+        return null;
+      }
+
+      let info = null;
+
+      if (name === "sys_alloc") {
+        info =
+          kind === "allocator"
+            ? Type.keywordList([
+                [
+                  Type.atom("options"),
+                  Type.keywordList([
+                    [Type.atom("e"), Type.boolean(true)],
+                    [Type.atom("m"), Type.atom("libc")],
+                  ]),
+                ],
+              ])
+            : Type.list();
+      }
+
+      result.push([allocator, info]);
+    }
+
+    return result;
+  },
+  // End _allocator_info/2
+  // Deps: [:erlang._alloc_util_allocators/0]
+
   // Mirrors the atom hash of ERTS (atom_hash in atom.c), as an unsigned 32-bit JS number. It runs
   // over the name's UTF-8 bytes, except that a latin1 character counts as its one latin1 byte.
   // Start _atom_hash/1
@@ -3407,6 +3483,169 @@ const Erlang = {
   // End _stop_or_read_timer/3
   // Deps: []
 
+  // The text that system_info/1 gives for the dist, info, loaded and procs items, in the BEAM's format.
+  // The reports are for people to read, so they don't have all of the BEAM's lines: info has only the
+  // atom, module and registered name tables, and procs only the state, name, message queue length, link
+  // list and reductions of each process.
+  //
+  // It doesn't need the code table, whose script would come with each page that reaches system_info/1,
+  // so it names only the modules with current code when the page has no table.
+  // Start _system_info_report/1
+  "_system_info_report/1": (name) => {
+    const {codeTable, erlangTermPrinter, scheduler, standardDevices} = ERTS;
+
+    const moduleNames = () =>
+      codeTable?.loadedNames() ?? Interpreter.loadedModuleNames();
+
+    const reports = {
+      dist: () => [
+        `=node:${erlangTermPrinter.printNativeAtom(ERTS.nodeTable.CLIENT_NODE)}`,
+        "=no_distribution",
+      ],
+
+      info: () => {
+        const hashTable = (table, count) => [
+          `=hash_table:${table}`,
+          `size: ${count}`,
+          `used: ${count}`,
+          `objs: ${count}`,
+          "depth: 1",
+        ];
+
+        const indexedTable = (table, count, limit) => [
+          ...hashTable(table, count),
+          `=index_table:${table}`,
+          `size: ${count}`,
+          `limit: ${limit}`,
+          `entries: ${count}`,
+        ];
+
+        return [
+          ...indexedTable("atom_tab", Type.atomCount(), 1_048_576),
+          ...indexedTable("module_code", moduleNames().length, 65_536),
+          ...hashTable(
+            "process_reg",
+            (scheduler ?? standardDevices).registeredNames().length,
+          ),
+        ];
+      },
+
+      // The client can't measure any code, so each size is 0.
+      loaded: () => [
+        "Current code: 0",
+        "Old code: 0",
+        ...moduleNames().map(
+          (moduleName) =>
+            `${erlangTermPrinter.printNativeAtom(moduleName)} 0` +
+            (codeTable?.hasOldCode(moduleName) ? " (0 old)" : ""),
+        ),
+      ],
+
+      procs: () => {
+        // What a monitor watches is a PID, a {name, node} tuple or the name of a clock.
+        const itemText = (item) => {
+          if (Type.isTuple(item)) {
+            return `{${Type.tupleToArray(item).map(itemText).join(",")}}`;
+          }
+
+          return Type.isAtom(item)
+            ? erlangTermPrinter.printNativeAtom(Type.atomToString(item))
+            : erlangTermPrinter.print(item);
+        };
+
+        const monitorText = (direction, item, ref) =>
+          `{${direction},${itemText(item)},${itemText(ref)}}`;
+
+        const stateText = (process) => {
+          if (process === scheduler.current()) return "Running";
+          if (process.suspendedBy !== null) return "Suspended";
+
+          return process.status === "runnable" ? "Scheduled" : "Waiting";
+        };
+
+        // links is null for a process whose entry has no list of them.
+        const processLines = (
+          pid,
+          state,
+          registeredName,
+          messageCount,
+          links,
+        ) => [
+          `=proc:${itemText(pid)}`,
+          `State: ${state}`,
+          ...(registeredName === null
+            ? []
+            : [`Name: ${itemText(registeredName)}`]),
+          `Message queue length: ${messageCount}`,
+          ...(links === null ? [] : [`Link list: [${links.join(", ")}]`]),
+          "Reductions: 0",
+        ];
+
+        // Without a scheduler there are only the root process, which runs, and the standard output
+        // devices.
+        if (scheduler === null) {
+          const deviceLines = (pid, deviceName) =>
+            processLines(pid, "Waiting", Type.atom(deviceName), 0, null);
+
+          return [
+            ...processLines(ERTS.INIT_PID, "Running", null, 0, null),
+            ...deviceLines(standardDevices.userPid, "user"),
+            ...deviceLines(standardDevices.standardErrorPid, "standard_error"),
+          ];
+        }
+
+        return scheduler.processes().flatMap((process) => {
+          const links = [
+            // One with an unlinkId isn't a link anymore (see erts/process.mjs).
+            ...[...(process.links?.values() ?? [])]
+              .filter(({unlinkId}) => unlinkId === null)
+              .map(({pid}) => itemText(pid)),
+            ...[...(process.monitors?.values() ?? [])].map(({item, ref}) =>
+              monitorText("to", item, ref),
+            ),
+            // The entry of a monitor from another web worker has only the owner's number and the key.
+            ...[...(process.monitoredBy?.values() ?? [])].map(
+              ({key, owner, ownerNumber, ref}) =>
+                owner === null
+                  ? monitorText(
+                      "from",
+                      scheduler.pidFor(ownerNumber),
+                      ERTS.referenceOfKey(key),
+                    )
+                  : monitorText("from", owner.pid, ref),
+            ),
+          ];
+
+          // The BEAM keeps aliases, suspends and the monitor_nodes flag with the monitors. It doesn't
+          // print them, but a process that has only those gets an empty list. The flag's counters stay
+          // at 0 when it's turned off.
+          const hasLinkList =
+            links.length > 0 ||
+            process.aliases?.size > 0 ||
+            process.suspending?.size > 0 ||
+            process.suspendedBy !== null ||
+            [...(process.flags ?? [])].some(
+              ([flagName, value]) =>
+                flagName.startsWith("monitor_nodes") &&
+                Type.integerToBigInt(value) > 0n,
+            );
+
+          return processLines(
+            process.pid,
+            stateText(process),
+            process.registeredName,
+            process.mailbox.length,
+            hasLinkList ? links : null,
+          );
+        });
+      },
+    };
+
+    return Type.bitstring(reports[name]().join("\n") + "\n");
+  },
+  // End _system_info_report/1
+  // Deps: []
+
   // Converts the text of a float, given as a Uint8Array, to a boxed float, or gives JS null if it isn't the text of
   // a finite float.
   // Start _text_to_float/1
@@ -4036,39 +4275,7 @@ const Erlang = {
   // End apply/2
   // Deps: []
 
-  // Start async apply/2
-  "apply@async/2": async (fun, args) => {
-    const errorReason = Interpreter.applyArgsError(
-      args,
-      Interpreter.MAX_APPLY2_ARGS,
-    );
-
-    if (errorReason !== null) {
-      ERTS.callStack.revealApplyCaller(true);
-      Interpreter.raiseBifError(errorReason, "erlang", "apply", [fun, args]);
-    }
-
-    if (!Type.isAnonymousFunction(fun)) {
-      ERTS.callStack.revealApplyCaller();
-      ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseFunCallError(fun, []);
-    }
-
-    const argsArray = Type.listToArray(args);
-
-    if (!Interpreter.canCallFun(fun, argsArray)) {
-      ERTS.callStack.revealApplyCaller();
-      ERTS.callStack.hideErlangFrame("apply");
-      Interpreter.raiseFunCallError(fun, argsArray);
-    }
-
-    ERTS.callStack.hideErlangFrame("apply");
-
-    return await Interpreter.asyncCallAnonymousFunction(fun, argsArray);
-  },
-  // End async apply/2
-
-  // Compiled code calls it through Interpreter.applySync(), or Interpreter.asyncApply() when it waits.
+  // Compiled code calls it through Interpreter.applySync().
   // Start apply/3
   "apply/3": (module, fun, args) => {
     Interpreter.prepareApply(module, fun, args);
@@ -9085,9 +9292,9 @@ const Erlang = {
   // End pre_loaded/0
   // Deps: []
 
-  // The flags other than trap_exit are only stored: the client has no heaps, no tracing and one
-  // scheduler, never connects to other nodes, and runs processes in the order they became runnable,
-  // whatever their priority.
+  // The flags other than trap_exit and error_handler (see Interpreter.undefinedFunctionCall()) are only
+  // stored: the client has no heaps, no tracing and one scheduler, never connects to other nodes, and
+  // runs processes in the order they became runnable, whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
     const process = Interpreter.scheduler().current();
@@ -10376,24 +10583,143 @@ const Erlang = {
   // Deps: [:erlang._next_heap_size/1, :erlang._process_flag_value/2, :erlang.format_cpu_topology/1, :erlang.self/0, :erlang.set_cpu_topology/1]
 
   // Start system_info/1
-  // TODO: support the remaining system info items.
   "system_info/1": (item) => {
     const {systemFlags} = ERTS;
 
     const cpuTopology = () =>
       systemFlags.cpuTopology?.formatted ?? Type.atom("undefined");
 
+    const raiseNotImplemented = (itemText) => {
+      throw new HologramInterpreterError(
+        `the ${itemText} system info item is not yet implemented in Hologram`,
+        {isUnported: true},
+      );
+    };
+
+    // The details of a clock of the OS, whose time is given in nanoseconds, as a BigInt
+    const timeSource = (details, time) =>
+      Type.list(
+        [
+          ...details,
+          ["parallel", Type.atom("yes")],
+          ["time", Type.integer(time)],
+        ].map(([key, value]) => Type.tuple([Type.atom(key), value])),
+      );
+
     if (Type.isAtom(item)) {
       const name = Type.atomToString(item);
 
       switch (name) {
+        // One scheduler of each type, all of them online and active
+        case "all_schedulers_state":
+          return Type.list(
+            ["normal", "dirty_cpu", "dirty_io"].map((type) =>
+              Type.tuple([
+                Type.atom(type),
+                Type.integer(1),
+                Type.integer(1),
+                Type.integer(1),
+              ]),
+            ),
+          );
+
+        // The BEAM gives the full list also when they're off, as they are here.
+        case "alloc_util_allocators":
+          return Type.list(
+            Erlang["_alloc_util_allocators/0"]().map((allocator) =>
+              Type.atom(allocator),
+            ),
+          );
+
+        // Only the allocator of the system is on. The settings of the BEAM's own allocation code, which
+        // the client doesn't have, are left out.
+        case "allocator": {
+          const disabled = Type.keywordList([
+            [Type.atom("e"), Type.boolean(false)],
+          ]);
+
+          return Type.tuple([
+            Type.atom("undefined"),
+            Type.list(),
+            Type.list([Type.atom("sys_alloc")]),
+            Type.keywordList([
+              [
+                Type.atom("sys_alloc"),
+                Type.keywordList([
+                  [Type.atom("e"), Type.boolean(true)],
+                  [Type.atom("m"), Type.atom("libc")],
+                ]),
+              ],
+              ...[...Erlang["_alloc_util_allocators/0"](), "test_alloc"].map(
+                (allocator) => [Type.atom(allocator), disabled],
+              ),
+              [Type.atom("lock_physical_memory"), Type.atom("no")],
+            ]),
+          ]);
+        }
+
+        // The features that the client doesn't have, or has turned off as the BEAM's default is. There's no
+        // time correction, see time_offset/0.
+        case "async_dist":
+        case "break_ignored":
+        case "debug_compiled":
+        case "dynamic_trace_probes":
+        case "ets_always_compress":
+        case "ets_realloc_moves":
+        case "io_thread":
+        case "kernel_poll":
+        case "lock_checking":
+        case "lock_counting":
+        case "port_parallelism":
+        case "time_correction":
+          return Type.boolean(false);
+
+        case "atom_count":
+          return Type.integer(Type.atomCount());
+
+        // The BEAM's default limits, which the client doesn't enforce
+        case "atom_limit":
+        case "dist_buf_busy_limit":
+        case "process_limit":
+          return Type.integer(1_048_576);
+
         // The BEAM's regular build, not a debug one
         case "build_type":
           return Type.atom("opt");
 
+        // What the BEAM gives for a compiler it doesn't know
+        case "c_compiler_used":
+          return Type.tuple([Type.atom("undefined"), Type.atom("undefined")]);
+
+        // The lists of things that the client never has or can't measure. The BEAM fills some of them, but
+        // they describe its own memory, polling, threads and locks.
+        case "allocated_areas":
+        case "check_io":
+        case "decentralized_counter_groups_map":
+        case "dist_ctrl":
+        case "ethread_info":
+        case "reader_groups_map":
+        case "taints":
+          return Type.list();
+
+        // The OTP release, see the otp_release item
+        case "compat_rel":
+          return Type.integer(29);
+
+        // Always true on the BEAM, smp_support even with one scheduler
+        case "constant_pool_support":
+        case "eager_check_io":
+        case "port_tasks":
+        case "smp_support":
+        case "threads":
+          return Type.boolean(true);
+
         // The BEAM's fixed budget of reductions per scheduled run
         case "context_reductions":
           return Type.integer(4000);
+
+        case "cpu_quota":
+          return Type.atom("unknown");
 
         // The creation the client's own PIDs, ports and references carry. A BEAM without
         // distribution gives 0, which is the one its own identifiers carry.
@@ -10404,24 +10730,48 @@ const Erlang = {
         case "cpu_topology":
           return cpuTopology();
 
-        case "debug_compiled":
-          return Type.boolean(false);
+        // The client never drops a node entry, and the BEAM's default is to wait for a flush without a limit.
+        case "delayed_node_table_gc":
+        case "halt_flush_timeout":
+          return Type.atom("infinity");
+
+        // The one of ERTS 17.0, like the nif_version
+        case "driver_version":
+          return Type.charlist("3.3");
+
+        case "dynamic_trace":
+          return Type.atom("none");
+
+        // The client has none of the C libraries that the BEAM can be built with.
+        case "embedded_3pps":
+          return Type.map([
+            [Type.atom("included"), Type.list()],
+            [Type.atom("excluded"), Type.list()],
+          ]);
+
+        // The BEAM's emulator without the JIT
+        case "emu_flavor":
+          return Type.atom("emu");
 
         // The BEAM's regular emulator, not a debug one
         case "emu_type":
           return Type.atom("opt");
 
+        // In nanoseconds, as long after the start_time as on the BEAM. It's the end of the timers too, see
+        // _start_timer/5.
+        case "end_time":
+          return Type.integer(9_223_372_035_000_000_000n);
+
         // Byte order of JS typed arrays on all supported platforms
         case "endian":
           return Type.atom("little");
 
-        // The BEAM's default. ETS tables are compressed only when they ask for it.
-        case "ets_always_compress":
-          return Type.boolean(false);
+        // The tables of the thread that asks
+        case "ets_count":
+          return Type.integer(ERTS.etsTables.count());
 
-        // The client has no thread library to describe.
-        case "ethread_info":
-          return Type.list();
+        case "ets_limit":
+          return Type.integer(8192);
 
         case "fullsweep_after":
         case "min_bin_vheap_size":
@@ -10458,6 +10808,22 @@ const Erlang = {
         case "heap_type":
           return Type.atom("private");
 
+        case "hipe_architecture":
+        case "modified_timing_level":
+          return Type.atom("undefined");
+
+        // The browser gives one number, and none when it doesn't tell.
+        case "logical_processors":
+        case "logical_processors_available":
+        case "logical_processors_online": {
+          const count = globalThis.navigator?.hardwareConcurrency;
+
+          return count ? Type.integer(count) : Type.atom("unknown");
+        }
+
+        case "machine":
+          return Type.charlist("BEAM");
+
         // The map alone, while the BEAM's docs say {max_heap_size, Map}
         case "max_heap_size":
           return systemFlags.processDefault(name);
@@ -10476,6 +10842,31 @@ const Erlang = {
         case "multi_scheduling_blockers":
         case "normal_multi_scheduling_blockers":
           return Type.list();
+
+        case "nif_version":
+          return Type.charlist("2.18");
+
+        // The browser's own clock, without what ERTS.monotonicTime() adds to it. The resolutions, in ticks
+        // per second, are nominal, since browsers don't tell how much they round the time.
+        case "os_monotonic_time_source":
+          return timeSource(
+            [
+              ["function", Type.atom("performance_now")],
+              ["resolution", Type.integer(1_000_000)],
+              ["used_resolution", Type.integer(1_000_000)],
+              ["extended", Type.atom("no")],
+            ],
+            BigInt(Math.round(performance.now() * 1_000_000)),
+          );
+
+        case "os_system_time_source":
+          return timeSource(
+            [
+              ["function", Type.atom("date_now")],
+              ["resolution", Type.integer(1000)],
+            ],
+            BigInt(Date.now()) * 1_000_000n,
+          );
 
         // The runtime is sandboxed from the underlying OS. Web conventions are closest to :unix
         // (paths, etc.), and :web identifies the browser or webview.
@@ -10497,6 +10888,22 @@ const Erlang = {
         case "outstanding_system_requests_limit":
           return Type.integer(systemFlags.outstandingSystemRequestsLimit);
 
+        // The client has no ports.
+        case "port_count":
+          return Type.integer(0);
+
+        // The BEAM's default. It raises the limit when the OS lets it open more files.
+        case "port_limit":
+          return Type.integer(65_536);
+
+        // The processes of the thread that asks. Without the scheduler there are only the root process
+        // and the standard output devices.
+        case "process_count":
+          return Type.integer(
+            ERTS.scheduler?.processCount() ??
+              ERTS.standardDevices.registeredNames().length + 1,
+          );
+
         case "scheduler_bind_type":
           return Type.atom("unbound");
 
@@ -10504,11 +10911,42 @@ const Erlang = {
         case "scheduler_bindings":
           return Type.tuple([Type.atom("unbound")]);
 
-        // The runtime places every process on the main thread until #3249.
+        // The runtime places every process on the main thread until #3249. The thread_pool_size is the
+        // BEAM's default.
+        case "dirty_cpu_schedulers":
         case "dirty_cpu_schedulers_online":
+        case "dirty_io_schedulers":
+        case "run_queues":
+        case "scheduler_id":
         case "schedulers":
+        case "schedulers_active":
         case "schedulers_online":
+        case "schedulers_total":
+        case "thread_pool_size":
           return Type.integer(1);
+
+        // The total, online and active ones
+        case "schedulers_state":
+          return Type.tuple([
+            Type.integer(1),
+            Type.integer(1),
+            Type.integer(1),
+          ]);
+
+        // What a BEAM that doesn't collect the statistics gives
+        case "scheduling_statistics":
+        case "total_scheduling_statistics":
+          return Type.list(
+            [
+              "process_max",
+              "process_high",
+              "process_normal",
+              "process_low",
+              "port",
+            ].map((type) =>
+              Type.tuple([Type.atom(type), Type.integer(0), Type.integer(0)]),
+            ),
+          );
 
         // As on the BEAM, reading it is what drops a tracer that has ended.
         case "sequential_tracer":
@@ -10524,29 +10962,140 @@ const Erlang = {
             systemFlags.sequentialTracer ?? Type.boolean(false),
           ]);
 
-        // Always true on the BEAM, even with one scheduler
-        case "smp_support":
-          return Type.boolean(true);
+        // The client's monotonic clock starts at 0.
+        case "start_time":
+          return Type.integer(0);
+
+        case "system_architecture":
+          return Type.charlist("javascript-unknown-web");
 
         case "system_logger":
           return systemFlags.systemLogger ?? Type.atom("logger");
+
+        // The BEAM's text for one scheduler of each type, without the JIT
+        case "system_version":
+          return Type.charlist(
+            "Erlang/OTP 29 [erts-17.0] [source] [64-bit] [smp:1:1] [ds:1:1:1] [async-threads:1]\n",
+          );
+
+        case "time_offset":
+          return Type.atom("volatile");
 
         // The client's time offset can change at any time, as the system clock does.
         case "time_warp_mode":
           return Type.atom("multi_time_warp");
 
+        // Only a BEAM with time correction has it.
+        case "tolerant_timeofday":
+          return Type.atom("disabled");
+
         case "trace_control_word":
           return Type.integer(systemFlags.traceControlWord);
+
+        case "update_cpu_info":
+          return Type.atom("unchanged");
+
+        // The ERTS of OTP 29.0, to go with the otp_release item
+        case "version":
+          return Type.charlist("17.0");
 
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":
           return Type.integer(8);
+
+        case "dist":
+        case "info":
+        case "loaded":
+        case "procs":
+          return Erlang["_system_info_report/1"](name);
+
+        // The items that the BEAM has and the client doesn't yet
+        case "beam_jump_table":
+        case "compile_info":
+        case "emu_args":
+        case "ethread_used_tse":
+        case "literal_test":
+        case "snifs":
+        case "thread_progress":
+          raiseNotImplemented(`:${name}`);
+      }
+    }
+
+    // The BEAM goes through erlang:get_alloc_info/2 here, which takes an allocator or a list of them, and
+    // asks system_info/1 for their info in a message.
+    for (const kind of ["allocator", "allocator_sizes"]) {
+      if (!Type.isRecordTuple(item, kind, 2)) {
+        continue;
       }
 
-      throw new HologramInterpreterError(
-        `the ${Interpreter.inspectAtomAs("literal", name)} system info item is not yet implemented in Hologram`,
-        {isUnported: true},
+      const [boxedKind, asked] = Type.tupleToArray(item);
+      const isList = Type.isList(asked);
+
+      if (!isList && !Type.isAtom(asked)) {
+        Interpreter.raiseFunctionClauseError("erlang", "get_alloc_info", 2, [
+          boxedKind,
+          asked,
+        ]);
+      }
+
+      const allocators = isList ? asked : Type.list([asked]);
+
+      const answers = Erlang["_allocator_info/2"](kind, allocators)?.map(
+        ([allocator, info]) => [
+          allocator,
+          info === null
+            ? Type.boolean(false)
+            : Type.list([
+                Type.tuple([Type.atom("instance"), Type.integer(0), info]),
+              ]),
+        ],
       );
+
+      if (!answers) {
+        Interpreter.raiseBifError(
+          "badarg",
+          "erlang",
+          "system_info",
+          [Type.tuple([boxedKind, ERTS.uniqueReference(), allocators])],
+          undefined,
+          null,
+          {function: "get_alloc_info", arityOrArgs: 2},
+        );
+      }
+
+      return isList ? Type.keywordList(answers) : answers[0][1];
+    }
+
+    // The answer comes in a message. On the BEAM each thread with allocators sends one, and here only the
+    // one scheduler does, which has the ID 1 (see :erts_internal.no_aux_work_threads/0).
+    for (const kind of ["allocator", "allocator_sizes", "memory_internal"]) {
+      if (!Type.isRecordTuple(item, kind, 3)) {
+        continue;
+      }
+
+      const [_kind, ref, allocators] = Type.tupleToArray(item);
+
+      const answers =
+        Type.isReference(ref) &&
+        ERTS.nodeTable.isLocal(ref.node, ref.creation) &&
+        Erlang["_allocator_info/2"](kind, allocators);
+
+      if (answers) {
+        const entries = answers.map(([allocator, info]) =>
+          Type.tuple(
+            info === null
+              ? [allocator, Type.boolean(false)]
+              : [allocator, Type.integer(0), info],
+          ),
+        );
+
+        Interpreter.scheduler().send(
+          Erlang["self/0"](),
+          Type.tuple([ref, Type.integer(1), Type.list(entries)]),
+        );
+
+        return Type.boolean(true);
+      }
     }
 
     if (Type.isRecordTuple(item, "cpu_topology", 2)) {
@@ -10564,6 +11113,24 @@ const Erlang = {
       }
     }
 
+    // The rest of the memory_checker tuples raise, as on a BEAM without a memory checker, which
+    // test_server:memory_checker/0 counts on.
+    if (Type.isRecordTuple(item, "memory_checker", 2)) {
+      const action = Type.tupleGet(item, 1);
+
+      if (Interpreter.isStrictlyEqual(action, Type.atom("test_leak"))) {
+        return Type.atom("ok");
+      }
+
+      if (Interpreter.isStrictlyEqual(action, Type.atom("test_overflow"))) {
+        raiseNotImplemented("{:memory_checker, :test_overflow}");
+      }
+    }
+
+    if (Type.isRecordTuple(item, "internal_cpu_topology", 2)) {
+      raiseNotImplemented("{:internal_cpu_topology, _}");
+    }
+
     // In bytes, like the wordsize item. Both sizes are the same on a 64-bit BEAM.
     if (Type.isRecordTuple(item, "wordsize", 2)) {
       const kind = Type.tupleGet(item, 1);
@@ -10579,7 +11146,7 @@ const Erlang = {
     Interpreter.raiseBifError("badarg", "erlang", "system_info", [item]);
   },
   // End system_info/1
-  // Deps: [:erlang._heap_sizes/0]
+  // Deps: [:erlang._alloc_util_allocators/0, :erlang._allocator_info/2, :erlang._heap_sizes/0, :erlang._system_info_report/1, :erlang.self/0]
 
   // Start system_time/0
   // See: docs/erlang_time_functions_porting_strategy.md

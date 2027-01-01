@@ -113,6 +113,17 @@ describe("Type", () => {
     });
   });
 
+  it("atomCount()", () => {
+    const name = freshAtomName();
+    const count = Type.atomCount();
+
+    Type.atom(name);
+    assert.strictEqual(Type.atomCount(), count + 1);
+
+    Type.atom(name);
+    assert.strictEqual(Type.atomCount(), count + 1);
+  });
+
   describe("atomText()", () => {
     it("atom", () => {
       assert.equal(Type.atomText(Type.atom("abc")), "abc");
@@ -466,7 +477,6 @@ describe("Type", () => {
         capturedModule: null,
         context: {module: module, vars: {}},
         name: "-my_fun/1-fun-0-",
-        asyncLambda: null,
         env: env,
         index: 2,
         lambda: lambda,
@@ -510,32 +520,11 @@ describe("Type", () => {
 
       assert.strictEqual(result.oldIndex, 9);
     });
-
-    it("with an async lambda", () => {
-      const asyncLambda = async (x, y, z) => Type.tuple([x, y, z]);
-
-      const result = Type.compiledFunction(
-        module,
-        "-my_fun/1-fun-0-",
-        1,
-        2,
-        12345,
-        env,
-        lambda,
-        null,
-        null,
-        asyncLambda,
-      );
-
-      assert.strictEqual(result.asyncLambda, asyncLambda);
-      assert.strictEqual(result.lambda, lambda);
-    });
   });
 
   describe("compiledFunctionOf()", () => {
     const newUniq = Type.bitstring("0123456789abcdef");
     const lambda = (x, y, z) => Type.tuple([x, y, z]);
-    const asyncLambda = async (x, y, z) => Type.tuple([x, y, z]);
     const name = "-my_fun/1-fun-0-";
     const env = [Type.integer(1), Type.atom("a")];
 
@@ -571,26 +560,6 @@ describe("Type", () => {
 
     it("with env", () => {
       assertSameFun(define(newUniq), [env], 1, [env, lambda, newUniq]);
-    });
-
-    it("with an async lambda and without env", () => {
-      assertSameFun(define(newUniq), [[], asyncLambda], 3, [
-        [],
-        lambda,
-        newUniq,
-        null,
-        asyncLambda,
-      ]);
-    });
-
-    it("with an async lambda and env", () => {
-      assertSameFun(define(newUniq), [env, asyncLambda], 1, [
-        env,
-        lambda,
-        newUniq,
-        null,
-        asyncLambda,
-      ]);
     });
 
     it("without new uniq", () => {

@@ -10,8 +10,7 @@ defmodule Hologram.Conformance.ERTS.ReceiveSuiteTest do
       not_run: [
         {"has two processes give each other work without end, which blocks the page until " <>
            "the client can interrupt them (#2311)", [:erl_1199]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

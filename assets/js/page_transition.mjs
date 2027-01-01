@@ -75,7 +75,7 @@ export default class PageTransition {
     $.isPageShown = false;
   }
 
-  // Puts the page the server described on screen, before any of that page's own code has arrived.
+  // Puts the page the server described on screen, without waiting for that page's own code.
   //
   // The payload carries the render the server performed, so patching it into the document shows
   // the page a round trip after it was asked for, rather than a round trip plus a bundle plus a
@@ -88,9 +88,10 @@ export default class PageTransition {
   // document. The mount data isn't among them: it comes beside the tree, as payload fields. The
   // page's own bundle is the exception, taken out by #dropPageBundleScript.
   //
-  // A page this client has already run needs no bundle at all, so it mounts as soon as the patch
-  // is done. Otherwise the bundle is fetched, and running it announces the page is ready to
-  // mount.
+  // A page this client has already run needs no bundle at all, and one whose bundle the tab has from
+  // another build has it defined again before the patch (see PageCode.requestPageBundle), so either
+  // mounts as soon as the patch is done, unless it waits for a chunk. Otherwise the bundle is
+  // fetched, and running it announces the page is ready to mount.
   static show(payload) {
     // What an earlier page buffered and never got to dispatch belongs to that page, and that
     // page is being left too. The buffer predates stamping - a document load fills it before the
@@ -135,8 +136,15 @@ export default class PageTransition {
 
     $.#patchIn(payload, pageModule);
 
-    // A page whose code the tab holds mounts now. The mount of any other waits for its bundle to
-    // announce itself.
+    // A script the page needs was defined again above and raised, which ended the navigation (see
+    // PageCode.handleScriptFailure). A mount registered now would run once a later request of the
+    // script has it loaded after all, on an epoch that is dead.
+    if (PageEpochs.isLeft(PageEpochs.domEpoch)) {
+      return;
+    }
+
+    // A page whose code the tab holds mounts now. The mount of any other waits for its scripts to
+    // announce themselves.
     PageMount.mountWhenReady(isPageModuleRegistered);
   }
 
@@ -194,7 +202,8 @@ export default class PageTransition {
   static #requireCode(payload, pageModule, isPageModuleRegistered) {
     // The fetch is started before the patch, which is local work, so the network has a head start
     // on it. Nothing the bundle does can run before the patch is done, since it cannot execute
-    // until this frame's work ends.
+    // until this frame's work ends. Code the tab has from another build is defined again right here,
+    // with nothing to fetch (see PageCode.outdateScripts).
     //
     // The mount waits for the page's bundle, unless the tab holds the page's code already, and for
     // the chunks the page needs: the ones it preloads and the ones its state holds values for.
@@ -207,7 +216,7 @@ export default class PageTransition {
       PageCode.requestPageBundle(pageModule, payload.pageDigest);
     }
 
-    PageCode.requestChunks(chunkDigests);
+    PageCode.requestPageChunks(chunkDigests);
   }
 }
 

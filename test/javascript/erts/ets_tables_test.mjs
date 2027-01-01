@@ -198,6 +198,27 @@ describe("EtsTables", () => {
     });
   });
 
+  describe("count()", () => {
+    it("the tables of every process, until they are deleted", () => {
+      assert.strictEqual(EtsTables.count(), 0);
+
+      const table = create();
+      createNamed();
+      runInProcess(() => create({protection: "private"}));
+      assert.strictEqual(EtsTables.count(), 3);
+
+      EtsTables.delete(table);
+      assert.strictEqual(EtsTables.count(), 2);
+    });
+
+    it("elixir_config once it's made", () => {
+      assert.strictEqual(EtsTables.count(), 0);
+
+      EtsTables.whereis(elixirConfig);
+      assert.strictEqual(EtsTables.count(), 1);
+    });
+  });
+
   describe("create()", () => {
     it("named table", () => {
       const table = createNamed({

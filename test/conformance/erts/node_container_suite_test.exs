@@ -19,10 +19,10 @@ defmodule Hologram.Conformance.ERTS.NodeContainerSuiteTest do
         {"lists the processes, which the client can't do yet (#2312)", [:ref_eq]},
         {"looks at the BEAM's internal state, which the client doesn't have",
          [:ets_refc, :magic_ref, :match_spec_refc, :pid_wrap, :port_wrap, :timer_refc]},
-        {"asks for system info that the client doesn't have yet (#3234)",
-         [:node_table_gc, :unique_pid]}
-      ],
-      own_process: true
+        {"expects a node that nothing refers to any more to leave the known nodes, which the " <>
+           "client never does, and past that looks at the BEAM's internal state, which the " <>
+           "client doesn't have", [:node_table_gc]}
+      ]
     )
   end
 end

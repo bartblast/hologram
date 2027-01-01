@@ -3,7 +3,6 @@
 import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
-import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -60,7 +59,6 @@ describe("LiveReload", () => {
     });
 
     it("a page rebuilt under the digest the tab loaded it under", () => {
-      sinon.stub(Interpreter, "releaseScriptCopies");
       LiveReload.recordPageBundle(pageModule, "digest-1");
 
       LiveReload.releasePages(["Elixir.MyApp.Page1"]);
@@ -115,41 +113,21 @@ describe("LiveReload", () => {
   });
 
   describe("releasePages()", () => {
-    it("lets go of the waiting copies of the rebuilt pages it holds", () => {
-      const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
-
+    it("releases the rebuilt pages it holds", () => {
       LiveReload.pageBundleDigests.set("Elixir.MyApp.Page2", "page2_digest");
       LiveReload.pageBundleDigests.set("Elixir.MyApp.Page4", "page4_digest");
 
       LiveReload.releasePages(["Elixir.MyApp.Page2", "Elixir.MyApp.Page3"]);
 
-      sinon.assert.calledOnceWithExactly(releaseStub, "page2_digest");
       assert.deepStrictEqual(
         LiveReload.releasedPages,
         new Set(["Elixir.MyApp.Page2"]),
       );
     });
 
-    it("lets go of the waiting copies of every script it asked for a rebuilt page, mounted or not", () => {
-      const releaseStub = sinon.stub(Interpreter, "releaseScriptCopies");
-      const page2 = Type.atom("Elixir.MyApp.Page2");
-
-      LiveReload.recordPageBundleRequest(page2, "page2_digest_a");
-      LiveReload.recordPageBundleRequest(page2, "page2_digest_b");
-      LiveReload.recordPageBundle(page2, "page2_digest_b");
-
-      LiveReload.releasePages(["Elixir.MyApp.Page2"]);
-
-      assert.deepStrictEqual(
-        releaseStub.args.map(([digest]) => digest).sort(),
-        ["page2_digest_a", "page2_digest_b"],
-      );
-    });
-
-    it("has the workers let go of the same scripts", () => {
+    it("releases every script it asked for a rebuilt page in the workers, mounted or not", () => {
       const releaseScripts = sinon.spy();
       ERTS.workerPool = {releaseScripts: releaseScripts};
-      sinon.stub(Interpreter, "releaseScriptCopies");
 
       const page2 = Type.atom("Elixir.MyApp.Page2");
       LiveReload.recordPageBundleRequest(page2, "page2_digest_a");

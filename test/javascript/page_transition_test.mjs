@@ -1150,6 +1150,117 @@ describe("PageTransition", () => {
       assert.isNotNull(chunkScript("BBBBBBBB"));
     });
 
+    it("are defined again before the patch when the tab has them from another build, with the page's bundle first", async () => {
+      const events = [];
+
+      const patchStub = sinon
+        .stub(PageRender, "patch")
+        .callsFake(() => events.push("patch"));
+
+      globalThis.Hologram.pendingScripts = [
+        "AAAAAAAA",
+        "BBBBBBBB",
+        "chunks-10",
+      ].map((digest) => ({define: () => events.push(digest), digest: digest}));
+
+      try {
+        PageCode.defineLoadedScripts();
+        PageCode.outdateScripts();
+        events.length = 0;
+
+        // The mount isn't this test's matter.
+        const mountStub = sinon.stub(PageMount, "mountWhenReady");
+
+        try {
+          await Navigation.loadNewPage(
+            "/target",
+            payloadWithChunks("chunks-10", ["AAAAAAAA"]),
+          );
+        } finally {
+          mountStub.restore();
+        }
+
+        assert.deepStrictEqual(events, ["chunks-10", "AAAAAAAA", "patch"]);
+        assert.isNull(bundleScript("chunks-10"));
+        assert.isNull(chunkScript("AAAAAAAA"));
+      } finally {
+        patchStub.restore();
+        ScriptRegistry.defineFunctions.clear();
+        ScriptRegistry.neededDigests.clear();
+        ScriptRegistry.outdatedDigests.clear();
+        delete globalThis.Hologram.pendingScripts;
+      }
+    });
+
+    for (const raisingDigest of ["AAAAAAAA", "chunks-11"]) {
+      const script = raisingDigest === "AAAAAAAA" ? "one" : "the page's bundle";
+
+      it(`end the navigation for good when ${script} raises as it's defined again`, async () => {
+        const defineError = new Error("my_error");
+        const errors = [];
+        const mountStub = sinon.stub(PageMount, "mountWhenReady");
+        const patchSpy = sinon.spy(PageRender, "patch");
+        const originalQueueMicrotask = globalThis.queueMicrotask;
+
+        const announce = (digest, define = () => null) => {
+          globalThis.Hologram.pendingScripts = [
+            {define: define, digest: digest},
+          ];
+
+          PageCode.defineLoadedScripts();
+        };
+
+        // Only what the definitions raise is held back.
+        globalThis.queueMicrotask = (callback) =>
+          originalQueueMicrotask(() => {
+            try {
+              callback();
+            } catch (error) {
+              errors.push(error);
+            }
+          });
+
+        try {
+          for (const digest of ["AAAAAAAA", "chunks-11"]) {
+            const define = sinon.stub();
+
+            if (digest === raisingDigest) {
+              define.onSecondCall().throws(defineError);
+            }
+
+            announce(digest, define);
+          }
+
+          PageCode.outdateScripts();
+
+          await Navigation.loadNewPage(
+            "/target",
+            payloadWithChunks("chunks-11", ["AAAAAAAA"]),
+          );
+
+          await waitForEventLoop();
+
+          assert.include(errors, defineError);
+          assert.isTrue(ScriptRegistry.hasFailed([raisingDigest]));
+          assert.isNull(chunkScript("AAAAAAAA"));
+          assert.isNull(bundleScript("chunks-11"));
+          assert.isTrue(PageEpochs.isLeft(PageEpochs.latest()));
+
+          // The page is on screen, like one whose script fails to load.
+          sinon.assert.calledOnce(patchSpy);
+          sinon.assert.notCalled(mountStub);
+        } finally {
+          globalThis.queueMicrotask = originalQueueMicrotask;
+          mountStub.restore();
+          patchSpy.restore();
+          ScriptRegistry.defineFunctions.clear();
+          ScriptRegistry.neededDigests.clear();
+          ScriptRegistry.outdatedDigests.clear();
+          delete globalThis.Hologram.pendingScripts;
+        }
+      });
+    }
+
     it("hold the mount with the page's bundle until all have announced themselves", async () => {
       ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
 

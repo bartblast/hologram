@@ -12,8 +12,7 @@ defmodule Hologram.Conformance.ERTS.GcSuiteTest do
       not_run: [
         {"waits for the BEAM to end a process whose heap is over its limit, which the " <>
            "client can't do yet (#2710)", [:max_heap_size_large_hfrag]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

@@ -18,10 +18,11 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.ServerOnlyFunctions
   alias Hologram.Reflection
 
-  # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
-  # what the walk that grows it reached (see build_reach/2). The Erlang info PLT holds the entry (see
-  # Hologram.Compiler.CompiledErlang.info/3) of every Erlang module the walk reached. With no such
-  # PLT the walk asks for no Erlang module. Elixir modules are built from their BEAM files too, and
+  # The agent holds the graph, the modules whose definitions were built into it (see modules/1), what
+  # the walk that grows it reached (see build_reach/2), and the functions that each built module with an
+  # undefined function handler exports (see handler_edges/2). The Erlang info PLT holds the
+  # entry (see Hologram.Compiler.CompiledErlang.info/3) of every Erlang module the walk reached. With no
+  # such PLT the walk asks for no Erlang module. Elixir modules are built from their BEAM files too, and
   # have entries in the same PLT. pausable_execution? is the setting (see
   # Hologram.pausable_execution?/0) the graph is built with, since only then code that names a server
   # started on demand, the dynamic calls of OTP's servers, the modules with OTP callbacks (see
@@ -216,7 +217,7 @@ defmodule Hologram.Compiler.CallGraph do
   # <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`, nothing printed meaning 0). It isn't enough
   # for data a compile reads from the dump before it rebuilds it, like the Erlang infos: a checkout
   # built from an earlier commit of the same branch would raise on every compile.
-  @dump_version 15
+  @dump_version 20
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -413,10 +414,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
     {{:auth, :start_link, 0}, {:auth, :init, 1}},
     {{:auth, :start_link, 0}, {:auth, :terminate, 2}},
-    {{:elixir_config, :get_and_put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
-    {{:elixir_config, :put, 2}, {:hologram_kernel, :start_elixir_config, 1}},
-    {{:elixir_config, :serial, 1}, {:hologram_kernel, :start_elixir_config, 1}},
-    {{:elixir_config, :update, 2}, {:hologram_kernel, :start_elixir_config, 1}},
+    {{:elixir_config, :get_and_put, 2}, {:hologram_kernel, :start_elixir_config, 0}},
+    {{:elixir_config, :put, 2}, {:hologram_kernel, :start_elixir_config, 0}},
+    {{:elixir_config, :serial, 1}, {:hologram_kernel, :start_elixir_config, 0}},
+    {{:elixir_config, :update, 2}, {:hologram_kernel, :start_elixir_config, 0}},
     {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
@@ -452,11 +453,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_info, 2}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
-    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_call, 3}},
-    {{:hologram_kernel, :start_elixir_config, 1}, {:elixir_config, :handle_cast, 2}},
-    {{:hologram_kernel, :start_elixir_config, 1}, {:gen_server, :enter_loop, 4}},
-    {{:hologram_kernel, :start_erl_signal_server, 1}, {:gen_event, :init_it, 6}},
-    {{:hologram_kernel, :start_kernel_sup, 1}, {:hologram_kernel, :run, 0}},
+    {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_call, 3}},
+    {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_cast, 2}},
+    {{:hologram_kernel, :start_elixir_config, 0}, {:gen_server, :enter_loop, 4}},
+    {{:hologram_kernel, :start_erl_signal_server, 0}, {:gen_event, :init_it, 6}},
+    {{:hologram_kernel, :start_global_name_server, 0}, {:hologram_global_name_server, :run, 0}},
+    {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_info, 2}},
@@ -695,6 +697,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_unicode_error, 2}},
     {{:erlang, :_adler32_iodata, 2}, {:erlang, :_iolist_chunks, 2}},
     {{:erlang, :_adler32_iodata, 2}, {:zlib, :_adler32, 2}},
+    {{:erlang, :_allocator_info, 2}, {:erlang, :_alloc_util_allocators, 0}},
     {{:erlang, :_decode_external_term, 3}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :_decode_external_term, 3}, {:erlang, :_text_to_float, 1}},
     {{:erlang, :_decode_external_term, 3}, {:zlib, :_inflate, 2}},
@@ -821,7 +824,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :system_flag, 2}, {:erlang, :format_cpu_topology, 1}},
     {{:erlang, :system_flag, 2}, {:erlang, :self, 0}},
     {{:erlang, :system_flag, 2}, {:erlang, :set_cpu_topology, 1}},
+    {{:erlang, :system_info, 1}, {:erlang, :_alloc_util_allocators, 0}},
+    {{:erlang, :system_info, 1}, {:erlang, :_allocator_info, 2}},
     {{:erlang, :system_info, 1}, {:erlang, :_heap_sizes, 0}},
+    {{:erlang, :system_info, 1}, {:erlang, :_system_info_report, 1}},
+    {{:erlang, :system_info, 1}, {:erlang, :self, 0}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},
     {{:erlang, :term_to_binary, 1}, {:erlang, :_encode_external_term, 2}},
@@ -843,6 +850,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :unregister, 1}, {:io, :put_chars, 2}},
+    {{:error_handler, :_raise_undef, 1}, {:erlang, :raise, 3}},
+    {{:error_handler, :raise_undef_exception, 3}, {:error_handler, :_raise_undef, 1}},
+    {{:error_handler, :undefined_function, 3}, {:code, :ensure_loaded, 1}},
+    {{:error_handler, :undefined_function, 3}, {:erlang, :function_exported, 3}},
+    {{:error_handler, :undefined_function, 3}, {:erlang, :length, 1}},
+    {{:error_handler, :undefined_function, 3}, {:error_handler, :raise_undef_exception, 3}},
+    {{:error_handler, :undefined_lambda, 3}, {:code, :ensure_loaded, 1}},
+    {{:error_handler, :undefined_lambda, 3}, {:erlang, :apply, 2}},
+    {{:error_handler, :undefined_lambda, 3}, {:error_handler, :_raise_undef, 1}},
     {{:erts_debug, :_term_words, 2}, {:erlang, :_fun_identity, 1}},
     {{:erts_debug, :flat_size, 1}, {:erts_debug, :_term_words, 2}},
     {{:erts_debug, :size, 1}, {:erts_debug, :_term_words, 2}},
@@ -995,9 +1011,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :read_link_info, 1}, {:file, :_read_info, 3}},
     {{:file, :read_link_info, 2}, {:file, :_read_info, 3}},
     {{:file, :set_cwd, 1}, {:file, :_with_path, 2}},
+    {{:global, :del_lock, 2}, {:global, :_for_client_node, 4}},
     {{:global, :re_register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:logger, :log, 3}},
+    {{:global, :set_lock_on_nodes, 2}, {:global, :_for_client_node, 4}},
+    {{:global, :set_lock_on_nodes, 2}, {:lists, :member, 2}},
     {{:io, :_format_ansi_fragment, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
@@ -1083,40 +1102,18 @@ defmodule Hologram.Compiler.CallGraph do
                        arity <- 1..3,
                        do: {{:io, function, arity}, {:erl_stdlib_errors, :_check_io_format, 3}}
 
-  # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
-  # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
-  # callbacks. Waiting code calls it, so a callback that awaits a task is waited for, and it's
-  # rendered right after the port wherever the port is. An async version calls nothing but what the
-  # port calls and the async versions of those, so it has no "Deps" comment of its own.
-  # :file.format_error/1 calls a callback too, but has no async version (see
-  # @pausable_ported_erlang_mfas).
-  @async_ported_erlang_mfas [
+  # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback
+  # can wait for a message. All but :erlang.apply/2 have a block in the scheduler, which lets the
+  # callback wait in pausable code (see Hologram.Compiler.Bytecode.Instructions.Calls).
+  @pausable_ported_erlang_mfas [
     # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
     # Stays a port because pausable code doesn't go through it.
-    {:erlang, :apply, 2}
+    {:erlang, :apply, 2},
+    {:error_handler, :undefined_function, 3},
+    {:error_handler, :undefined_lambda, 3},
+    {:file, :format_error, 1}
   ]
-
-  # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback can
-  # wait for a message. The ones without an async version have a block in the scheduler, which lets the
-  # callback wait in pausable code (see Hologram.Compiler.Bytecode.Instructions.Calls).
-  @pausable_ported_erlang_mfas [{:file, :format_error, 1} | @async_ported_erlang_mfas]
-
-  # Manually ported Elixir functions (see @manually_ported_elixir_mfas) that call callbacks. Each has a
-  # waiting version in its JS file, keyed "<fun>@async/<arity>", which awaits what it calls. Waiting
-  # code calls it, so a callback that awaits a task is waited for, and it's registered together with
-  # the port (see PortedFunctions in assets/js/ported_functions.mjs). It calls the waiting versions of
-  # the compiled functions the port calls, so those have to be in @ported_option_edges, which the walks
-  # that list the waiting functions and copies follow (see list_async_copy_mfas/2).
-  @async_manually_ported_elixir_mfas [{String, :replace, 3}]
-
-  # The vertex a function has an edge to when it can call a callback itself: its body calls an
-  # anonymous function or makes a remote call it can pass a callback to on a module only known at
-  # runtime, or it's one of @pausable_ported_erlang_mfas. A function that reaches it can end up calling
-  # a callback, so it's the only kind that needs a waiting copy (see list_async_copy_mfas/2). It's
-  # shaped like an MFA so walks that skip module vertices (opaque_vertex?: &is_atom/1) still reach
-  # it, and of a module that doesn't exist, so no listing of the functions to bundle keeps it.
-  @callback_call_vertex {:"$callback_call", :call, 0}
 
   # See otp_vertex/1 and server_vertex/1.
   @otp_function :"$otp"
@@ -1136,12 +1133,6 @@ defmodule Hologram.Compiler.CallGraph do
     {:syntax_colors, {:io, :_format_ansi_fragment, 1}}
   ]
 
-  # The option vertices of the rules in @ported_option_edges, with the function they lead to.
-  @ported_option_vertices for {rule, mfa} <- @ported_option_edges,
-                              module <- [@option_module, @option_by_name_module],
-                              into: %{},
-                              do: {{module, rule, 0}, mfa}
-
   # The ported functions that use the class for the client's files (see file_system.mjs), directly
   # or through a helper. A page or a chunk that holds one loads the script with the class (see
   # Hologram.Compiler.put_file_system_chunk/1).
@@ -1158,11 +1149,9 @@ defmodule Hologram.Compiler.CallGraph do
   ]
 
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
-  # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). A port here
-  # that calls no callback has no edge to @callback_call_vertex, and none has an async version: in
-  # waiting code, which doesn't run on the scheduler, a call of one raises. The compiler registers
-  # the Erlang ones with Interpreter.defineWaitingPort(). The JS file that registers an Elixir one
-  # has to call it itself.
+  # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). In code that
+  # can't wait, a call of one raises. The compiler registers the Erlang ones with
+  # Interpreter.defineWaitingPort(). The JS file that registers an Elixir one has to call it itself.
   @waiting_ported_mfas [{:file, :altname, 1} | @file_system_mfas]
 
   # These functions are transpiled manually for at least one of the following reasons:
@@ -1417,7 +1406,7 @@ defmodule Hologram.Compiler.CallGraph do
     interpreter_class: [
       {Enum, :to_list, 1},
       {Macro, :inspect_atom, 3},
-      # Interpreter.applySync, the apply/3 of compiled code outside waiting code.
+      # Interpreter.applySync, the apply/3 of compiled code for a function that can't pause.
       {:erlang, :apply, 3},
       {:erlang, :error, 1},
       {:erlang, :hd, 1},
@@ -1715,21 +1704,23 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Adds an edge between two vertices in the call graph.
-  Automatically adds vertices if they don't exist.
+  Automatically adds vertices if they don't exist, and the edge to the undefined function handler of
+  the second vertex's module when it needs one (see `build_beam_module/4`).
   """
   @spec add_edge(t, vertex, vertex) :: t
   def add_edge(%{pid: pid} = call_graph, from_vertex, to_vertex) do
-    update_graph(pid, &Digraph.add_edge(&1, from_vertex, to_vertex))
+    Agent.update(pid, &put_edges(&1, [{from_vertex, to_vertex}]), :infinity)
     call_graph
   end
 
   @doc """
   Adds multiple edges to the call graph.
-  Automatically adds vertices if they don't exist.
+  Automatically adds vertices if they don't exist, and the edges to undefined function handlers as
+  `add_edge/3` does.
   """
   @spec add_edges(t, [edge]) :: t
   def add_edges(%{pid: pid} = call_graph, edges) do
-    update_graph(pid, &Digraph.add_edges(&1, edges))
+    Agent.update(pid, &put_edges(&1, edges), :infinity)
     call_graph
   end
 
@@ -1741,9 +1732,7 @@ defmodule Hologram.Compiler.CallGraph do
   client-runtime mechanisms (e.g. error message derivation),
   edges from the functions of IO.ANSI and the private port that return escape codes to the port that
   shows them in the browser's console, edges from the functions of :io that take
-  a format to the port that explains their errors, an edge from each ported
-  Erlang function that calls callbacks to the callback call vertex (see
-  `callback_call_vertex/0`), an edge from each rule's by-name vertex to its
+  a format to the port that explains their errors, an edge from each rule's by-name vertex to its
   option vertex (see `option_by_name_vertex/1`), and an edge from the option vertex
   of a rule for a manually ported Elixir function to what the port calls only for
   the args the rule looks for. With pausable execution on, also
@@ -1766,7 +1755,6 @@ defmodule Hologram.Compiler.CallGraph do
     client_runtime_edges =
       Enum.flat_map(@edges_used_by_client_runtime, fn {_mechanism, edges} -> edges end)
 
-    callback_call_edges = Enum.map(@pausable_ported_erlang_mfas, &{&1, @callback_call_vertex})
     otp_server_edges = if call_graph.pausable_execution?, do: @otp_server_edges, else: []
 
     pausable_execution_edges =
@@ -1790,7 +1778,6 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)
       |> Digraph.add_edges(@io_format_edges)
-      |> Digraph.add_edges(callback_call_edges)
       |> Digraph.add_edges(option_edges)
       |> Digraph.add_edges(otp_server_edges)
       |> Digraph.add_edges(pausable_execution_edges)
@@ -1877,10 +1864,8 @@ defmodule Hologram.Compiler.CallGraph do
   module's own facts (`__info__/1`, `module_info/0,1`, `behaviour_info/1`).
 
   An Elixir module is also recorded as built (see `modules/1`), with the edges of its module vertex,
-  and every compiled function of it has a vertex, even one that calls nothing. A protocol's functions
-  get no edge to the callback call vertex: they dispatch with a remote call on the implementation
-  module, but their edges to the implementations already lead to the ones that call callbacks. When
-  its BEAM file is gone (the info's digest is `:missing`), the module is neither recorded nor given
+  and every compiled function of it has a vertex, even one that calls nothing. When its BEAM file is
+  gone (the info's digest is `{:missing, functions}`), the module is neither recorded nor given
   module vertex edges.
 
   A function that can need the code only some option values need has an edge to the option vertex of
@@ -1901,6 +1886,12 @@ defmodule Hologram.Compiler.CallGraph do
   `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the info can miss one. An Erlang
   module has only the ones in its info.
 
+  When the module exports `$handle_undefined_function/2`, each vertex of a function it doesn't export
+  gets an edge to that handler, which the BEAM runs when such a function is called by the module's name.
+  A private function that only its own module calls gets it too, though a local call never runs the
+  handler: this way the edges don't depend on which other code is in the graph. The callers can be
+  built before or after the module, so an edge added later gives its target the edge to the handler too.
+
   With client stacktraces on, each compiled function also gets an edge to every function the guards and
   the segment sizes in the params of its IR clauses call. The clause heads are rendered next to the
   compiled code, for the attempted clauses of an error report, and they call ports where the compiled
@@ -1915,14 +1906,24 @@ defmodule Hologram.Compiler.CallGraph do
     if Reflection.alias?(module) do
       build_elixir_beam_module(call_graph, module, info, module_def)
     else
-      call_edges = beam_call_edges(call_graph, module, info, false)
+      call_edges = beam_call_edges(call_graph, module, info)
 
       callback_edges =
         if call_graph.pausable_execution?,
           do: otp_callback_edges(otp_vertex(module), info.otp_callbacks),
           else: []
 
-      add_edges(call_graph, call_edges ++ callback_edges)
+      # Taken out first: the function is copied to the agent with what it holds.
+      handler_exports = CompiledErlang.undefined_handler_exports(info)
+
+      # One message with everything, since each change waits for the agent.
+      Agent.update(
+        call_graph.pid,
+        &put_module_edges(&1, module, call_edges ++ callback_edges, handler_exports),
+        :infinity
+      )
+
+      call_graph
     end
   end
 
@@ -2044,12 +2045,12 @@ defmodule Hologram.Compiler.CallGraph do
 
   Both walks follow the graph without the manually ported Elixir functions (see
   remove_manually_ported_mfas/1), which the listings are made on, so a module only the Elixir body of
-  a port calls is not built. The graph itself keeps the ports, since list_async_mfas/1 and list_callers/2
-  need them. The walk of the client code also stops at the functions that run only on the server (see
-  server_only_mfas/1), since a call to one raises in the browser, so what such a function calls is built
-  only when other code reaches it. Client code that reaches one of the graph's own server-only functions
-  doesn't get its module built either. The module of one of server_only_mfas/0 is built as that of any
-  reached function.
+  a port calls is not built. The graph itself keeps the ports, since list_callers/2 needs them. The
+  walk of the client code also stops at the functions that run only on the server (see
+  server_only_mfas/1), since a call to one raises in the browser, so what such a function calls is
+  built only when other code reaches it. Client code that reaches one of the graph's own server-only
+  functions doesn't get its module built either. The module of one of server_only_mfas/0 is built as
+  that of any reached function.
 
   It runs in rounds: a round walks the graph as it is, and the reached functions and module
   vertices of modules the graph holds no definition of, which the module info PLT knows, are what
@@ -2058,7 +2059,9 @@ defmodule Hologram.Compiler.CallGraph do
   can reach.
 
   With an Erlang info PLT on the call graph, a round also asks for the Erlang module of every reached
-  function the PLT has no entry for, hand-ported functions and modules with no BEAM file included.
+  function the PLT has no entry for, hand-ported functions and modules with no BEAM file included. So
+  is the Elixir module of a reached function that the module info PLT has no entry for, so that its
+  entry says whether the module is missing.
   `build_modules` must put the entry in the PLT, or the next round asks again.
 
   Every call walks from an empty reach, whatever the graph already holds: the entries are the
@@ -2084,18 +2087,19 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns a clone of the given call graph, with its modules. The clone starts with nothing reached
-  (see build_reach/2): it is a graph to list from, not one to grow.
+  Returns a clone of the given call graph, with its modules and their undefined function handlers. The
+  clone starts with nothing reached (see build_reach/2): it is a graph to list from, not one to grow.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/clone_1/README.md
   """
   @spec clone(t, T.opts()) :: t
   def clone(%{pid: pid} = call_graph, opts \\ []) do
-    {graph, modules} = Agent.get(pid, &{&1.graph, &1.modules}, :infinity)
+    state = Agent.get(pid, &Map.delete(&1, :reach), :infinity)
 
     opts
-    |> Keyword.put(:graph, graph)
-    |> Keyword.put(:modules, modules)
+    |> Keyword.put(:graph, state.graph)
+    |> Keyword.put(:modules, state.modules)
+    |> Keyword.put(:undefined_handlers, state.undefined_handlers)
     |> Keyword.put(:module_info_plt, call_graph.module_info_plt)
     |> Keyword.put(:erlang_info_plt, call_graph.erlang_info_plt)
     |> Keyword.put(:erlang_js_dir, call_graph.erlang_js_dir)
@@ -2228,117 +2232,6 @@ defmodule Hologram.Compiler.CallGraph do
         Map.update(acc, callee, [caller], &[caller | &1])
       end)
     end)
-  end
-
-  @doc """
-  Returns the MFAs that get a waiting copy: the Elixir functions and the Erlang functions compiled
-  from a BEAM file (by the call graph's Erlang info PLT, see `CompiledErlang.compiled?/2`) the given
-  async MFAs (see `list_async_mfas/1`) reach, so the ones code that waits can call, that can end up
-  calling a callback (they reach `callback_call_vertex/0`), except the async MFAs themselves, which
-  wait already, the manually ported Elixir functions (see `manually_ported_elixir_mfas/0`) and the
-  server-only functions (see `server_only_mfas/1`). A function that calls no callback, directly or
-  through what it calls, never gets a promise to wait for, so its plain version serves waiting code.
-  Protocol functions lead to their implementations, so a reached protocol's implementations are listed
-  too. Module vertices and OTP vertices aren't followed, as in `list_async_mfas/1`.
-
-  A hand-ported Erlang function gets no copy, and one without an async version (see
-  `async_ported_erlang_mfas/0`) stops the walk both ways: waiting code calls it the plain way, so it
-  neither waits for a callback it calls nor calls a copy. Without an Erlang info PLT no Erlang
-  function is compiled, so none is in the set.
-
-  Manually ported Elixir functions and server-only functions stop the walk both ways too: a port runs
-  its JavaScript, never its Elixir body, and a server-only function never runs in the browser. So what
-  only their bodies call gets no copy, and neither does a function that reaches a callback only
-  through one. A port with a waiting version (see `async_manually_ported_elixir_mfas/0`) waits
-  for the copies of what it calls, but only for some args. So a function that calls it with args that
-  can need them leads to them through the option vertex of the port's rule (see `option_vertex/1`), and
-  one that calls it with other args doesn't.
-
-  Code that builds errors and structs gets no copy and doesn't pass a callback call on to its
-  callers: the functions of exception modules (by the module info PLT's `exception?` flag) and of
-  `Exception`, every `__struct__/0,1`, and `Kernel.struct/1,2` and `Kernel.struct!/1,2`. They call
-  only callbacks of their own, never one that came from the app, so a callback call they seem to
-  reach comes from a call the graph can't see through.
-
-  Must be called on the original call graph before `remove_manually_ported_mfas/1`, like
-  `list_async_mfas/1`. The walk runs inside the call graph's agent, so the graph is not copied out.
-  """
-  @spec list_async_copy_mfas(t, MapSet.t(mfa)) :: MapSet.t(mfa)
-  def list_async_copy_mfas(call_graph, async_mfas) do
-    %{module_info_plt: module_info_plt, server_only_functions: server_only_functions} = call_graph
-    compiled_erlang_mfas = list_client_compiled_erlang_mfas(call_graph)
-
-    read_graph(
-      call_graph.pid,
-      &list_async_copy_mfas_in_graph(
-        &1,
-        async_mfas,
-        compiled_erlang_mfas,
-        module_info_plt,
-        server_only_functions
-      )
-    )
-  end
-
-  @doc """
-  Returns the part of the call graph waiting code calls through waiting code: the async MFAs and the
-  copy MFAs it holds, and the edges between them. A call from waiting code to any other function
-  runs that function's plain version, so nothing it calls needs a copy for it. A page's bundle
-  holds the copies its own waiting code reaches in it (see `Compiler.list_page_copy_mfas/3`).
-
-  Must be called on the graph the copy MFAs were listed on (see `list_async_copy_mfas/2`). The
-  walk runs inside the call graph's agent, and only the small graph it returns is copied out.
-  """
-  @spec build_waiting_graph(t, Hologram.Compiler.mfa_sets()) :: Digraph.t()
-  def build_waiting_graph(call_graph, mfa_sets) do
-    waiting_mfas = MapSet.union(mfa_sets.async_mfas, mfa_sets.copy_mfas)
-
-    read_graph(call_graph.pid, fn graph ->
-      present_mfas = Enum.filter(waiting_mfas, &Digraph.has_vertex?(graph, &1))
-
-      edges = Enum.flat_map(present_mfas, &waiting_edges(graph, &1, waiting_mfas))
-
-      Digraph.new()
-      |> Digraph.add_vertices(present_mfas)
-      |> Digraph.add_edges(edges)
-    end)
-  end
-
-  @doc """
-  Returns a MapSet of the MFAs that transitively call `Task.await/1`: Elixir functions and the
-  Erlang functions compiled from a BEAM file (by the call graph's Erlang info PLT, see
-  `CompiledErlang.compiled?/2`).
-
-  A hand-ported Erlang function awaits nothing on the client, so it's never in the set, and neither
-  is a function that reaches `Task.await/1` only through one. Without an Erlang info PLT no Erlang
-  function is compiled, so none is in the set.
-
-  Neither is a manually ported Elixir function other than `Task.await/1` itself (see
-  `manually_ported_elixir_mfas/0`), a server-only function (see `server_only_mfas/1`), or a function
-  that reaches `Task.await/1` only through one: the body of either never runs in the browser, and
-  no other port returns a promise of its own. A port with a waiting version (see
-  `async_manually_ported_elixir_mfas/0`) can return the promise of a compiled function it calls for
-  some args. So a function that calls it with such args is in the set when that function is: the walk
-  goes through the option vertex of the port's rule (see `option_vertex/1`), which isn't in the set.
-
-  A function that only names a module whose OTP callback awaits isn't in the set either (see
-  `otp_vertex/1`): OTP calls the callback, not that function.
-
-  Must be called on the original call graph before `remove_manually_ported_mfas/1`
-  strips the `Task.await/1` vertex.
-
-  The walk runs inside the call graph's agent, so the graph is not copied out. It cannot raise: it
-  is a traversal of the graph, and a raise inside the agent would take the kept graph down with it.
-  """
-  @spec list_async_mfas(t) :: MapSet.t(mfa)
-  def list_async_mfas(call_graph) do
-    %{server_only_functions: server_only_functions} = call_graph
-    compiled_erlang_mfas = list_client_compiled_erlang_mfas(call_graph)
-
-    read_graph(
-      call_graph.pid,
-      &list_async_mfas_in_graph(&1, compiled_erlang_mfas, server_only_functions)
-    )
   end
 
   @doc """
@@ -2652,10 +2545,10 @@ defmodule Hologram.Compiler.CallGraph do
   given modules included. The compile task uses it, before the graph is patched, to find the pages
   and components a change to those modules can affect: every way a page's bundle depends on a module
   is a path in the graph from a vertex of the page, or of a component it renders, to that module.
-  The exception is what changes through a protocol, since the walk stops at protocol functions: the
-  compile task finds the functions that start or stop waiting for a task, and the pages whose waiting
-  copies change, with checks of their own. Given no module, it returns the empty set without reading
-  the graph.
+  The exception is what's reached through a protocol, since the walk stops at protocol functions. An
+  implementation changes nothing in its protocol's callers: the dispatcher always counts as able to
+  pause (see `Hologram.Compiler.Bytecode.PauseTargets`). Given no module, it returns the empty set
+  without reading the graph.
 
   The walk runs inside the call graph's agent, so the graph is not copied out. It cannot raise: it
   is a traversal of the graph and reads of the module info PLT, and a raise inside the agent would
@@ -2992,28 +2885,6 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the list of manually ported Elixir MFAs that have a waiting version, which awaits their
-  callbacks.
-  """
-  @spec async_manually_ported_elixir_mfas :: [mfa]
-  def async_manually_ported_elixir_mfas, do: @async_manually_ported_elixir_mfas
-
-  @doc """
-  Returns the list of ported Erlang MFAs that have an async version, which awaits their callbacks.
-  """
-  @spec async_ported_erlang_mfas :: [mfa]
-  def async_ported_erlang_mfas, do: @async_ported_erlang_mfas
-
-  @doc """
-  Returns the vertex a function has an edge to when it can call a callback itself: when its body
-  calls an anonymous function or makes a remote call with arguments on a module only known at
-  runtime (other than a protocol's dispatch, which has edges to the implementations), and when it's
-  one of `pausable_ported_erlang_mfas/0`. It's shaped like an MFA, of a module that doesn't exist.
-  """
-  @spec callback_call_vertex :: mfa
-  def callback_call_vertex, do: @callback_call_vertex
-
-  @doc """
   Returns the vertex that makes the call an edge from the given vertex stands for: the calling
   function for a gated call (see `gated_call_vertex/3`), the vertex itself for any other.
   """
@@ -3187,8 +3058,8 @@ defmodule Hologram.Compiler.CallGraph do
   at runtime: the module's OTP callbacks (see `Hologram.Compiler.OtpBehaviours`) and, for an Elixir
   module, `child_spec/1`. It's shaped like an MFA, of a function no module defines. An Elixir module
   has the callbacks of the OTP behaviours it declares, like `GenServer`. An Erlang module has every
-  export that can be an OTP callback, whether it declares a behaviour or not, except that one without
-  `handle_sync_event/4` has the callbacks of `:gen_fsm` only when it declares that behaviour (see
+  export that can be an OTP callback, whether it declares a behaviour or not, except that some count only
+  when it exports a function that shows they are callbacks, or an undefined function handler (see
   `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
 
   An Elixir module's own vertex has an edge to it when the module has OTP callbacks, so a page that
@@ -3298,8 +3169,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the list of ported Erlang MFAs that call callbacks, so that a function that calls one can
-  pause: the ones of `async_ported_erlang_mfas/0`, and the ones with no async version, which have a
-  block in the scheduler.
+  pause.
   """
   @spec pausable_ported_erlang_mfas :: [mfa]
   def pausable_ported_erlang_mfas, do: @pausable_ported_erlang_mfas
@@ -3450,7 +3320,7 @@ defmodule Hologram.Compiler.CallGraph do
   walked the graph since it last changed. The modules kept are the ones those walks would ask for on an
   empty graph: those of the vertices either reached, client and server code apart, that need their
   module built, those of the walks' entries (the runtime's, the pages', the broadcast callers' and the
-  chunks'), and the struct types. The Elixir ones among them are modules the module info PLT knows.
+  chunks'), and the struct types.
 
   A module that isn't kept loses the edges from its vertices, its place among the graph's modules (see
   `modules/1`) and its entry in the Erlang info PLT, so a later walk that reaches it builds it again. A
@@ -3458,22 +3328,30 @@ defmodule Hologram.Compiler.CallGraph do
 
   A vertex without edges stays only when it's that of a function a kept module defines or of one of the
   runtime's entries (see `list_runtime_entry_mfas/0`). Others are left by removed code, which named a
-  module or called a function its module lacks.
+  module or called a function its module lacks. Such a function is dropped too when its only edge is the
+  one to its module's undefined function handler (see build_beam_module/4).
   """
   @spec prune(t, chunk_reach) :: [module]
-  def prune(%{pid: pid, erlang_info_plt: erlang_info_plt} = call_graph, chunk_reach) do
+  def prune(call_graph, chunk_reach) do
+    %{pid: pid, module_info_plt: module_info_plt, erlang_info_plt: erlang_info_plt} = call_graph
+
     info_modules = if erlang_info_plt, do: PLT.keys(erlang_info_plt), else: []
 
     dropped_modules =
       Agent.get_and_update(
         pid,
-        fn %{graph: graph, modules: modules, reach: reach} = state ->
+        fn state ->
+          %{graph: graph, modules: modules, reach: reach, undefined_handlers: handlers} = state
           live_modules = list_live_modules(call_graph, reach, chunk_reach)
           live_graph_modules = MapSet.intersection(modules, live_modules)
+
+          live_handlers =
+            Map.filter(handlers, fn {module, _exports} -> module in live_modules end)
 
           new_graph =
             graph
             |> remove_dead_edges(live_modules)
+            |> remove_uncalled_functions(live_handlers, module_info_plt, erlang_info_plt)
             |> remove_stray_vertices(live_graph_modules, erlang_info_plt)
 
           dropped_modules =
@@ -3483,7 +3361,14 @@ defmodule Hologram.Compiler.CallGraph do
             |> MapSet.difference(live_modules)
             |> MapSet.to_list()
 
-          {dropped_modules, %{state | graph: new_graph, modules: live_graph_modules}}
+          new_state = %{
+            state
+            | graph: new_graph,
+              modules: live_graph_modules,
+              undefined_handlers: live_handlers
+          }
+
+          {dropped_modules, new_state}
         end,
         :infinity
       )
@@ -3808,7 +3693,7 @@ defmodule Hologram.Compiler.CallGraph do
   Returns the vertex that leads to what OTP calls on the given Elixir module when code starts a server
   with it, makes a running one switch to it or hands `:sys` a system message with it, like a special
   process does: every export that can be an OTP callback, whether the module declares an OTP behaviour or
-  not, with the same exception for `:gen_fsm` as in `otp_vertex/1` (see
+  not, with the same exceptions as in `otp_vertex/1` (see
   `Hologram.Compiler.OtpBehaviours.server_callbacks/2`).
   It's shaped like an MFA, of a function no module defines.
 
@@ -3859,13 +3744,16 @@ defmodule Hologram.Compiler.CallGraph do
       listed for the module info PLT (see `Hologram.Compiler.ServerOnlyFunctions.list/1`).
     * `:supervisor` - a `DynamicSupervisor` to start the agent under as a `:temporary` child;
       when omitted the agent is linked to the calling process.
+    * `:undefined_handlers` - the exports of each module the graph holds that has an undefined function
+      handler, as a `MapSet` by module; defaults to none.
   """
   @spec start(T.opts()) :: t
   def start(opts \\ []) do
     state = %{
       graph: opts[:graph] || Digraph.new(),
       modules: opts[:modules] || MapSet.new(),
-      reach: opts[:reach] || empty_reach()
+      reach: opts[:reach] || empty_reach(),
+      undefined_handlers: opts[:undefined_handlers] || %{}
     }
 
     {:ok, pid} =
@@ -4053,11 +3941,8 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # The edges of the module's compiled functions to what their calls in the info target. A protocol
-  # module's functions get none to the callback call vertex: they dispatch with a remote call on the
-  # implementation module, but their edges to the implementations already lead to the ones that call
-  # callbacks.
-  defp beam_call_edges(call_graph, module, info, protocol?) do
+  # The edges of the module's compiled functions to what their calls in the info target.
+  defp beam_call_edges(call_graph, module, info) do
     own_records_targets = if info.records?, do: [records_vertex(module)], else: []
 
     Enum.flat_map(info.compiled, fn {{function, arity}, calls} ->
@@ -4066,7 +3951,6 @@ defmodule Hologram.Compiler.CallGraph do
       call_targets = Enum.flat_map(calls, &erlang_call_targets(&1, module, names_modules?))
 
       for target <- own_records_targets ++ call_targets,
-          not (protocol? and target == @callback_call_vertex),
           edge <- call_edges(from_vertex, target) do
         edge
       end
@@ -4165,12 +4049,19 @@ defmodule Hologram.Compiler.CallGraph do
   defp build_elixir_beam_module(call_graph, module, info, module_def) do
     protocol? = module_flag?(call_graph, module, :protocol?)
 
-    built? = info.digest != :missing
+    built? = not CompiledErlang.missing?(info) and not CompiledErlang.unlisted?(info)
 
     kind_edges = if built?, do: list_module_kind_edges(call_graph, module, info), else: []
 
     function_vertices =
       for {function, arity} <- Map.keys(info.compiled), do: {module, function, arity}
+
+    # No code calls these, so the ones the module lacks get their edge to its undefined function handler
+    # only through a vertex added here.
+    callback_vertices =
+      if CompiledErlang.undefined_handler_exports(info),
+        do: framework_callback_vertices(module, call_graph.module_info_plt),
+        else: []
 
     callback_edges =
       if call_graph.pausable_execution?,
@@ -4179,22 +4070,26 @@ defmodule Hologram.Compiler.CallGraph do
 
     edges =
       kind_edges ++
-        beam_call_edges(call_graph, module, info, protocol?) ++
+        beam_call_edges(call_graph, module, info) ++
         beam_clause_head_edges(module, info, module_def) ++
         beam_ir_edges(call_graph, module, info, module_def, protocol?) ++ callback_edges
+
+    # Taken out first: the function is copied to the agent with what it holds.
+    handler_exports = CompiledErlang.undefined_handler_exports(info)
 
     # One message with everything, since each change waits for the agent.
     Agent.update(
       call_graph.pid,
       fn state ->
-        graph =
-          state.graph
-          |> Digraph.add_vertices(function_vertices)
-          |> Digraph.add_edges(edges)
-
+        graph = Digraph.add_vertices(state.graph, function_vertices ++ callback_vertices)
         modules = if built?, do: MapSet.put(state.modules, module), else: state.modules
 
-        %{state | graph: graph, modules: modules}
+        put_module_edges(
+          %{state | graph: graph, modules: modules},
+          module,
+          edges,
+          handler_exports
+        )
       end,
       :infinity
     )
@@ -4402,8 +4297,6 @@ defmodule Hologram.Compiler.CallGraph do
   defp erlang_call_targets({:local, {function, arity}}, module, _names_modules?),
     do: [{module, function, arity}]
 
-  defp erlang_call_targets(:callback, _module, _names_modules?), do: [@callback_call_vertex]
-
   defp erlang_call_targets({:records, records_module}, _module, _names_modules?) do
     if Reflection.alias?(records_module), do: [], else: [records_vertex(records_module)]
   end
@@ -4414,6 +4307,11 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp erlang_call_targets({:otp, server_module}, _module, _names_modules?),
     do: [started_vertex(server_module)]
+
+  # The runtime runs these in place of a function or a fun without code (see
+  # Hologram.Compiler.Bytecode.ErrorHandlers).
+  defp erlang_call_targets({:error_handler, handler}, _module, _names_modules?),
+    do: [{handler, :undefined_function, 3}, {handler, :undefined_lambda, 3}]
 
   defp erlang_call_targets({kind, _rule} = sign, _module, _names_modules?)
        when kind in [:option, :option_by_name],
@@ -4428,6 +4326,22 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
     do: [mfa]
+
+  # The edges the given vertices need to undefined function handlers: one for each function that a module
+  # with such a handler doesn't export, by the given exports of those modules.
+  defp handler_edges(_vertices, handlers) when handlers == %{}, do: []
+
+  defp handler_edges(vertices, handlers) do
+    for {module, function, arity} = vertex <- vertices,
+        is_map_key(handlers, module),
+        not MapSet.member?(handlers[module], {function, arity}),
+        not otp_vertex?(vertex),
+        not records_vertex?(vertex) do
+      {vertex, handler_vertex(module)}
+    end
+  end
+
+  defp handler_vertex(module), do: {module, :"$handle_undefined_function", 2}
 
   # Whether the alias atoms a compiled function names give it edges to those modules. A protocol
   # metadata function names what dispatch needs, and the reflection functions every module gets
@@ -4837,7 +4751,7 @@ defmodule Hologram.Compiler.CallGraph do
     mfas =
       Enum.filter(
         vertices,
-        &(match?({_module, _function, _arity}, &1) and &1 != @callback_call_vertex and
+        &(match?({_module, _function, _arity}, &1) and
             not option_vertex?(&1) and not otp_vertex?(&1) and
             not MapSet.member?(server_only_functions, &1))
       )
@@ -4898,10 +4812,19 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # The functions of a page or a component that the framework calls by name and that the module can lack.
+  defp framework_callback_vertices(module, module_info_plt) do
+    if flag?(module_info_plt, module, :page?) or flag?(module_info_plt, module, :component?),
+      do: [{module, :action, 3}, {module, :template, 0} | server_entries(module)],
+      else: []
+  end
+
   # What a round of a graph-growing walk needs built: the newly reached vertices of each kind (see the
   # reach type) whose modules must be built before their edges are complete (see frontier_vertex?/6 and
   # server_frontier_vertex?/4), and the modules of those vertices and of the entries that are no
   # vertices of the graph, as far as they are unbuilt (see unbuilt_module?/4), the client code's first.
+  # An entry of an Elixir module that the module info PLT has no entry for, like the layout of a page
+  # that names one that doesn't exist, asks for nothing: no code calls it.
   defp frontier(
          new_vertices,
          missing_entries,
@@ -4930,10 +4853,21 @@ defmodule Hologram.Compiler.CallGraph do
         &server_frontier_vertex?(&1, graph_modules, module_info_plt, erlang_info_plt)
       )
 
+    [client_entry_modules, server_entry_modules] =
+      for vertices <- [missing_entries.client, missing_entries.server] do
+        vertices
+        |> Enum.map(&vertex_module/1)
+        |> Enum.filter(&(not Reflection.alias?(&1) or PLT.member?(module_info_plt, &1)))
+      end
+
     frontier_modules =
-      [client_vertices, missing_entries.client, server_vertices, missing_entries.server]
+      [
+        Enum.map(client_vertices, &vertex_module/1),
+        client_entry_modules,
+        Enum.map(server_vertices, &vertex_module/1),
+        server_entry_modules
+      ]
       |> Enum.concat()
-      |> Enum.map(&vertex_module/1)
       |> Enum.uniq()
       |> Enum.filter(&unbuilt_module?(&1, graph_modules, module_info_plt, erlang_info_plt))
 
@@ -5014,102 +4948,6 @@ defmodule Hologram.Compiler.CallGraph do
     fact(module_info_plt, page_module, :layout_module) || page_module.__layout_module__()
   end
 
-  # Only the name of a module, the given sets and the module info PLT are read, so the walk can't
-  # raise inside the agent.
-  defp list_async_copy_mfas_in_graph(
-         graph,
-         async_mfas,
-         compiled_erlang_mfas,
-         module_info_plt,
-         server_only_functions
-       ) do
-    plain_elixir_mfas = plain_elixir_mfas(server_only_functions)
-
-    # A compiled Erlang function has a waiting copy like an Elixir function, and an async-ported one
-    # an async version, so waiting code calls either one's waiting version.
-    waiting_erlang_mfas =
-      @async_ported_erlang_mfas
-      |> MapSet.new()
-      |> MapSet.union(compiled_erlang_mfas)
-
-    # Any other Erlang function is called the plain way even from waiting code, so a callback it
-    # calls can't be waited for: its callers need no copy for it. Error and struct building code
-    # calls no callback from the app (see no_copy_mfa?/2), so its callers need no copy for it either.
-    # Nor do the callers of a function whose Elixir body never runs in the browser (see
-    # plain_elixir_mfas/1). What a port with a waiting version waits for is reached through the
-    # option vertices of its rule instead, so only from the calls that can need it.
-    opaque_vertex? = fn
-      @callback_call_vertex ->
-        false
-
-      vertex when is_map_key(@ported_option_vertices, vertex) ->
-        false
-
-      {module, _function, _arity} = mfa ->
-        if Reflection.alias?(module) do
-          MapSet.member?(plain_elixir_mfas, mfa) or no_copy_mfa?(mfa, module_info_plt)
-        else
-          not MapSet.member?(waiting_erlang_mfas, mfa)
-        end
-
-      vertex ->
-        is_atom(vertex)
-    end
-
-    callback_callers =
-      graph
-      |> Digraph.reaching([@callback_call_vertex], opaque_vertex?: opaque_vertex?)
-      |> MapSet.new()
-
-    # Nor does such an Erlang function, or an Elixir function whose body never runs in the browser,
-    # call a copy itself, so what only it reaches needs none.
-    copy_opaque_vertex? = fn
-      {_module, @otp_function, _arity} ->
-        true
-
-      vertex when is_map_key(@ported_option_vertices, vertex) ->
-        false
-
-      {module, _function, _arity} = mfa ->
-        if Reflection.alias?(module) do
-          MapSet.member?(plain_elixir_mfas, mfa)
-        else
-          not MapSet.member?(waiting_erlang_mfas, mfa)
-        end
-
-      vertex ->
-        is_atom(vertex)
-    end
-
-    graph
-    |> Digraph.reachable(MapSet.to_list(async_mfas), opaque_vertex?: copy_opaque_vertex?)
-    |> Enum.filter(fn
-      {_module, _function, _arity} = mfa ->
-        copyable_mfa?(mfa, compiled_erlang_mfas, plain_elixir_mfas, module_info_plt) and
-          MapSet.member?(callback_callers, mfa) and not MapSet.member?(async_mfas, mfa)
-
-      _vertex ->
-        false
-    end)
-    |> MapSet.new()
-  end
-
-  # Whether the function can have a waiting copy: a compiled Erlang function, or an Elixir function
-  # whose body can run in the browser (see plain_elixir_mfas/1) and that doesn't build errors or
-  # structs (see no_copy_mfa?/2).
-  defp copyable_mfa?(
-         {module, _function, _arity} = mfa,
-         compiled_erlang_mfas,
-         plain_elixir_mfas,
-         module_info_plt
-       ) do
-    if Reflection.alias?(module) do
-      not MapSet.member?(plain_elixir_mfas, mfa) and not no_copy_mfa?(mfa, module_info_plt)
-    else
-      MapSet.member?(compiled_erlang_mfas, mfa)
-    end
-  end
-
   # Whether a reached vertex has its edges only once its module is built: a function, or the vertex of
   # a module that building gives edges, which no Erlang module's gets: its name is often just an atom
   # in some data. A module's OTP vertex gets its edges when the module is built (see otp_vertex/1), so
@@ -5117,7 +4955,7 @@ defmodule Hologram.Compiler.CallGraph do
   # Erlang module. A server vertex always needs it, since only building tells the callbacks of a module
   # that declares no OTP behaviour (see server_vertex/1). The module's own vertex gets an edge to its
   # OTP vertex only with pausable execution on. A dynamic, a gated or an indirect call exists only once
-  # its function's module is built. The callback vertex and the option vertices name no real module.
+  # its function's module is built. The option vertices name no real module.
   #
   # The walks ask it which modules to build, and prune/2 which ones to keep.
   defp needs_module?({:dynamic_call, _mfa, _name, _arity, _kind}, _module_infos, _pausable?),
@@ -5128,8 +4966,6 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp needs_module?({:indirect_call, _mfa, _target, _arg_kinds}, _module_infos, _pausable?),
     do: false
-
-  defp needs_module?(@callback_call_vertex, _module_infos, _pausable?), do: false
 
   defp needs_module?({module, @otp_function, 0}, module_info_plt, _pausable?) do
     not Reflection.alias?(module) or otp_callbacks?(module_info_plt, module) or
@@ -5144,98 +4980,6 @@ defmodule Hologram.Compiler.CallGraph do
   defp needs_module?(module, module_info_plt, pausable_execution?) do
     Enum.any?(@module_vertex_edge_flags, &flag?(module_info_plt, module, &1)) or
       (pausable_execution? and otp_callbacks?(module_info_plt, module))
-  end
-
-  # Whether the Elixir function builds errors or structs, so it gets no waiting copy (see
-  # list_async_copy_mfas/2). A rule rather than a list of names, so it doesn't go stale. Building
-  # a struct calls Kernel.struct!/1,2 or __struct__/1, which reduce over the fields with a callback
-  # of their own, and the exception functions build structs and format with Enum.
-  # An OTP vertex is no function, and OTP calls the callbacks it leads to, not the code that names it.
-  defp no_copy_mfa?({_module, :__struct__, arity}, _module_info_plt) when arity in [0, 1],
-    do: true
-
-  defp no_copy_mfa?({_module, @otp_function, _arity}, _module_info_plt), do: true
-
-  defp no_copy_mfa?({Kernel, function, _arity}, _module_info_plt)
-       when function in [:struct, :struct!],
-       do: true
-
-  defp no_copy_mfa?({Exception, _function, _arity}, _module_info_plt), do: true
-
-  defp no_copy_mfa?({module, _function, _arity}, module_info_plt) do
-    flag?(module_info_plt, module, :exception?)
-  end
-
-  # A hand-ported Erlang function runs as plain synchronous JavaScript, so one that reaches
-  # Task.await/1 through an Elixir function doesn't await it, and its own callers have nothing to
-  # await. A compiled Erlang function is compiled in waiting mode when it's in the set, so it awaits
-  # like an Elixir function does. An Elixir function whose body never runs in the browser awaits
-  # nothing either (see plain_elixir_mfas/1), except Task.await/1, the only port that returns a
-  # promise of its own. The walk starts at it and doesn't go past an opaque vertex, even one it starts
-  # at. A port with a waiting version returns the promise of a compiled function it calls when that one
-  # awaits, so the callers whose args can lead to it have to await it: the walk goes through the
-  # option vertices of the port's rule. The port stays out of the set, since waiting code would call
-  # a function of the set by its plain key.
-  defp list_async_mfas_in_graph(graph, compiled_erlang_mfas, server_only_functions) do
-    no_await_elixir_mfas =
-      server_only_functions
-      |> plain_elixir_mfas()
-      |> MapSet.delete({Task, :await, 1})
-
-    no_await_vertex? = fn
-      {_module, @otp_function, _arity} ->
-        true
-
-      vertex when is_map_key(@ported_option_vertices, vertex) ->
-        false
-
-      {module, _function, _arity} = mfa ->
-        if Reflection.alias?(module) do
-          MapSet.member?(no_await_elixir_mfas, mfa)
-        else
-          not MapSet.member?(compiled_erlang_mfas, mfa)
-        end
-
-      vertex ->
-        is_atom(vertex)
-    end
-
-    graph
-    |> Digraph.reaching([{Task, :await, 1}], opaque_vertex?: no_await_vertex?)
-    # Excludes bare module atom vertices, OTP vertices, hand-ported Erlang MFAs, manually ported Elixir
-    # MFAs and server-only MFAs, which the walk returns but stops at, and the gated calls and the
-    # option vertices it goes through.
-    # No Reflection.module?/1 guard needed in the filter (unlike reachable_mfas/2) because
-    # the result is only used for MapSet.member? lookups against already-included MFAs.
-    |> Enum.reject(&(gated_call?(&1) or option_vertex?(&1) or no_await_vertex?.(&1)))
-    |> MapSet.new()
-  end
-
-  # The compiled Erlang MFAs of the graph (see list_compiled_erlang_mfas/1) that can run in the browser.
-  # A server-only one is compiled too, but a call to it raises there, so nothing waits for it.
-  defp list_client_compiled_erlang_mfas(%{
-         erlang_info_plt: erlang_info_plt,
-         server_only_functions: server_only_functions
-       }) do
-    erlang_info_plt
-    |> list_compiled_erlang_mfas()
-    |> MapSet.difference(server_only_functions)
-  end
-
-  # The Erlang MFAs compiled from a BEAM file, by the given Erlang info PLT (see
-  # CompiledErlang.compiled?/2), read once before a walk rather than per visited vertex, which would
-  # copy the module's whole info out of the PLT each time.
-  # The :erlang module is left out: JsCode.encode_waiting_remote_call/4 calls its functions the
-  # plain way (rule 4), so a compiled :erlang function in the async or copy set would be awaited or
-  # get a waiting copy that no caller reaches.
-  defp list_compiled_erlang_mfas(nil), do: MapSet.new()
-
-  defp list_compiled_erlang_mfas(erlang_info_plt) do
-    for {module, info} <- PLT.get_all(erlang_info_plt),
-        module != :erlang,
-        {function, arity} <- Map.keys(info.compiled),
-        into: MapSet.new(),
-        do: {module, function, arity}
   end
 
   defp list_caller_modules(call_graph, vertices) do
@@ -5469,10 +5213,11 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The modules prune/2 keeps: those of the vertices the walks reached that need their module built, as
   # the walks ask for them (see frontier/7), those of the walks' entries, which the walks ask for even
-  # when the module lacks the function, and the struct types. An Elixir module the module info PLT has
-  # no entry for is left out, since the walks don't ask for one (see unbuilt_module?/4).
+  # when the module lacks the function, and the struct types. An Elixir module that neither the module
+  # info PLT nor the Erlang info PLT has an entry for is left out, since the walks didn't ask for it.
   defp list_live_modules(
          %{
+           erlang_info_plt: erlang_info_plt,
            module_info_plt: module_info_plt,
            pausable_execution?: pausable_execution?,
            server_only_functions: server_only_functions
@@ -5516,7 +5261,10 @@ defmodule Hologram.Compiler.CallGraph do
     ]
     |> Enum.concat()
     |> MapSet.new(&vertex_module/1)
-    |> MapSet.filter(&(not Reflection.alias?(&1) or PLT.member?(module_info_plt, &1)))
+    |> MapSet.filter(
+      &(not Reflection.alias?(&1) or PLT.member?(module_info_plt, &1) or
+          (erlang_info_plt != nil and PLT.member?(erlang_info_plt, &1)))
+    )
   end
 
   # The MFAs of all the given pages together, with the given option rules off, walked once and not page
@@ -5580,11 +5328,9 @@ defmodule Hologram.Compiler.CallGraph do
     # walk: a page that calls the protocol depends only on the implementations for its own types.
     # Its page state holds the ones for built-in types, and the data layer's kept reach the ones for
     # struct types (see list_page_impl_mfas/6), so the pages an edited implementation affects are
-    # found by that intersection rather than through the dispatch edges. What an implementation changes
-    # in its protocol's callers, which functions wait for a task and which waiting copies a page holds,
-    # is found apart from this walk (see async_changed_modules/3 in the compile task and
-    # Hologram.Compiler.partition_pages_to_rebuild/3). Editing a protocol module itself still reaches
-    # its callers, since the target modules are unioned back in.
+    # found by that intersection rather than through the dispatch edges. An implementation changes
+    # nothing in its protocol's callers: the dispatcher always counts as able to pause. Editing a
+    # protocol module itself still reaches its callers, since the target modules are unioned back in.
     |> Enum.reject(protocol_function_mfa?)
     |> MapSet.new(&vertex_module/1)
     |> MapSet.union(target_modules)
@@ -5890,17 +5636,6 @@ defmodule Hologram.Compiler.CallGraph do
     expand_reachable_state_with_types(graph, client_state, server_types, module_info_plt)
   end
 
-  # The Elixir functions whose Elixir body never runs in the browser: a manually ported function runs
-  # its JavaScript there, and a call to a server-only one raises. So what the body calls says nothing
-  # about waiting code, and the call graph can hold it or not, depending on what else was built. The
-  # given server-only functions can hold Erlang ones too, which no walk looks up here.
-  defp plain_elixir_mfas(server_only_functions) do
-    @manually_ported_elixir_mfas
-    |> MapSet.new()
-    |> MapSet.union(MapSet.new(@server_only_mfas))
-    |> MapSet.union(server_only_functions)
-  end
-
   # An edge from the caller to the called function for each gated call of the given rules the graph has.
   # The check of the edge also leaves out a call of a function the runtime has, once the runtime's MFAs
   # are removed.
@@ -5993,6 +5728,44 @@ defmodule Hologram.Compiler.CallGraph do
   defp protocol_implementation_reachable?(impl, types, module_info_plt) do
     flag?(module_info_plt, impl, :protocol_implementation?) and
       MapSet.member?(types, implementation_for(impl, module_info_plt))
+  end
+
+  # Adds the edges to the graph of the agent's state, with those their targets need to undefined function
+  # handlers. The hand-kept edges of add_non_discoverable_edges/1 aren't added through here, since they
+  # lead to no module with a handler, and neither are the ones a walk or a listing adds to its own copy of
+  # the graph, which lead to functions that have their edges already or to modules without a handler.
+  defp put_edges(%{graph: graph, undefined_handlers: handlers} = state, edges) do
+    handler_edges =
+      edges
+      |> Stream.map(fn {_source, target} -> target end)
+      |> handler_edges(handlers)
+
+    new_graph =
+      graph
+      |> Digraph.add_edges(edges)
+      |> Digraph.add_edges(handler_edges)
+
+    %{state | graph: new_graph}
+  end
+
+  # Adds the edges of a module being built to the agent's state, with the module's exports when it has an
+  # undefined function handler, or without the ones an earlier build of it left when they're nil. The
+  # callers built before the module are in the graph already, so with a handler every vertex of the module
+  # is looked at.
+  defp put_module_edges(%{undefined_handlers: handlers} = state, module, edges, nil) do
+    put_edges(%{state | undefined_handlers: Map.delete(handlers, module)}, edges)
+  end
+
+  defp put_module_edges(%{undefined_handlers: handlers} = state, module, edges, exports) do
+    new_state =
+      put_edges(%{state | undefined_handlers: Map.put(handlers, module, exports)}, edges)
+
+    handler_edges =
+      new_state.graph
+      |> Digraph.vertices()
+      |> handler_edges(%{module => exports})
+
+    %{new_state | graph: Digraph.add_edges(new_state.graph, handler_edges)}
   end
 
   defp put_protocol_dispatch_types(types, vertices, module_info_plt) do
@@ -6146,7 +5919,8 @@ defmodule Hologram.Compiler.CallGraph do
         %{
           state
           | graph: Digraph.remove_vertices(state.graph, vertices),
-            modules: MapSet.delete(state.modules, module)
+            modules: MapSet.delete(state.modules, module),
+            undefined_handlers: Map.delete(state.undefined_handlers, module)
         }
       end,
       :infinity
@@ -6190,6 +5964,32 @@ defmodule Hologram.Compiler.CallGraph do
       end)
 
     %{graph | vertices: Map.drop(vertices, stray_vertices)}
+  end
+
+  # The graph without the vertices of functions that the modules with an undefined function handler don't
+  # export, that nothing calls and that have no edge but the one to the handler. That edge would keep them,
+  # and a graph built from nothing doesn't have them. The ones the module's build gives a vertex without a
+  # caller stay: the framework's callbacks and the functions an Elixir module defines. The modules are the
+  # keys of the given map.
+  defp remove_uncalled_functions(graph, handlers, module_info_plt, erlang_info_plt) do
+    uncalled_functions =
+      for {module, exports} <- handlers,
+          functions = defined_functions(module, erlang_info_plt),
+          callback_vertices = framework_callback_vertices(module, module_info_plt),
+          handler_vertex = handler_vertex(module),
+          {{_module, function, arity} = vertex, ^handler_vertex} <-
+            Digraph.incoming_edges(graph, handler_vertex),
+          vertex_module(vertex) == module,
+          not otp_vertex?(vertex),
+          not MapSet.member?(exports, {function, arity}),
+          vertex not in callback_vertices,
+          not (Reflection.alias?(module) and defined_vertex?(vertex, functions)),
+          Digraph.incoming_edges(graph, vertex) == [],
+          Digraph.outgoing_edges(graph, vertex) == [{vertex, handler_vertex}] do
+        vertex
+      end
+
+    Digraph.remove_vertices(graph, uncalled_functions)
   end
 
   # Goes on with the walk of walk_all_pages/4 from the given entries, with what the state was changed to
@@ -6455,20 +6255,23 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp struct_in_ir?(_ir, _types), do: false
 
-  # Whether the graph can be grown by the module and was not yet: an Elixir module the graph holds
-  # no definition of, the module info PLT knows (one it does not know has no beam) and the Erlang
-  # info PLT has no entry for, or, when there is an Erlang info PLT, an Erlang module with no entry
-  # in it. A module gets an entry even with no beam, so it is asked for once. An Elixir module can
-  # have an entry and no definition in the graph: one whose BEAM file is gone. Its entry's digest
-  # changes once the file is back (see Hologram.Compiler.check_erlang_modules/1), which
-  # builds it again. If nothing reaches it, prune/2 drops the entry first.
-  defp unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt) do
-    if Reflection.alias?(module) do
-      not MapSet.member?(graph_modules, module) and PLT.member?(module_info_plt, module) and
-        not (erlang_info_plt != nil and PLT.member?(erlang_info_plt, module))
-    else
-      erlang_info_plt != nil and not PLT.member?(erlang_info_plt, module)
-    end
+  # Whether the walk must ask for the module: it has no entry in the Erlang info PLT, and it's no Elixir
+  # module the graph holds a definition of. With no Erlang info PLT, only an Elixir module that the
+  # module info PLT knows is asked for (one it doesn't know has no beam, or is one the graph is never
+  # grown by).
+  #
+  # A module gets an entry even when the graph isn't grown by it, so it is asked for once. That's an
+  # Elixir module with no BEAM file, or one that isn't in the module info PLT, like an ignored one or an
+  # Erlang module with an Elixir-style name. Once that changes, Hologram.Compiler.check_erlang_modules/1
+  # lists the module, which builds it. If nothing reaches it, prune/2 drops the entry first.
+  defp unbuilt_module?(module, graph_modules, module_info_plt, nil) do
+    Reflection.alias?(module) and not MapSet.member?(graph_modules, module) and
+      PLT.member?(module_info_plt, module)
+  end
+
+  defp unbuilt_module?(module, graph_modules, _module_info_plt, erlang_info_plt) do
+    not (Reflection.alias?(module) and MapSet.member?(graph_modules, module)) and
+      not PLT.member?(erlang_info_plt, module)
   end
 
   # The vertices of the calls whose function the graph may have no edge to: the function's dynamic
@@ -6501,20 +6304,6 @@ defmodule Hologram.Compiler.CallGraph do
   # no guaranteed order, so a read by another process could reach the agent before a cast.
   defp update_graph(pid, fun) do
     Agent.update(pid, fn state -> %{state | graph: fun.(state.graph)} end, :infinity)
-  end
-
-  # The edges from the given function to the waiting and copy functions (see build_waiting_graph/2). A
-  # gated call gives a plain edge to the function it calls, since the small graph holds no other
-  # vertices, and so does an option vertex of a port's rule to the function the port calls (see
-  # @ported_option_edges).
-  defp waiting_edges(graph, mfa, waiting_mfas) do
-    graph
-    |> Digraph.outgoing_edges(mfa)
-    |> Enum.map(fn
-      {_source, {:gated_call, _from, _option_vertex, to}} -> {mfa, to}
-      {_source, target} -> {mfa, Map.get(@ported_option_vertices, target, target)}
-    end)
-    |> Enum.filter(fn {_source, target} -> MapSet.member?(waiting_mfas, target) end)
   end
 
   # Walks the client code of all the given pages together, once and not page by page: the components it

@@ -726,8 +726,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
-  # garbage_collect/0,1,2 and suspend_process/1,2, which call one. The args are made on the BEAM, so
-  # they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
+  # alloc_info/1, alloc_sizes/1, garbage_collect/0,1,2 and suspend_process/1,2, which call one.
+  # memory/0,1 give another result on the client, so memory_test.exs runs them. The args are made on the
+  # BEAM, so they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
   # here. receives_test.exs and suspended_processes_test.exs run the calls that succeed.
   # set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes the
   # BEAM of the other tests. cpu_topology_test.exs runs it.
@@ -753,6 +754,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       assert_module_runs_like_beam(:erlang, tmp_dir,
         args: erlang_args(),
         only: [
+          alloc_info: 1,
+          alloc_sizes: 1,
           atom_to_binary: 1,
           binary_to_atom: 1,
           binary_to_integer: 1,
@@ -2817,6 +2820,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         long_binaries ++ invalid_utf8()
 
     %{
+      # Only the allocators that are the same on every BEAM and on the client. alloc_info/1 has more
+      # options for sys_alloc on Linux.
+      {:alloc_info, 1} => [[:test_alloc], [[:test_alloc]], [:foo], [[]]],
+      {:alloc_sizes, 1} => [[[:sys_alloc, :test_alloc]], [:sys_alloc], [:foo], [[]]],
       {:atom_to_binary, 1} => Enum.map([:"", Kernel, :全息图, 1], &[&1]),
       {:binary_to_atom, 1} => Enum.map(atom_binaries, &[&1]),
       {:binary_to_integer, 1} =>
@@ -3225,43 +3232,34 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert js_results == BytecodeRunner.run_beam(binary, calls)
   end
 
-  # Runs the calls with the callback of an action that waits, like one that calls a JS function with
-  # a promise. It has no counterpart on the BEAM, where the same calls get a fun that returns the same
-  # value at once.
-  #
-  # Each called function has a version with the _through suffix, whose first argument is the fun that
-  # every callback of the source calls with its result.
+  # Runs the calls with callbacks that wait. Each called function has a version with the _through
+  # suffix, whose first argument is the fun that every callback of the source calls with its result.
+  # The waiting/2 function of the source gives it a fun that stops the process at each call.
   defp assert_waiting_code_runs_like_beam(source, calls, modules, tmp_dir) do
-    binary = BytecodeRunner.compile_erlang(source)
-    other_binaries = Enum.map(modules, &object_code/1)
-
-    copy_mfas =
-      for module_binary <- [binary | other_binaries],
-          beam_file = BeamFile.read(module_binary),
-          function <- beam_file.functions,
-          into: MapSet.new(),
-          do: {beam_file.module, function.name, function.arity}
-
-    # Its plain version raises, so a call that doesn't go through the waiting code fails.
-    waiting_fun = """
-    Type.compiledFunction(Type.atom("m"), "-f/0-fun-0-", 1, 0, 0, [],
-      () => { throw new Error("plain version called"); }, null, null,
-      async (result) => { await null; return result; })
-    """
-
-    js_calls =
+    waiting_calls =
       for {function, args} <- calls,
           # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-          do: {:"#{function}_through@async", [{:js, waiting_fun} | args]}
+          do: {:waiting, [:"#{function}_through", args]}
 
-    js_results =
-      BytecodeRunner.run_js(binary, js_calls, tmp_dir,
-        copy_mfas: copy_mfas,
-        other_modules: other_binaries,
-        timeout: 60_000
-      )
+    assert_pausable_code_runs_like_beam(source, waiting_calls, modules, tmp_dir)
+  end
 
-    assert js_results == BytecodeRunner.run_beam(binary, calls)
+  # waiting/2 calls the function of the module with the args after a fun that returns its arg once
+  # another process has sent it back. That process runs only when the calling one stops, so the answer
+  # is never there before the receive, and a callback running as plain code raises.
+  defp waiting_source(module) do
+    """
+    waiting(Function, Args) ->
+        Echo = spawn(fun echo/0),
+        Wait = fun(X) -> Echo ! {self(), X}, receive {Echo, Y} -> Y end end,
+        try apply(#{module}, Function, [Wait | Args]) after Echo ! stop end.
+
+    echo() ->
+        receive
+            {From, X} -> From ! {self(), X}, echo();
+            stop -> ok
+        end.
+    """
   end
 
   defp callbacks_modules, do: [:binary, :erts_internal, :lists, :maps, :proplists, :sets]
@@ -3271,7 +3269,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     """
     -module(callbacks).
     -export([bad_filter/3, bad_map/2, failing/2, failing_through/3, filter/2, filter_term/1, filter_through/3, map/1, map_through/2,
-             replace/2, replace_compiled/2, replace_raising/3, replace_through/3, replaced_matches/1]).
+             replace/2, replace_compiled/2, replace_raising/3, replace_through/3, replaced_matches/1, waiting/2]).
 
     filter(Version, List) -> filter_through(fun(X) -> X end, Version, List).
     map(Map) -> map_through(fun(X) -> X end, Map).
@@ -3319,6 +3317,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {Outcome, get(matches)}.
 
     set(Version, List) -> sets:from_list(List, [{version, Version}]).
+
+    #{waiting_source("callbacks")}
     """
   end
 
@@ -3341,7 +3341,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     """
     -module(lists_callbacks).
     -export([bad_fun/2, bad_result/2, filter/1, filter_through/2, flatmap/1, flatmap_through/2,
-             map/1, map_through/2, mapfoldl/1, mapfoldl_through/2, sort/2, sort_through/3]).
+             map/1, map_through/2, mapfoldl/1, mapfoldl_through/2, sort/2, sort_through/3, waiting/2]).
 
     filter(List) -> filter_through(fun(X) -> X end, List).
     flatmap(List) -> flatmap_through(fun(X) -> X end, List).
@@ -3374,6 +3374,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     bad_result(mapfoldl, List) -> lists:mapfoldl(fun(X, _Acc) -> X end, 0, List);
     bad_result(sort, List) -> lists:sort(fun(_A, _B) -> maybe_not end, List);
     bad_result(Function, List) -> lists:Function(fun(_X) -> maybe_not end, List).
+
+    #{waiting_source("lists_callbacks")}
     """
   end
 

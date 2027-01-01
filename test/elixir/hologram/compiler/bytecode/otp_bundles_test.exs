@@ -143,7 +143,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     mfas = [
       {:gen_server, :stop, 1},
-      {:hologram_kernel, :start_kernel_sup, 1},
+      {:hologram_kernel, :start_kernel_sup, 0},
       {:supervisor, :which_children, 1},
       {:sys, :get_state, 2},
       {:sys, :replace_state, 3}
@@ -186,6 +186,62 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       ])
 
     assert {:global, :register_name, 3} in reached_mfas
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+    refute {:hologram_kernel, :start_global_name_server, 0} in reached_mfas
+  end
+
+  test "a global lock is reached without the code of the server of global names" do
+    reached_mfas = reached_mfas([{:global, :trans, 4}])
+
+    needed_mfas = [
+      {:global, :del_lock, 2},
+      {:global, :set_lock_on_nodes, 2},
+      {:lists, :member, 2},
+      {:rand, :uniform, 1}
+    ]
+
+    assert needed_mfas -- reached_mfas == []
+
+    refute {:global, :init, 1} in reached_mfas
+    refute {:global, :handle_call, 3} in reached_mfas
+    refute {:gen_server, :multi_call, 3} in reached_mfas
+    refute {:hologram_kernel, :start_global_name_server, 0} in reached_mfas
+  end
+
+  test "the server of global names", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(otp_bundles_test_global_name_server).
+    -export([f/0]).
+    f() ->
+      Synced = global:sync(),
+      Pid = whereis(global_name_server),
+      ok = gen_server:cast(global_name_server, my_request),
+      {Synced, global:info(), global:disconnect(), whereis(global_name_server) =:= Pid}.
+    """
+
+    mfas = [
+      {:gen_server, :cast, 2},
+      {:global, :disconnect, 0},
+      {:global, :info, 0},
+      {:global, :sync, 0}
+    ]
+
+    assert run_js_on_reached(source, mfas, tmp_dir) == [ok: {:ok, [], [], true}]
+  end
+
+  # A run has every port, so it doesn't show whether the ports among these are reached.
+  test "the server of global names is reached from the code that names it, without OTP's" do
+    reached_mfas = reached_mfas([{:global, :sync, 0}])
+
+    needed_mfas = [
+      {:hologram_kernel, :start_global_name_server, 0},
+      {:logger, :log, 3},
+      {:logger, :log_allowed, 4}
+    ]
+
+    assert needed_mfas -- reached_mfas == []
+
     refute {:global, :init, 1} in reached_mfas
     refute {:global, :handle_call, 3} in reached_mfas
   end
@@ -966,6 +1022,47 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
              ]
     end
 
+    # Its handler answers for callback_mode/0, init/1 and handle_event/4.
+    test "gen_statem with an undefined function handler in place of most callbacks", %{
+      tmp_dir: tmp_dir
+    } do
+      statem = :otp_bundles_test_erlang_handler_statem
+
+      statem_source = """
+      -module(#{statem}).
+      -export(['$handle_undefined_function'/2, start_link/1, terminate/3]).
+      start_link(Parent) -> gen_statem:start_link(#{statem}, Parent, []).
+      '$handle_undefined_function'(callback_mode, []) -> handle_event_function;
+      '$handle_undefined_function'(init, [Parent]) -> {ok, ready, Parent};
+      '$handle_undefined_function'(handle_event, [{call, From}, X, State, _]) ->
+        {keep_state_and_data, [{reply, From, {State, X}}]}.
+      terminate(Reason, State, Parent) -> Parent ! {terminated, Reason, State}.
+      """
+
+      write_beams([{statem, statem_source}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_handler_statem_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{statem}:start_link(self()),
+        Reply = gen_statem:call(Pid, a),
+        ok = gen_statem:stop(Pid),
+        {Reply, receive {terminated, _, _} = Msg -> Msg after 20000 -> none end}.
+      """
+
+      mfas = [{statem, :start_link, 1}, {:gen_statem, :call, 2}, {:gen_statem, :stop, 1}]
+
+      assert_all_reached(mfas, [
+        {statem, :"$handle_undefined_function", 2},
+        {statem, :terminate, 3}
+      ])
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{:ready, :a}, {:terminated, :normal, :ready}}
+             ]
+    end
+
     test "gen_event handler that swaps itself for another one", %{tmp_dir: tmp_dir} do
       handler_1 = :otp_bundles_test_erlang_handler_1
       handler_2 = :otp_bundles_test_erlang_handler_2
@@ -1383,7 +1480,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     # gen_server hands sys its own name, so its vertex is reached from its loop.
     test "kernel_sup leads to no other server" do
-      reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 1}])
+      reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 0}])
 
       assert {:supervisor, :init, 1} in reached_mfas
 

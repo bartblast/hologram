@@ -336,7 +336,7 @@ function preparedCodesOf(references) {
 //
 // As in OTP's server, the function runs in a process of its own, which ends with the function's result.
 // The scheduler doesn't run that process: it stands in for the caller during the function.
-// TODO: in #2330, let the scheduler run it, so that the function can wait. Until then what the function
+// TODO: in #3299, let the scheduler run it, so that the function can wait. Until then what the function
 // puts in the process dictionary stays with the caller, and process_info/2 gives the caller's dictionary
 // and stacktrace for the function's process. A function called from the root process also stops when it
 // ends the root process, and its module isn't loaded, where on the BEAM it goes on and can still load it.
@@ -425,8 +425,7 @@ function runOnLoad(name, file) {
           // Outside the scheduler's loop a signal ends the process at once, and the function goes on.
           if (process.exitReason !== null) {
             isKept = false;
-            ERTS.etsTables.releaseFixedBy(process.pid);
-            scheduler.releaseTables(process.pid);
+            scheduler.releaseHeldBy(process.pid);
           } else {
             process.trapExit = false;
             scheduler.exitSignal(process.pid, process, result, "exit");
@@ -548,13 +547,13 @@ export default class CodeLoader {
   // onLoad is the name of the module's on_load function, or null. The code has to be compiled with the
   // :drops_frames? option of Hologram.Compiler.Bytecode.compile/3 and with all its functions pausable
   // (see the top comment of the code table).
-  // TODO: compile the file, in #2330.
+  // TODO: compile the file, in #3297.
   static compileModule(_beam) {
     Interpreter.raiseNotYetPortedError(
       "erts_internal",
       "prepare_loading",
       2,
-      "BEAM files (see https://github.com/bartblast/hologram/issues/2330)",
+      "BEAM files (see https://github.com/bartblast/hologram/issues/3297)",
     );
   }
 

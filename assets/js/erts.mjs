@@ -494,6 +494,23 @@ export default class ERTS {
     return promise;
   }
 
+  // The reference with the given map key (see Type.encodeMapKey()), one that uniqueReference() made on any
+  // thread of this page load.
+  static referenceOfKey(key) {
+    const idWords = key.split(".").slice(1).reverse().map(Number);
+
+    // The key leaves out the highest words that are zero.
+    while (idWords.length < 3) {
+      idWords.push(0);
+    }
+
+    return Type.reference(
+      $.nodeTable.CLIENT_NODE,
+      $.nodeTable.clientCreation,
+      idWords,
+    );
+  }
+
   // The slot that made the reference, one of this page load (see uniqueReference()).
   static referenceSlot(ref) {
     return ref.idWords[1] & 0x3ffff;

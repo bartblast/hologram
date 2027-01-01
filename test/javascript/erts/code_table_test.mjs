@@ -82,6 +82,35 @@ const definePageScript = (fun) => {
   }
 };
 
+// Has the page run the script that defines its functions with the given function, and then, after its
+// code moved to another build and back, run it again, before one that runs the other function.
+const definePageScriptTwice = (fun, laterFun) => {
+  const script = {digest: "AAAAAAAA", path: "/hologram/chunk-AAAAAAAA.js"};
+
+  try {
+    globalThis.Hologram.pendingScripts = [{define: fun, digest: "AAAAAAAA"}];
+    ScriptRegistry.defineLoaded({});
+
+    ScriptRegistry.outdateScripts();
+    ScriptRegistry.renew([script]);
+
+    globalThis.Hologram.pendingScripts.push({
+      define: laterFun,
+      digest: "BBBBBBBB",
+    });
+
+    ScriptRegistry.defineLoaded({});
+  } finally {
+    delete globalThis.Hologram.pendingScripts;
+    ScriptRegistry.defineFunctions.clear();
+    ScriptRegistry.neededDigests.clear();
+    ScriptRegistry.outdatedDigests.clear();
+    ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.statuses.clear();
+  }
+};
+
 describe("CodeTable", () => {
   beforeEach(() => {
     Scheduler.reset();
@@ -228,6 +257,30 @@ describe("CodeTable", () => {
       assert.equal(ERTS.codeTable, CodeTable);
       assert.equal(call(NAME), "v2");
       assert.isTrue(CodeTable.hasOldCode(NAME));
+    });
+
+    it("keeps the first install when the script runs again, and the scripts after it define the page's modules", () => {
+      const {compiledLambda} = Interpreter;
+      const install = sinon.spy(() => {
+        CodeTable.install({ERTS, Interpreter, Type});
+      });
+
+      define(NAME, "page");
+      load(NAME, "v1");
+
+      definePageScriptTwice(install, () =>
+        define(NAME, "page", "defined_later"),
+      );
+
+      sinon.assert.calledTwice(install);
+      assert.equal(ERTS.codeTable, CodeTable);
+      assert.equal(Interpreter.compiledLambda, compiledLambda);
+
+      assert.equal(call(NAME), "v1");
+      CodeTable.deleteModule(NAME);
+
+      assert.equal(call(NAME), "page");
+      assert.equal(call(NAME, "defined_later"), "page");
     });
 
     it("puts back the page's modules when the client's scheduler is reset", async () => {

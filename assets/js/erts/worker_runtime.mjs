@@ -11,6 +11,7 @@ import Interpreter from "../interpreter.mjs";
 import NodeTable from "./node_table.mjs";
 import PageCode from "../page_code.mjs";
 import PortedFunctions from "../ported_functions.mjs";
+import ScriptRegistry from "../script_registry.mjs";
 import Serializer from "../serializer.mjs";
 import SharedState from "./shared_state.mjs";
 import Threads from "./threads.mjs";
@@ -21,7 +22,8 @@ import Utils from "../utils.mjs";
 // Runs the runtime in a web worker, which has no document and mounts no page. The page posts two
 // messages to it, plain objects with a type:
 //
-//   * start - the worker's slot, the page's values, and the scripts it has loaded so far
+//   * start - the worker's slot, the page's values, and the scripts it has loaded so far, each as
+//     {digest, isOutdated, path} (see WorkerPool.scripts)
 //   * connect - the worker's ports, each with its peer slot, and the page's times (see Threads.times()),
 //     once the worker is ready
 //
@@ -30,16 +32,18 @@ import Utils from "../utils.mjs";
 //   * call - a function to run, as the serialized tuple {module, function, args}, and the call's id
 //   * entry - a change to what the threads share, with one of these kinds:
 //       * assets - the asset manifest, after a live reload of the CSS
-//       * load - a script the page has loaded since the start
-//       * release - the digests of scripts that a live reload rebuilt or deleted
+//       * forget - the digests of scripts that the page has to fetch to define them again, so the worker
+//         needn't keep the functions that define them either
+//       * load - a script whose functions the page has defined since the start, for the first time or
+//         again, given as in start
 //       * slot - the new state of a slot
 //       * rules - the rules a server enforces in place of the bundle's
 //       * atoms, env, appEnv, persistentTerm and workingDirectory - see SharedState
 //   * spawn - a process to start, and the other bodies of RemoteProcesses
 //
 // The worker answers start with ready, and an error in start or load with failed, which has the reason
-// as text and the digests of the scripts it was loading, none when the error came before them. It
-// answers a call with its id and one of:
+// as text and the digests of the scripts it was loading, none when the error came before them. It goes
+// on without an outdated script it can't load, with no answer. It answers a call with its id and one of:
 //
 //   * result - what the function returned, serialized
 //   * raised - what it raised, threw or exited with, as the serialized tuple {kind, value}
@@ -130,14 +134,14 @@ export default class WorkerRuntime {
         AssetPathRegistry.populate(entry.assetManifest);
         break;
 
-      case "load":
-        $.#loadScripts([entry.script]);
+      case "forget":
+        entry.digests.forEach((digest) =>
+          ScriptRegistry.dropDefineFunction(digest),
+        );
         break;
 
-      case "release":
-        entry.digests.forEach((digest) =>
-          Interpreter.releaseScriptCopies(digest),
-        );
+      case "load":
+        $.#loadScript(entry.script);
         break;
 
       case "rules":
@@ -180,9 +184,9 @@ export default class WorkerRuntime {
         error: Serializer.serialize(Type.tuple([error.kind, value]), "client"),
       };
     } catch (answerError) {
-      // The value can't be serialized. The struct is normally worked out by now, as the scheduler
-      // builds an error's report before it lets the error out, but if reading it raises, that ends up
-      // here too.
+      // The value can't be serialized. Reading the struct doesn't raise, as the scheduler builds an
+      // error's report before it lets the error out, and that works the struct out, in its raw form
+      // when normalizing the reason raises.
       return {type: "errored", ...Utils.jsErrorParts(answerError)};
     }
   }
@@ -214,7 +218,7 @@ export default class WorkerRuntime {
       try {
         return `** (${error.type}) ${error.text}`;
       } catch {
-        // Working out the text runs Elixir code, which can raise.
+        // An exit signal sent by the code that works out the text is thrown on.
         return "an Elixir error whose message can't be worked out";
       }
     }
@@ -259,12 +263,43 @@ export default class WorkerRuntime {
     );
   }
 
-  // Returns whether the scripts were loaded.
-  static #loadScripts(scripts) {
-    return $.#failOnError(
-      scripts.map(({digest}) => digest),
-      () => $.#importAndDefine(scripts),
-    );
+  // Loads an outdated script, or goes on without it when it can't be imported or its definitions raise.
+  // Its file can be gone, as it can be of a build that the server no longer has.
+  static #loadOutdatedScript(script) {
+    try {
+      $.#runOrImport(script);
+    } catch {
+      // The worker then lacks functions that the page still has, until the page defines the script again
+      // and the worker tries to load it once more.
+    }
+  }
+
+  // Loads a script the page has just defined.
+  static #loadScript(script) {
+    if (script.isOutdated) {
+      $.#loadOutdatedScript(script);
+    } else {
+      $.#failOnError([script.digest], () => $.#runOrImport(script));
+    }
+  }
+
+  // Loads the scripts the page had loaded when it started the worker, in runs of neighbours with the
+  // same isOutdated, and returns whether the worker has all the current ones.
+  static #loadStartScripts(scripts) {
+    for (const run of $.#splitIntoRuns(scripts)) {
+      if (run[0].isOutdated) {
+        run.forEach((script) => $.#loadOutdatedScript(script));
+        continue;
+      }
+
+      const digests = run.map(({digest}) => digest);
+
+      if (!$.#failOnError(digests, () => $.#importAndDefine(run))) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   // Everything that comes before the page's scripts.
@@ -309,6 +344,19 @@ export default class WorkerRuntime {
     SharedState.restore(sharedState);
   }
 
+  // Defines the script's functions with the function the worker kept for it, without an import, or
+  // imports the script when there is none.
+  static #runOrImport(script) {
+    // An earlier import that failed can have left its script here.
+    globalThis.Hologram.pendingScripts = [];
+
+    if (ScriptRegistry.runAgain(script.digest)) {
+      PageCode.definePendingScripts();
+    } else {
+      $.#importAndDefine([script]);
+    }
+  }
+
   // Puts the worker's monotonic time in step with the page's until the connect message, since the scripts
   // can read it. The page works out its clockOrigin the same way when it posts the message. The difference
   // between the two performance.timeOrigin values would be wrong for a worker started after a sleep or a
@@ -320,10 +368,27 @@ export default class WorkerRuntime {
     ERTS.clockOffset = Date.now() - performance.now() - clockOrigin;
   }
 
+  // Splits the scripts, in order, into arrays of neighbours with the same isOutdated.
+  static #splitIntoRuns(scripts) {
+    const runs = [];
+
+    for (const script of scripts) {
+      const run = runs.at(-1);
+
+      if (run?.[0].isOutdated === script.isOutdated) {
+        run.push(script);
+      } else {
+        runs.push([script]);
+      }
+    }
+
+    return runs;
+  }
+
   static #start(message) {
     if (
       $.#failOnError([], () => $.#prepare(message)) &&
-      $.#loadScripts(message.scripts)
+      $.#loadStartScripts(message.scripts)
     ) {
       globalThis.postMessage({type: "ready"});
     }

@@ -63,8 +63,7 @@ defmodule Hologram.Conformance.ERTS.SignalSuiteTest do
       not_run: [
         {"keeps a process running without a pause, which blocks the page until the client " <>
            "can interrupt one (#2311)", [:unlink_exit]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

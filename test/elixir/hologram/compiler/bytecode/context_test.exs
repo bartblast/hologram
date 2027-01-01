@@ -52,8 +52,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
 
     test "holds only the given functions" do
-      no_mfas = MapSet.new()
-      context = new(@beam_file, no_mfas, no_mfas, no_mfas, MapSet.new([{:aaa, :bbb, 1}]))
+      context = new(@beam_file, MapSet.new(), MapSet.new([{:aaa, :bbb, 1}]))
 
       assert server_only?(context, {:aaa, :bbb, 1})
       refute server_only?(context, {:aaa, :bbb, 2})
@@ -64,7 +63,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   test "waiting_port?/2" do
     no_mfas = MapSet.new()
     waiting_ports = MapSet.new([{:aaa, :bbb, 1}])
-    context = new(@beam_file, no_mfas, no_mfas, no_mfas, no_mfas, waiting_ports)
+    context = new(@beam_file, no_mfas, no_mfas, waiting_ports)
 
     assert waiting_port?(context, {:aaa, :bbb, 1})
     refute waiting_port?(context, {:aaa, :bbb, 2})
@@ -132,9 +131,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
       assert for_function(context, calling_itself, :pausable).self_calls?
 
-      for mode <- [:plain, :waiting] do
-        refute for_function(context, calling_itself, mode).self_calls?
-      end
+      refute for_function(context, calling_itself, :plain).self_calls?
 
       with_try = %{calling_itself | body: [{:try, {:y, 0}, {:f, 6}} | calling_itself.body]}
       refute for_function(context, with_try, :pausable).self_calls?
@@ -156,7 +153,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   test "for_function/3 keeps the stacktraces? field", %{context: context} do
     assert context.stacktraces?
 
-    next = for_function(%{context | stacktraces?: false}, @other_function, :waiting)
+    next = for_function(%{context | stacktraces?: false}, @other_function, :pausable)
     assert next.stacktraces? == false
   end
 
@@ -240,11 +237,11 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   test "put_call/2 records each call once, for the current function only", %{context: context} do
     with_calls =
       context
-      |> put_call(:callback)
+      |> put_call({:erlang, :apply, 3})
       |> put_call({:local, {:g, 0}})
-      |> put_call(:callback)
+      |> put_call({:erlang, :apply, 3})
 
-    assert with_calls.calls == MapSet.new([:callback, {:local, {:g, 0}}])
+    assert with_calls.calls == MapSet.new([{:erlang, :apply, 3}, {:local, {:g, 0}}])
     assert for_function(with_calls, @other_function).calls == MapSet.new()
   end
 
@@ -414,7 +411,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   end
 
   test "pausable?/2" do
-    context = new(@beam_file, MapSet.new(), MapSet.new(), MapSet.new([{:m, :a, 1}]))
+    context = new(@beam_file, MapSet.new([{:m, :a, 1}]))
 
     assert pausable?(context, {:m, :a, 1})
     refute pausable?(context, {:m, :a, 2})
@@ -688,11 +685,9 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   end
 
   describe "return_js/2" do
-    test "in a plain and a waiting function", %{context: context} do
-      for mode <- [:plain, :waiting] do
-        js = return_js(%{context | mode: mode}, "x0")
-        assert IO.iodata_to_binary(js) == "return x0;"
-      end
+    test "in a plain function", %{context: context} do
+      js = return_js(%{context | mode: :plain}, "x0")
+      assert IO.iodata_to_binary(js) == "return x0;"
     end
 
     test "in a pausable function", %{context: context} do
