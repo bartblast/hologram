@@ -69,11 +69,12 @@ export default class ERTS {
     return $.#taskMfaValue;
   }
 
-  // Version of each OTP application whose modules the bundle carries, keyed by
-  // application name - what :application.get_key/2 answers :vsn from. Assigned
-  // by the runtime bundle from compiler-emitted data, and empty when client
-  // stacktraces are disabled, which also emits no per-module app metadata.
-  static appVersions = {};
+  // Version of each OTP application whose modules the bundle carries, as the
+  // boxed term its spec holds, keyed by application name - what
+  // :application.get_key/2 answers :vsn from. Assigned by the runtime bundle from
+  // compiler-emitted data, and empty when client stacktraces are disabled, which
+  // also emits no per-module app metadata.
+  static appVersions = new Map();
 
   static applicationEnv = ApplicationEnv;
 

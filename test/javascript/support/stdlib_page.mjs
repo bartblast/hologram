@@ -942,7 +942,7 @@ export async function runCase(run, module, name) {
 // one. Takes the entries of the manually ported Elixir functions, the ones of the error bundle
 // included, since the page holds all the functions (see Compiler.render_ported_functions/2).
 export function start(
-  {appVersions, config, pausableExecution, pcre2Version},
+  {config, pausableExecution, pcre2Version},
   portedEntries,
 ) {
   globalThis.Hologram.config = config;
@@ -952,7 +952,6 @@ export function start(
     ERTS.scheduler = Scheduler;
   }
 
-  ERTS.appVersions = appVersions;
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
   ERTS.pcre2Version = pcre2Version;

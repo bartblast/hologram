@@ -12,9 +12,11 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
   match it.
 
   The modules named below have no application, so no application prefix leaks
-  into the shapes being pinned. The prefix has a test of its own.
+  into the shapes being pinned. The prefix has tests of its own, which load an
+  application that owns MyModule and unload it again.
   """
-  use Hologram.Test.BasicCase, async: true
+  # Not async: loads applications, which the whole VM sees.
+  use Hologram.Test.BasicCase, async: false
 
   @moduletag :consistency
 
@@ -37,6 +39,16 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
   end
 
   defp format(frames), do: Exception.format_stacktrace(frames)
+
+  # The application part of a rendered frame, whose module an application with the given version owns.
+  defp format_application(vsn) do
+    :ok = :application.load({:application, :my_app, modules: [MyModule], vsn: vsn})
+    on_exit(fn -> :application.unload(:my_app) end)
+
+    "    " <> rest = format([{MyModule, :my_fun, 1, [file: @file_path, line: 11]}])
+
+    String.replace_suffix(rest, "lib/my_module.ex:11: MyModule.my_fun/1\n", "")
+  end
 
   # The location part of a rendered frame.
   defp format_location(location) do
@@ -61,9 +73,8 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
       assert format([]) == "\n"
     end
 
-    # The only case whose values differ from its JavaScript twin: a module can
-    # only be shown here if it really belongs to an application, whereas the
-    # client is told which one owns it. The shape being pinned is the same.
+    # The values differ from the JavaScript twin, since the module here belongs to
+    # a real application. The shape being pinned is the same.
     #
     # The version is taken from the application rather than written out, since
     # the suite runs against more than one Elixir.
@@ -73,6 +84,43 @@ defmodule Hologram.ExJsConsistency.Elixir.ExceptionTest do
 
       assert format(frames) ==
                "    (elixir #{vsn}) lib/enum.ex:11: Enum.map/2\n"
+    end
+
+    test "application version, empty" do
+      assert format_application([]) == "(my_app ) "
+    end
+
+    test "application version, binary" do
+      assert format_application("1.2.3") == "(my_app) "
+    end
+
+    test "application version, with a quote" do
+      assert format_application(~c"1\"2") == "(my_app 1\"2) "
+    end
+
+    test "application version, nested chardata" do
+      assert format_application(["1.", ~c"0"]) == "(my_app 1.0) "
+    end
+
+    test "application version, list that isn't text" do
+      expected_msg = """
+      cannot convert the given list to a string.
+
+      To be converted to a string, a list must either be empty or only
+      contain the following elements:
+
+        * strings
+        * integers representing Unicode code points
+        * a list containing one of these three elements
+
+      Please check the given list or call inspect/1 to get the list representation, got:
+
+      [1, :a]
+      """
+
+      assert_error ArgumentError, expected_msg, fn ->
+        format_application([1, :a])
+      end
     end
 
     test "names an Erlang module as the atom it is" do

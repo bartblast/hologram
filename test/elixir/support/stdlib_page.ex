@@ -9,6 +9,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.Esbuild
+  alias Hologram.Compiler.JsCode
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
@@ -223,7 +224,6 @@ defmodule Hologram.Test.StdlibPage do
     callbacks = Enum.map(suite.callbacks, fn {name, arity} -> "#{name}/#{arity}" end)
 
     start_opts = %{
-      appVersions: Map.new(app_versions),
       config: %{stacktraces: true},
       pausableExecution: Hologram.pausable_execution?(),
       pcre2Version: :re.version()
@@ -252,6 +252,7 @@ defmodule Hologram.Test.StdlibPage do
       Utils,
     } = deps;
 
+    ERTS.appVersions = #{JsCode.encode_app_versions(app_versions)};
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
 
     start(#{Jason.encode!(start_opts)}, #{ported_functions.entries});

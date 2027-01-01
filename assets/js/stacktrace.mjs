@@ -49,6 +49,21 @@ function extractAnonymousFunParent(name) {
   return match === null ? null : {arity: match[2], name: match[1]};
 }
 
+// The application a frame's module belongs to, with its version. The server writes
+// out only a version that is a list, an empty one included, and names the
+// application alone for any other term.
+function formatApp(appName) {
+  if (appName === null) {
+    return "";
+  }
+
+  const version = ERTS.appVersions.get(appName);
+
+  return version !== undefined && Type.isList(version)
+    ? `(${appName} ${interpolate(version)}) `
+    : `(${appName}) `;
+}
+
 // What a frame says was passed: the arity when that is all it kept, and the
 // arguments themselves when it kept those.
 function formatArity(arityOrArgs) {
@@ -279,16 +294,9 @@ export default class Stacktrace {
     }
 
     const appName = Type.isAtom(moduleTerm) ? $.appOf(moduleTerm) : null;
-    const version = appName === null ? null : ERTS.appVersions[appName];
-
-    let app = "";
-
-    if (appName !== null) {
-      app = version ? `(${appName} ${version}) ` : `(${appName}) `;
-    }
 
     return {
-      app,
+      app: formatApp(appName),
       appName,
       location: formatLocation(location),
       running: formatMfa(moduleTerm, functionTerm, arityOrArgs),

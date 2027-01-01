@@ -770,7 +770,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           built_in_impl_protocols(new_impls, new_module_info_plt)
         )
 
-      runtime_kept? = runtime_kept?(cache.runtime, graph_unchanged?, module_digests_diff)
+      runtime_kept? = runtime_kept?(cache.runtime, graph_unchanged?)
 
       # What the data layer derives from the build (see derive_data_layer!/1) is kept whole while
       # the edit touches nothing it reads (see data_layer_kept?/3): its dumps are on disk from the
@@ -941,15 +941,11 @@ defmodule Mix.Tasks.Compile.Hologram do
       }
 
       # Derived before the graph is split into runtime and page parts, so that the
-      # applications reached from pages are named as well. Kept whenever the runtime's MFAs are: the
-      # graph is the same then, and no dependency was edited.
-      app_versions =
-        build_app_versions(
-          cache.app_versions,
-          call_graph_for_runtime,
-          module_digests_diff,
-          graph_unchanged?
-        )
+      # applications reached from pages are named as well.
+      {apps, reached_app_versions} =
+        build_app_versions(cache.apps, call_graph_for_runtime, graph_unchanged?)
+
+      app_versions = bundled_app_versions(reached_app_versions)
 
       call_graph_for_pages =
         build_pages_graph(call_graph_for_runtime, runtime_analysis.shared_mfas, off_rules)
@@ -1242,7 +1238,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           chunk_entry_file_opts
         )
 
-      Cache.put_app_versions(app_versions)
+      Cache.put_apps(apps)
       Cache.put_encoding_inputs(encoding_inputs)
       Cache.put_module_metadata(module_metadata)
       Cache.put_template_modules(template_modules)
@@ -1517,22 +1513,20 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # The versions of the applications the graph reaches, kept between compiles: they are a fact of the
-  # graph, so a compile that left it as it was keeps them, unless a dependency outside the graph was
-  # edited, which can move a version (see Hologram.Compiler.app_versions_changed?/2). Any change of
-  # the graph can move the set: an edited function can start calling an application the graph didn't
-  # reach, or stop calling one nothing else reaches, whether or not a module was built or dropped.
-  defp build_app_versions(nil, call_graph, _module_digests_diff, _graph_unchanged?) do
-    Compiler.build_app_versions(call_graph)
+  # The names of the applications the graph reaches, and the version of each. The names come from the
+  # graph and from the applications loaded when it was last walked, so a compile that left the graph as
+  # it was keeps them, and an application first loaded later is named after the next change of the graph.
+  # Any change of the graph can move the set: an edited function can start calling an application the
+  # graph didn't reach, or stop calling one nothing else reaches, whether or not a module was built or
+  # dropped. The versions are read on every compile, since one can change with no module edited, like
+  # when only the version in mix.exs changes.
+  defp build_app_versions(kept_apps, _call_graph, true) when kept_apps != nil do
+    {kept_apps, Compiler.read_app_versions(kept_apps)}
   end
 
-  defp build_app_versions(kept_app_versions, call_graph, module_digests_diff, graph_unchanged?) do
-    if graph_unchanged? and
-         not Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app()) do
-      kept_app_versions
-    else
-      Compiler.build_app_versions(call_graph)
-    end
+  defp build_app_versions(_kept_apps, call_graph, _graph_unchanged?) do
+    app_versions = Compiler.build_app_versions(call_graph)
+    {Keyword.keys(app_versions), app_versions}
   end
 
   # The files of the data model bundle the build serves, which the cleanup at the end keeps.
@@ -1917,6 +1911,13 @@ defmodule Mix.Tasks.Compile.Hologram do
       Compiler.gzip_path(bundle_info.static_bundle_path),
       bundle_info.static_source_map_path
     ]
+  end
+
+  # The application versions the runtime bundle carries: none while client stack traces are off (see
+  # Hologram.Compiler.JsCode.encode_app_versions/1), so that a changed one doesn't rebuild it then. A
+  # change of the setting rebuilds it, since the setting is one of the bundle inputs.
+  defp bundled_app_versions(reached_app_versions) do
+    if Hologram.client_stacktraces?(), do: reached_app_versions, else: []
   end
 
   # Builds the IR the given chunks' entry files read.
@@ -3519,7 +3520,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The runtime's MFAs and the struct types its code names are walks of the graph, so a compile
-  # that kept them (see runtime_kept?/3) finds the ones the runtime bundle on disk was built from.
+  # that kept them (see runtime_kept?/2) finds the ones the runtime bundle on disk was built from.
   defp runtime_analysis(kept_runtime, _call_graph, true) do
     Map.take(kept_runtime, [
       :eager_mfas,
@@ -3551,16 +3552,12 @@ defmodule Mix.Tasks.Compile.Hologram do
     kept_runtime.js_binding_modules != js_binding_modules
   end
 
-  # The runtime's MFAs and the app versions are derived from the graph alone, so a compile that left
-  # the graph as it was keeps them, unless a dependency outside the graph was edited, which can move
-  # a version (see Hologram.Compiler.app_versions_changed?/2). With no runtime state kept (the first
-  # compile in a VM, or one after a compile that failed while bundling) they are listed again.
-  defp runtime_kept?(nil, _graph_unchanged?, _module_digests_diff), do: false
+  # The runtime's MFAs are derived from the graph alone, so a compile that left the graph as it was
+  # keeps them. With no runtime state kept (the first compile in a VM, or one after a compile that
+  # failed while bundling) they are listed again.
+  defp runtime_kept?(nil, _graph_unchanged?), do: false
 
-  defp runtime_kept?(_kept_runtime, graph_unchanged?, module_digests_diff) do
-    graph_unchanged? and
-      not Compiler.app_versions_changed?(module_digests_diff, Reflection.otp_app())
-  end
+  defp runtime_kept?(_kept_runtime, graph_unchanged?), do: graph_unchanged?
 
   # The page callers of the exposed runtime functions are left out: one opens functions only for a page
   # that has it in its own reach. The page starts or stops reaching it through an edit on a path from
@@ -3833,7 +3830,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # What the runtime's dynamic calls open is taken from the runtime's MFAs, so a compile that kept
-  # them (see runtime_kept?/3) keeps it too.
+  # them (see runtime_kept?/2) keeps it too.
   defp list_runtime_dynamic_calls(kept_runtime, _call_graph, _runtime_analysis, _ir_plt, true),
     do: kept_runtime.dynamic_calls
 
@@ -3983,7 +3980,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The JavaScript inputs are the served bundles' own records, so that a file saved while the compile
-  # ran is recorded as the bundle that read it saw it. So are the Erlang digests the graph's own.
+  # ran is recorded as the bundle that read it saw it. So are the Erlang digests the graph's own, and
+  # the app versions the ones the runtime bundle carries.
   defp maybe_record_compile_inputs(served_bundles_info, dump_path, opts) do
     cache = Cache.get()
 
@@ -3997,6 +3995,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       opts
       |> CompileInputs.build()
+      |> Map.put(:app_versions, cache.runtime.app_versions)
       |> Map.put(:erlang_digests, erlang_digests)
       |> Map.put(:js_inputs, js_inputs)
       |> CompileInputs.dump(dump_path)

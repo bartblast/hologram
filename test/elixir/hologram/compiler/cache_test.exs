@@ -58,7 +58,7 @@ defmodule Hologram.Compiler.CacheTest do
 
   # Puts a value into every field the compile state dump holds.
   defp put_full_state do
-    put_app_versions(hologram: "1.0.0")
+    put_apps([:hologram])
     put_bundle_inputs(%{client_stacktraces?: true})
 
     put_chunks(%{
@@ -96,7 +96,7 @@ defmodule Hologram.Compiler.CacheTest do
     put_pending_pages([Module2])
 
     put_runtime(%{
-      app_versions: [hologram: "1.0.0"],
+      app_versions: [hologram: ~c"1.0.0"],
       bundle_info: %{digest: "b", js_inputs: %{"/app/assets/js/runtime.mjs" => {:digest, 2}}},
       error_bundle_info: %{
         digest: "d",
@@ -114,7 +114,7 @@ defmodule Hologram.Compiler.CacheTest do
   # One put per field the compile state dump holds, each with a value the empty cache does not hold.
   defp put_new_values do
     [
-      fn -> put_app_versions(hologram: "1.0.0") end,
+      fn -> put_apps([:hologram]) end,
       fn -> put_bundle_inputs(%{client_stacktraces?: true}) end,
       fn -> put_chunks(chunks_state_reading(%{})) end,
       fn -> put_data_layer(data_layer_state()) end,
@@ -412,9 +412,9 @@ defmodule Hologram.Compiler.CacheTest do
       assert dump_compile_state(path, false) == :written
 
       assert read_compile_state_dump(path) ==
-               {18,
+               {19,
                 %{
-                  app_versions: [hologram: "1.0.0"],
+                  apps: [:hologram],
                   bundle_inputs: %{client_stacktraces?: true},
                   chunks: %{
                     bundle_infos: %{
@@ -456,7 +456,7 @@ defmodule Hologram.Compiler.CacheTest do
                   },
                   pending_pages: MapSet.new([Module2]),
                   runtime: %{
-                    app_versions: [hologram: "1.0.0"],
+                    app_versions: [hologram: ~c"1.0.0"],
                     bundle_info: %{
                       digest: "b",
                       js_inputs: %{"/app/assets/js/runtime.mjs" => {:digest, 2}}
@@ -479,7 +479,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       dump_compile_state(path, false)
 
-      {18, compile_state} = read_compile_state_dump(path)
+      {19, compile_state} = read_compile_state_dump(path)
       refute Map.has_key?(compile_state, :page_mfas)
     end
 
@@ -507,7 +507,7 @@ defmodule Hologram.Compiler.CacheTest do
 
       assert dump_compile_state(path, false) == :written
 
-      {18, compile_state} = read_compile_state_dump(path)
+      {19, compile_state} = read_compile_state_dump(path)
       assert compile_state.pending_pages == MapSet.new([Module3])
     end
 
@@ -517,7 +517,7 @@ defmodule Hologram.Compiler.CacheTest do
       File.write!(path, "stale")
 
       assert dump_compile_state(path, true) == :written
-      assert {18, _compile_state} = read_compile_state_dump(path)
+      assert {19, _compile_state} = read_compile_state_dump(path)
     end
 
     test "creates the path's directory", %{path: path} do
@@ -537,7 +537,7 @@ defmodule Hologram.Compiler.CacheTest do
              |> Path.dirname()
              |> File.ls!() == ["compile_state.bin"]
 
-      assert {18, _compile_state} = read_compile_state_dump(path)
+      assert {19, _compile_state} = read_compile_state_dump(path)
     end
   end
 
@@ -586,7 +586,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().pending_pages == MapSet.new()
     end
 
-    test "keeps the call graph, the Erlang info PLT, the IR PLT, the module infos, the module metadata, the app versions and the bundle inputs" do
+    test "keeps the call graph, the Erlang info PLT, the IR PLT, the module infos, the module metadata, the reached applications and the bundle inputs" do
       %{
         call_graph: call_graph,
         erlang_info_plt: erlang_info_plt,
@@ -599,7 +599,7 @@ defmodule Hologram.Compiler.CacheTest do
       PLT.put(ir_plt, Module1, :ir_1)
       PLT.put(module_info_plt, Module1, %{digest: "a"})
       put_module_infos({123, "t"}, MapSet.new([Module1]))
-      put_app_versions(hologram: "1.0.0")
+      put_apps([:hologram])
       bundle_inputs = %{client_stacktraces?: true}
       put_bundle_inputs(bundle_inputs)
       module_metadata = %{Module1 => %{app: :hologram}}
@@ -608,7 +608,7 @@ defmodule Hologram.Compiler.CacheTest do
       forget_bundles()
 
       assert %{
-               app_versions: [hologram: "1.0.0"],
+               apps: [:hologram],
                bundle_inputs: ^bundle_inputs,
                call_graph: ^call_graph,
                dumped_at: 123,
@@ -831,7 +831,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert load_compile_state(path) == :ok
 
       assert %{
-               app_versions: [hologram: "1.0.0"],
+               apps: [:hologram],
                bundle_inputs: %{client_stacktraces?: true},
                chunks: chunks,
                data_layer: data_layer,
@@ -841,7 +841,7 @@ defmodule Hologram.Compiler.CacheTest do
                pages_plt: pages_plt,
                pending_pages: pending_pages,
                runtime: %{
-                 app_versions: [hologram: "1.0.0"],
+                 app_versions: [hologram: ~c"1.0.0"],
                  bundle_info: %{
                    digest: "b",
                    js_inputs: %{"/app/assets/js/runtime.mjs" => {:digest, 2}}
@@ -934,11 +934,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {18, compile_state} = read_compile_state_dump(path)
+      {19, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({18, Map.delete(compile_state, :chunks)})
+        SerializationUtils.serialize({19, Map.delete(compile_state, :chunks)})
       )
 
       stop_cache()
@@ -954,11 +954,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {18, compile_state} = read_compile_state_dump(path)
+      {19, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({18, Map.delete(compile_state, :data_layer)})
+        SerializationUtils.serialize({19, Map.delete(compile_state, :data_layer)})
       )
 
       stop_cache()
@@ -974,11 +974,11 @@ defmodule Hologram.Compiler.CacheTest do
       put_full_state()
       dump_compile_state(path, false)
 
-      {18, compile_state} = read_compile_state_dump(path)
+      {19, compile_state} = read_compile_state_dump(path)
 
       File.write!(
         path,
-        SerializationUtils.serialize({18, Map.delete(compile_state, :template_refs)})
+        SerializationUtils.serialize({19, Map.delete(compile_state, :template_refs)})
       )
 
       stop_cache()
@@ -1119,7 +1119,7 @@ defmodule Hologram.Compiler.CacheTest do
 
   test "put_runtime/1" do
     runtime_state = %{
-      app_versions: [hologram: "1.0.0"],
+      app_versions: [hologram: ~c"1.0.0"],
       bundle_info: %{digest: "a", js_inputs: %{}},
       error_bundle_info: %{digest: "b", js_inputs: %{}},
       js_binding_modules: MapSet.new([Module1]),
@@ -1222,9 +1222,9 @@ defmodule Hologram.Compiler.CacheTest do
       assert get().pending_pages == MapSet.new()
     end
 
-    test "stops the kept page states and MFA lists and forgets the app versions, the module metadata, the runtime, the data layer, the template modules and refs and the bundle inputs, and marks the compile state as unchanged" do
+    test "stops the kept page states and MFA lists and forgets the reached applications, the module metadata, the runtime, the data layer, the template modules and refs and the bundle inputs, and marks the compile state as unchanged" do
       %{page_mfas_plt: old_page_mfas_plt, pages_plt: old_pages_plt} = get()
-      put_app_versions(hologram: "1.0.0")
+      put_apps([:hologram])
       put_bundle_inputs(%{client_stacktraces?: true})
       put_data_layer(data_layer_state())
       put_module_metadata(%{Module1 => %{app: :hologram}})
@@ -1243,7 +1243,7 @@ defmodule Hologram.Compiler.CacheTest do
       reset()
 
       %{
-        app_versions: app_versions,
+        apps: apps,
         bundle_inputs: bundle_inputs,
         compile_state_changed?: compile_state_changed?,
         data_layer: data_layer,
@@ -1261,7 +1261,7 @@ defmodule Hologram.Compiler.CacheTest do
       assert new_page_mfas_plt.table_ref != old_page_mfas_plt.table_ref
       assert PLT.keys(new_pages_plt) == []
       assert PLT.keys(new_page_mfas_plt) == []
-      assert app_versions == nil
+      assert apps == nil
       assert bundle_inputs == nil
       refute compile_state_changed?
       assert data_layer == nil
