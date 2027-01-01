@@ -42,8 +42,23 @@ describe("WorkerRuntime", () => {
     "my-static-path": "/my-asset-path",
   };
 
-  const scriptA = {digest: "AAAAAAAA", path: "/hologram/page-A-AAAAAAAA.js"};
-  const scriptB = {digest: "BBBBBBBB", path: "/hologram/chunk-BBBBBBBB.js"};
+  const scriptA = {
+    digest: "AAAAAAAA",
+    outdatedAt: null,
+    path: "/hologram/page-A-AAAAAAAA.js",
+  };
+
+  const scriptB = {
+    digest: "BBBBBBBB",
+    outdatedAt: null,
+    path: "/hologram/chunk-BBBBBBBB.js",
+  };
+
+  const scriptC = {
+    digest: "CCCCCCCC",
+    outdatedAt: null,
+    path: "/hologram/chunk-CCCCCCCC.js",
+  };
 
   // Statics and globals that a start or a test sets, all of them shared with the other test files.
   const SAVED = [
@@ -62,7 +77,7 @@ describe("WorkerRuntime", () => {
       ],
     ],
     [NodeTable, ["clientCreation"]],
-    [ScriptRegistry, ["paths", "statuses"]],
+    [ScriptRegistry, ["defineFunctions", "paths", "statuses"]],
     [TrustedTypes, ["cachedPolicy"]],
     [Threads, ["handlers"]],
     [WorkerRuntime, ["dataLayer", "failureReason"]],
@@ -156,8 +171,10 @@ describe("WorkerRuntime", () => {
       },
       [scriptA.path]: announcing("a"),
       [scriptB.path]: announcing("b"),
+      [scriptC.path]: announcing("c"),
     };
 
+    ScriptRegistry.defineFunctions = new Map();
     ScriptRegistry.paths = new Map();
     ScriptRegistry.statuses = new Map();
     TrustedTypes.cachedPolicy = null;
@@ -199,6 +216,17 @@ describe("WorkerRuntime", () => {
     Threads.reset();
     restoreSaved();
   });
+
+  // Records when the copies of each script are held and let go, among the other events.
+  const recordCopyChanges = () => {
+    sinon
+      .stub(Interpreter, "holdScriptCopies")
+      .callsFake((digest) => events.push(`hold ${digest}`));
+
+    sinon
+      .stub(Interpreter, "releaseScriptCopies")
+      .callsFake((digest) => events.push(`release ${digest}`));
+  };
 
   const assertFailed = (reason, digests) =>
     assert.deepStrictEqual(posted().at(-1), {
@@ -511,6 +539,169 @@ describe("WorkerRuntime", () => {
 
       assert.notInclude(events, "define b BBBBBBBB");
     });
+
+    describe("with outdated scripts", () => {
+      const scriptD = {
+        digest: "DDDDDDDD",
+        outdatedAt: null,
+        path: "/hologram/chunk-DDDDDDDD.js",
+      };
+
+      const scriptE = {
+        digest: "EEEEEEEE",
+        outdatedAt: null,
+        path: "/hologram/chunk-EEEEEEEE.js",
+      };
+
+      beforeEach(() => {
+        recordCopyChanges();
+        scriptBodies[scriptD.path] = announcing("d");
+        scriptBodies[scriptE.path] = announcing("e");
+      });
+
+      it("imports them one at a time and lets go of the copies of each move's before the next, then the current ones together", () => {
+        start({
+          scripts: [
+            {...scriptA, outdatedAt: 1},
+            {...scriptB, outdatedAt: 1},
+            {...scriptC, outdatedAt: 2},
+            scriptD,
+            scriptE,
+          ],
+        });
+
+        assert.deepStrictEqual(events, [
+          "define ported functions",
+          `import ${scriptA.path}`,
+          "define a AAAAAAAA",
+          `import ${scriptB.path}`,
+          "define b BBBBBBBB",
+          "release AAAAAAAA",
+          "release BBBBBBBB",
+          `import ${scriptC.path}`,
+          "define c CCCCCCCC",
+          "release CCCCCCCC",
+          `import ${scriptD.path} ${scriptE.path}`,
+          "define d DDDDDDDD",
+          "define e EEEEEEEE",
+          "post ready",
+        ]);
+      });
+
+      // B was outdated already when the page defined it, and A and C were outdated by a later move.
+      it("holds the copies of one that was outdated only after the next was defined", () => {
+        start({
+          scripts: [
+            {...scriptA, outdatedAt: 3},
+            {...scriptB, outdatedAt: 2},
+            {...scriptC, outdatedAt: 3},
+          ],
+        });
+
+        assert.deepStrictEqual(events, [
+          "define ported functions",
+          `import ${scriptA.path}`,
+          "define a AAAAAAAA",
+          `import ${scriptB.path}`,
+          "define b BBBBBBBB",
+          "release BBBBBBBB",
+          `import ${scriptC.path}`,
+          "define c CCCCCCCC",
+          "release AAAAAAAA",
+          "release CCCCCCCC",
+          "post ready",
+        ]);
+      });
+
+      it("goes on without one that can't be imported or whose definitions raise", () => {
+        // Its leftovers mustn't be defined with the next script.
+        scriptBodies[scriptA.path] = () => {
+          announcing("a")();
+          throw new Error("my_error");
+        };
+
+        scriptBodies[scriptB.path] = () =>
+          announce(() => {
+            throw new Error("my_error");
+          });
+
+        start({
+          scripts: [
+            {...scriptA, outdatedAt: 1},
+            {...scriptB, outdatedAt: 1},
+            {...scriptC, outdatedAt: 1},
+            scriptD,
+          ],
+        });
+
+        assert.deepStrictEqual(
+          events.filter((event) => event.startsWith("define ")),
+          ["define ported functions", "define c CCCCCCCC", "define d DDDDDDDD"],
+        );
+
+        assert.deepStrictEqual(posted(), [{type: "ready"}]);
+        assert.isNull(WorkerRuntime.failureReason);
+      });
+
+      it("fails when a current one after them can't be loaded", () => {
+        scriptBodies[scriptB.path] = () => {
+          throw new Error("my_error");
+        };
+
+        start({scripts: [{...scriptA, outdatedAt: 1}, scriptB]});
+
+        assert.lengthOf(posted(), 1);
+        assertFailed("Error: my_error", ["BBBBBBBB"]);
+      });
+    });
+
+    // With the real copies, whose digests stay released for the other tests.
+    it("doesn't keep a copy of an earlier build in place of a later build's function", () => {
+      const oldScript = {
+        digest: "worker_runtime_old_digest",
+        outdatedAt: 1,
+        path: "/hologram/chunk-old.js",
+      };
+
+      const newScript = {
+        digest: "worker_runtime_new_digest",
+        outdatedAt: 2,
+        path: "/hologram/chunk-new.js",
+      };
+
+      const definePlain = (result) =>
+        Interpreter.defineErlangFunction(
+          "worker_runtime_start_test",
+          "my_fun",
+          0,
+          () => Type.atom(result),
+        );
+
+      scriptBodies[oldScript.path] = () =>
+        announce(() => {
+          definePlain("old");
+
+          Interpreter.defineErlangFunctionCopy(
+            "worker_runtime_start_test",
+            "my_fun",
+            0,
+            () => Type.atom("old copy"),
+          );
+        });
+
+      scriptBodies[newScript.path] = () => announce(() => definePlain("new"));
+
+      try {
+        start({scripts: [oldScript, newScript]});
+
+        const proxy = globalThis.Erlang_Worker_Runtime_Start_Test;
+
+        assert.deepStrictEqual(proxy["my_fun/0"](), Type.atom("new"));
+        assert.isFalse("my_fun@async/0" in proxy);
+      } finally {
+        delete globalThis.Erlang_Worker_Runtime_Start_Test;
+      }
+    });
   });
 
   describe("load", () => {
@@ -577,9 +768,6 @@ describe("WorkerRuntime", () => {
     });
 
     it("goes on after a failure, also when the failed script had announced itself", () => {
-      const scriptC = {digest: "CCCCCCCC", path: "/hologram/chunk-CCCCCCCC.js"};
-      scriptBodies[scriptC.path] = announcing("c");
-
       scriptBodies[scriptB.path] = () => {
         announcing("b")();
         throw new Error("my_error");
@@ -594,6 +782,103 @@ describe("WorkerRuntime", () => {
         `import ${scriptC.path}`,
         "define c CCCCCCCC",
       ]);
+    });
+  });
+
+  describe("load of a script the worker may have already", () => {
+    beforeEach(() => {
+      start({scripts: [scriptA]});
+      recordCopyChanges();
+      events = [];
+      globalThis.postMessage.resetHistory();
+    });
+
+    it("defines it again without an import, with its copies held", () => {
+      applyEntry({kind: "load", script: scriptA});
+
+      assert.deepStrictEqual(events, ["hold AAAAAAAA", "define a AAAAAAAA"]);
+      assert.isTrue(ScriptRegistry.isLoaded(["AAAAAAAA"]));
+    });
+
+    it("imports one the worker doesn't have, with its copies held", () => {
+      applyEntry({kind: "load", script: scriptB});
+
+      assert.deepStrictEqual(events, [
+        "hold BBBBBBBB",
+        `import ${scriptB.path}`,
+        "define b BBBBBBBB",
+      ]);
+    });
+
+    it("imports one that was forgotten", () => {
+      applyEntry({kind: "forget", digests: ["AAAAAAAA"]});
+      applyEntry({kind: "load", script: scriptA});
+
+      assert.deepStrictEqual(events, [
+        "hold AAAAAAAA",
+        `import ${scriptA.path}`,
+        "define a AAAAAAAA",
+      ]);
+    });
+
+    it("lets go of the copies of one that is outdated already before it defines it", () => {
+      applyEntry({kind: "load", script: {...scriptA, outdatedAt: 1}});
+      applyEntry({kind: "load", script: {...scriptB, outdatedAt: 2}});
+
+      assert.deepStrictEqual(events, [
+        "release AAAAAAAA",
+        "define a AAAAAAAA",
+        "release BBBBBBBB",
+        `import ${scriptB.path}`,
+        "define b BBBBBBBB",
+      ]);
+    });
+
+    it("goes on without an outdated one that can't be imported", () => {
+      scriptBodies[scriptB.path] = () => {
+        throw new Error("my_error");
+      };
+
+      applyEntry({kind: "load", script: {...scriptB, outdatedAt: 1}});
+
+      assert.deepStrictEqual(posted(), []);
+      assert.isNull(WorkerRuntime.failureReason);
+    });
+
+    it("fails when the definitions raise this time, and imports it the next time", async () => {
+      const define = sinon.stub();
+      define.onSecondCall().throws(new Error("my_error"));
+      scriptBodies[scriptB.path] = () => announce(define);
+
+      applyEntry({kind: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptB});
+
+      assert.lengthOf(posted(), 1);
+      assertFailed("Error: my_error", ["BBBBBBBB"]);
+
+      // Nothing else is raised later, outside the entry.
+      await waitForEventLoop();
+
+      events = [];
+      applyEntry({kind: "load", script: scriptB});
+      assert.include(events, `import ${scriptB.path}`);
+    });
+
+    it("doesn't define what a failed import left behind", () => {
+      scriptBodies[scriptB.path] = () => {
+        announcing("b")();
+        throw new Error("my_error");
+      };
+
+      applyEntry({kind: "load", script: scriptB});
+      applyEntry({kind: "load", script: scriptA});
+
+      assert.deepStrictEqual(events.slice(-2), [
+        "hold AAAAAAAA",
+        "define a AAAAAAAA",
+      ]);
+
+      assert.notInclude(events, "define b BBBBBBBB");
     });
   });
 

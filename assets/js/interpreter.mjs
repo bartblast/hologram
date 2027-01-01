@@ -157,11 +157,14 @@ export default class Interpreter {
   // functions, by the copy's key, with null for a copy defined outside a script, like the
   // runtime's. A page script holds only the copies its own waiting code reaches, so another page's
   // plain definition of a function must not take the copy a page loaded earlier still calls, and
-  // every script that defined a copy still holds a page that may call it (see #setWaitingVersion()).
+  // every script that defined a copy still holds a page that may call it, unless the script's copies
+  // were let go (see #setWaitingVersion() and #releasedScripts).
   static #copyScripts = new WeakMap();
 
-  // The digests of the scripts whose copies a plain definition replaces again: a live reload
-  // rebuilt or deleted their pages, so their copies can be stale (see releaseScriptCopies()).
+  // The digests of the scripts whose copies a plain definition replaces again, since they can be stale:
+  // a live reload rebuilt or deleted their pages, or the tab's page code moved to another build (see
+  // releaseScriptCopies()). A script is taken out when its copies are held again (see
+  // holdScriptCopies()).
   static #releasedScripts = new Set();
 
   // The reflection functions, which a missing one gets a hint for in #undefinedFunctionHint().
@@ -927,10 +930,23 @@ export default class Interpreter {
     return entry;
   }
 
+  // Keeps plain definitions from replacing the waiting copies the script with the given digest
+  // defined, as before they were let go (see releaseScriptCopies()), and the ones it defines from now
+  // on. Called for a script the server names for the current build, before its functions are defined
+  // again or while it's still to arrive, and for one that is as if the tab never heard of it (see
+  // PageCode.outdateScripts()).
+  static holdScriptCopies(scriptDigest) {
+    Interpreter.#releasedScripts.delete(scriptDigest);
+  }
+
   // Lets plain definitions replace again the waiting copies the script with the given digest
-  // defined. Called for a page a live reload rebuilt or deleted while this tab stays on another
-  // page: its copies can be stale, as the function may have changed or left the copy set, and a page
-  // that still calls one was rebuilt with it, so it is loaded afresh when visited again.
+  // defined, as its copies can be stale: the function may have changed or left the copy set. Called:
+  //
+  // - for a page a live reload rebuilt or deleted while this tab stays on another page. A page that
+  //   still calls such a copy was rebuilt with it, so it is loaded afresh when visited again.
+  // - for every script the tab knows when its page code moves to another build (see
+  //   PageCode.outdateScripts()). The ones the new build still has are held again when a payload names
+  //   them (see holdScriptCopies()).
   static releaseScriptCopies(scriptDigest) {
     Interpreter.#releasedScripts.add(scriptDigest);
   }
@@ -3793,8 +3809,7 @@ export default class Interpreter {
   }
 
   // Whether a script whose page may still call a waiting copy defined it, given the digests of the
-  // scripts that defined the copy: one that a live reload hasn't released (see
-  // releaseScriptCopies()).
+  // scripts that defined the copy: one that isn't released (see releaseScriptCopies()).
   static #isCopyHeld(scripts) {
     for (const script of scripts) {
       if (!Interpreter.#releasedScripts.has(script)) {
@@ -4325,9 +4340,15 @@ export default class Interpreter {
   // "<fun>@async/<arity>", unless a script whose page may still call it defined a waiting copy for
   // that key: a page holds only the copies its own waiting code reaches, so a page that holds the
   // function without its copy loaded later must not take the copy away from a page loaded before,
-  // whose script is never defined again. Once a live reload released every script that defined a
-  // copy, the plain function replaces it, and a copy right after it from the same script replaces
-  // the plain function as before.
+  // whose script isn't defined again just because the page is visited again. Once every script that
+  // defined a copy is released (see releaseScriptCopies()), the plain function replaces it, and a copy
+  // right after it from the same script replaces the plain function as before.
+  //
+  // A script a page needs again is held before it's defined again (see PageCode.requestPageChunks()).
+  // When it defined a copy before, its plain function leaves the copy in place, also one another
+  // build's script put there since, and its own copy replaces that one right after. When it has no
+  // copy, its plain function replaces the one another build's script left, since that script is
+  // released.
   static #setWaitingVersion(moduleProxy, functionName, arity, fun) {
     const key = `${functionName}@async/${arity}`;
     const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(key);

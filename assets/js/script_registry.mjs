@@ -8,17 +8,40 @@ import TrustedTypes from "./trusted_types.mjs";
 // The script files the document runs besides the runtime, page bundles and chunks alike, each
 // named by the digest of its content and each with a status: "requested" once the document holds
 // a script element for it, "loaded" once its functions are defined, "failed" when it could not be
-// fetched, could not run or its functions could not be defined.
+// fetched, could not run or its functions could not be defined, and "kept" when it arrived while it was
+// outdated, so that its functions were set aside instead of defined.
+//
+// A script becomes outdated when the tab's page code moves to another build (see outdateScripts). It
+// stops being outdated when a payload of the current build names it (see renew), and its functions are
+// then defined again, over the ones other builds' scripts defined meanwhile. That takes no request,
+// since the registry keeps the function that defines them.
 //
 // A script does not define its functions when it runs: it leaves them in
 // globalThis.Hologram.pendingScripts with its digest and dispatches hologram:scriptLoaded, since it
 // can run before the runtime does. The registry defines them when it is asked to.
 //
-// The registry holds the statuses, the promises waiting for them (see whenLoaded), the paths a
-// script is reported with (see loadHandler and markFailed), what is reported already and which
-// scripts said they hold code that pages share (see isSharedPageCode), and nothing else. It knows no
-// page, no epoch and no action: Hologram decides what waits for which script.
+// The registry holds the statuses, the promises waiting for them (see whenLoaded), the functions that
+// define the scripts' functions, which scripts are outdated, the paths a script is reported with (see
+// loadHandler and markFailed), what is reported already and which scripts said they hold code that
+// pages share (see isSharedPageCode), and nothing else. It knows no page, no epoch and no action:
+// Hologram decides what waits for which script.
 export default class ScriptRegistry {
+  // Made public to make tests easier
+  // The function that defines each script's functions, by the script's digest. Set when the script
+  // announces itself. Dropped when it raises, unless the script is loaded, and when the script is
+  // forgotten (see outdateScripts).
+  static defineFunctions = new Map();
+
+  // Made public to make tests easier
+  // The digests of the outdated scripts that were requested since they became outdated, by something
+  // that knows no build (see request). Such a script is defined when it arrives, and not kept.
+  static neededDigests = new Set();
+
+  // Made public to make tests easier
+  // The outdated scripts, each digest with the number of the move that outdated it (see
+  // outdateScripts).
+  static outdatedDigests = new Map();
+
   // Made public to make tests easier
   static statuses = new Map();
 
@@ -34,18 +57,20 @@ export default class ScriptRegistry {
   // The function that hears of every requested script whose functions were defined, given as
   // {digest, path}, in the order they were defined and before the promises waiting for it resolve. Set
   // once by the runtime of a page with a worker pool, and null otherwise. A script is reported once,
-  // also when it runs again or is requested again.
+  // also when a copy of it runs or it is requested again, and once more each time it is defined after
+  // a payload named it while it was outdated (see renew), or after it was forgotten (see
+  // outdateScripts).
   static loadHandler = null;
 
   // Made public to make tests easier
-  // The path each script was last requested from (see markRequested and request), which a load or a
-  // failure is reported with. Kept after a failure, since another tool's copy of the script element
+  // The path each script was last requested from (see markRequested, renew and request), which a load
+  // or a failure is reported with. Kept after a failure, since another tool's copy of the script element
   // can still define the script then.
   static paths = new Map();
 
   // Made public to make tests easier
-  // The digests of the scripts whose load was reported (see loadHandler). Not told from the
-  // statuses, since a loaded script can be marked failed later.
+  // The digests of the scripts whose load was reported (see loadHandler) and needn't be again. Not
+  // told from the statuses, since a loaded script can be marked failed later.
   static reportedLoads = new Set();
 
   // Made public to make tests easier
@@ -57,25 +82,48 @@ export default class ScriptRegistry {
   // The digests of the scripts that announced themselves as code that pages share.
   static sharedPageCodeDigests = new Set();
 
+  // The number of times the scripts were outdated (see outdateScripts).
+  static #moveCount = 0;
+
   // Defines the functions of every script that ran since the last call, with the given deps, and
-  // marks those scripts loaded. Returns their digests, in the order the scripts ran. A script
-  // whose definitions raise is marked failed once they all are defined, and the scripts after it
-  // are still defined. The first error raised is raised again then, so that it still surfaces as
-  // an uncaught error, and the failures are reported (see markFailed) before it is.
+  // marks those scripts loaded. Returns their digests, without the ones left out (see below), in the
+  // order the scripts ran. A script whose definitions raise is marked failed once they all are
+  // defined, and the scripts after it are still defined. The first error raised is raised again then,
+  // so that it still surfaces as an uncaught error, and the failures are reported (see markFailed)
+  // before it is.
   //
   // A script whose functions one run of it defined stays loaded when another run of it raises, as
   // when another tool adds a second copy of its script element: its functions are defined.
+  //
+  // An outdated script is left out, as its functions would replace newer ones: the function that
+  // defines them is kept, and nothing is raised or reported. It is marked kept, unless it's loaded
+  // already. One that a promise waits for, or that was requested since it became outdated, is defined
+  // like any other, and stays outdated: what needs it knows no build and can't do without it.
   static defineLoaded(deps) {
     const pendingScripts = globalThis.Hologram.pendingScripts ?? [];
     globalThis.Hologram.pendingScripts = [];
 
     const errors = [];
     const failedDigests = [];
+    const ranDigests = [];
 
     for (const {define, digest, isSharedPageCode} of pendingScripts) {
       if (isSharedPageCode) {
         $.sharedPageCodeDigests.add(digest);
       }
+
+      $.defineFunctions.set(digest, define);
+
+      if ($.#isSetAside(digest)) {
+        if ($.statuses.get(digest) !== "loaded") {
+          $.statuses.set(digest, "kept");
+          $.unsettledRequests.delete(digest);
+        }
+
+        continue;
+      }
+
+      ranDigests.push(digest);
 
       // The waiting copies the script defines remember it (see Interpreter.releaseScriptCopies()).
       Interpreter.definingScriptDigest = digest;
@@ -83,12 +131,14 @@ export default class ScriptRegistry {
       try {
         define(deps);
         $.statuses.set(digest, "loaded");
+        $.neededDigests.delete(digest);
         $.#reportLoad(digest);
       } catch (error) {
         errors.push(error);
 
         if ($.statuses.get(digest) !== "loaded") {
           $.statuses.set(digest, "failed");
+          $.defineFunctions.delete(digest);
           failedDigests.push(digest);
         }
       } finally {
@@ -108,7 +158,13 @@ export default class ScriptRegistry {
       throw errors[0];
     }
 
-    return pendingScripts.map(({digest}) => digest);
+    return ranDigests;
+  }
+
+  // Drops the function that defines the script with the given digest, so that the script has to be
+  // fetched to be defined again. Returns whether there was one.
+  static dropDefineFunction(digest) {
+    return $.defineFunctions.delete(digest);
   }
 
   // Whether any of the scripts with the given digests has failed.
@@ -116,9 +172,20 @@ export default class ScriptRegistry {
     return digests.some((digest) => $.statuses.get(digest) === "failed");
   }
 
+  // Whether the script with the given digest arrived while it was outdated, and had its functions set
+  // aside instead of defined (see defineLoaded).
+  static isKept(digest) {
+    return $.statuses.get(digest) === "kept";
+  }
+
   // Whether every script with the given digests has its functions defined.
   static isLoaded(digests) {
     return digests.every((digest) => $.statuses.get(digest) === "loaded");
+  }
+
+  // Whether the script with the given digest is outdated (see outdateScripts).
+  static isOutdated(digest) {
+    return $.outdatedDigests.has(digest);
   }
 
   // Whether the script with the given digest ran and said that it holds code that pages share,
@@ -141,7 +208,7 @@ export default class ScriptRegistry {
   }
 
   // Marks the script with the given digest failed when it ran without announcing itself: it is
-  // neither loaded nor failed, and not waiting to be defined. Called once its script element's load
+  // neither loaded, kept nor failed, and not waiting to be defined. Called once its script element's load
   // event has fired, which happens after the script ran, also when it raised before announcing
   // itself, and which is all a script that can't run gives to go on.
   static markFailedUnlessAnnounced(digest) {
@@ -161,8 +228,85 @@ export default class ScriptRegistry {
     }
   }
 
-  // Fetches the given scripts, each given as {digest, path}, unless they are requested or loaded
+  // Marks outdated every script that has a status: the tab's page code moved to another build, and the
+  // ones the new build doesn't have must not replace its functions. Returns {outdated, forgotten}: the
+  // digests of the scripts that became outdated at this move, and of the ones forgotten at it.
+  //
+  // A script is forgotten at the second move after the one that outdated it, when no payload named it
+  // in between. So the scripts of the previous build can always be defined again, as when a rolling
+  // deploy has the tab move back, and the functions of earlier ones don't pile up in a tab left open
+  // over many deploys. The function that defines a forgotten script is dropped. A loaded one stays
+  // loaded and outdated, since its functions are still there, and a kept one is as if the tab never
+  // heard of it.
+  //
+  // For a tab whose first page has mounted, as the document's own scripts must not be set aside.
+  static outdateScripts() {
+    const forgotten = [];
+    const outdated = [];
+
+    ++$.#moveCount;
+
+    for (const [digest, move] of $.outdatedDigests) {
+      if ($.#moveCount - move >= 2 && $.dropDefineFunction(digest)) {
+        $.reportedLoads.delete(digest);
+
+        if ($.isKept(digest)) {
+          $.statuses.delete(digest);
+          $.outdatedDigests.delete(digest);
+        }
+
+        forgotten.push(digest);
+      }
+    }
+
+    for (const digest of $.statuses.keys()) {
+      if (!$.isOutdated(digest)) {
+        $.outdatedDigests.set(digest, $.#moveCount);
+        outdated.push(digest);
+      }
+    }
+
+    return {forgotten: forgotten, outdated: outdated};
+  }
+
+  // Makes the given scripts, each given as {digest, path}, current again: a payload of the current
+  // build names them. The loaded and the kept ones among the outdated are put back to be defined, as
+  // if they ran again, and the caller calls defineLoaded in the same task. Returns their digests.
+  //
+  // The caller requests the other scripts (see request). An outdated one that is still on its way is
+  // then defined when it arrives, and one that failed or was forgotten is fetched again.
+  static renew(scripts) {
+    const digestsToDefine = [];
+
+    for (const {digest, path} of scripts) {
+      if (!$.outdatedDigests.delete(digest)) {
+        continue;
+      }
+
+      $.neededDigests.delete(digest);
+      $.reportedLoads.delete(digest);
+
+      if (!$.isLoaded([digest]) && !$.isKept(digest)) {
+        continue;
+      }
+
+      if ($.runAgain(digest)) {
+        $.#recordRequest(digest, path);
+        digestsToDefine.push(digest);
+      } else {
+        $.statuses.delete(digest);
+      }
+    }
+
+    return digestsToDefine;
+  }
+
+  // Fetches the given scripts, each given as {digest, path}, unless they are requested, loaded or kept
   // already. A script that failed is fetched again: a new need for it is a new attempt.
+  //
+  // A kept script is put back to be defined, as if it ran again. Returns whether any was, and the
+  // caller then calls defineLoaded in the same task. It stays outdated, since only a payload says that
+  // a script is of the current build (see renew).
   //
   // A script fails when it can't be fetched, when it ran without announcing itself, as a script
   // with a syntax error does (see markFailedUnlessAnnounced), and when its definitions raised (see
@@ -174,10 +318,27 @@ export default class ScriptRegistry {
   // the event loop. It surfaces as an uncaught error instead, which is what the console and the
   // feature tests read.
   static request(scripts) {
+    let isAnyPutBack = false;
+
     for (const {digest, path} of scripts) {
       const status = $.statuses.get(digest);
 
-      if (status === "requested" || status === "loaded") {
+      if (status === "loaded") {
+        continue;
+      }
+
+      if ($.isOutdated(digest)) {
+        $.neededDigests.add(digest);
+      }
+
+      if (status === "requested") {
+        continue;
+      }
+
+      if (status === "kept") {
+        $.runAgain(digest);
+        $.#recordRequest(digest, path);
+        isAnyPutBack = true;
         continue;
       }
 
@@ -202,11 +363,41 @@ export default class ScriptRegistry {
 
       document.head.appendChild(script);
     }
+
+    return isAnyPutBack;
+  }
+
+  // Puts the script with the given digest back among the ones that ran, from the function kept for it,
+  // as if it has just run, and the caller then calls defineLoaded in the same task. Returns false, and
+  // does nothing, when no function is kept. The script is marked requested, so that it's failed, and
+  // not still loaded, when its definitions raise this time.
+  //
+  // A web worker calls it directly: the page tells it which scripts to run again, and its own registry
+  // has no requests, paths or outdated scripts.
+  static runAgain(digest) {
+    const define = $.defineFunctions.get(digest);
+
+    if (define === undefined) {
+      return false;
+    }
+
+    $.statuses.set(digest, "requested");
+
+    globalThis.Hologram.pendingScripts ??= [];
+
+    globalThis.Hologram.pendingScripts.push({
+      define: define,
+      digest: digest,
+      isSharedPageCode: $.isSharedPageCode(digest),
+    });
+
+    return true;
   }
 
   // Returns a promise that resolves once every script with the given digests is loaded, and
   // rejects with the digest of the first of them that fails to load. It is settled already when
-  // the scripts are loaded, or when one of them has failed and was not requested again.
+  // the scripts are loaded, or when one of them has failed and was not requested again. A kept script
+  // isn't loaded, and only a request or a payload that names it has it defined.
   static whenLoaded(digests) {
     if ($.isLoaded(digests)) {
       return Promise.resolve();
@@ -225,7 +416,21 @@ export default class ScriptRegistry {
     });
   }
 
-  // Whether the script with the given digest is neither loaded nor failed, and not waiting to be
+  // Whether the script with the given digest, which has just arrived, is left out because it's
+  // outdated (see defineLoaded).
+  static #isSetAside(digest) {
+    if (!$.isOutdated(digest)) {
+      return false;
+    }
+
+    return (
+      $.isLoaded([digest]) ||
+      (!$.neededDigests.has(digest) &&
+        !$.waiters.some((waiter) => waiter.digests.includes(digest)))
+    );
+  }
+
+  // Whether the script with the given digest is neither loaded, kept nor failed, and not waiting to be
   // defined (see markFailedUnlessAnnounced).
   static #ranUnannounced(digest) {
     const status = $.statuses.get(digest);
@@ -233,6 +438,7 @@ export default class ScriptRegistry {
 
     return (
       status !== "loaded" &&
+      status !== "kept" &&
       status !== "failed" &&
       !pendingScripts.some((pendingScript) => pendingScript.digest === digest)
     );
@@ -273,8 +479,8 @@ export default class ScriptRegistry {
     });
   }
 
-  // Reports the script with the given digest to the load handler, once, also when it runs again. A
-  // script that was never requested has no path to report.
+  // Reports the script with the given digest to the load handler, unless its load is
+  // reported already (see loadHandler). A script that was never requested has no path to report.
   static #reportLoad(digest) {
     $.unsettledRequests.delete(digest);
 

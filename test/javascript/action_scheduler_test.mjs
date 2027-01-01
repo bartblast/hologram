@@ -1546,10 +1546,8 @@ describe("ActionScheduler", () => {
     const flushPromises = () =>
       new Promise((resolve) => setTimeout(resolve, 0));
 
-    const announce = (digest) => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: digest},
-      ];
+    const announce = (digest, define = () => null) => {
+      globalThis.Hologram.pendingScripts = [{define: define, digest: digest}];
       ScriptRegistry.defineLoaded({});
     };
 
@@ -1571,6 +1569,9 @@ describe("ActionScheduler", () => {
       scheduleActionStub.restore();
 
       chunkScripts().forEach((script) => script.remove());
+      ScriptRegistry.defineFunctions.clear();
+      ScriptRegistry.neededDigests.clear();
+      ScriptRegistry.outdatedDigests.clear();
       ScriptRegistry.paths.clear();
       ScriptRegistry.reportedLoads.clear();
       ScriptRegistry.unsettledRequests.clear();
@@ -1650,6 +1651,54 @@ describe("ActionScheduler", () => {
         null,
       );
       assert.deepStrictEqual(chunkScripts(), []);
+    });
+
+    describe("when the tab's page code moved to another build", () => {
+      const assertDefinedAgainWhenNamed = (define) => {
+        assert.isTrue(ScriptRegistry.isOutdated("AAAAAAAA"));
+        PageCode.requestPageChunks(["AAAAAAAA"]);
+        sinon.assert.calledTwice(define);
+        assert.isFalse(ScriptRegistry.isOutdated("AAAAAAAA"));
+      };
+
+      it("schedules the action at once with a chunk the tab has, which isn't defined again", () => {
+        const define = sinon.spy();
+        announce("AAAAAAAA", define);
+        PageCode.outdateScripts();
+
+        ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+
+        sinon.assert.calledOnce(scheduleActionStub);
+        sinon.assert.calledOnce(define);
+      });
+
+      it("has a chunk the action waits for defined when it arrives, and again when a payload names it", async () => {
+        const define = sinon.spy();
+        ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+        PageCode.outdateScripts();
+
+        announce("AAAAAAAA", define);
+        await flushPromises();
+
+        sinon.assert.calledOnce(define);
+        sinon.assert.calledOnce(scheduleActionStub);
+        assertDefinedAgainWhenNamed(define);
+      });
+
+      it("has a chunk that was set aside defined, schedules the action at once, and has the chunk defined again when a payload names it", () => {
+        const define = sinon.spy();
+        PageCode.requestChunks(["AAAAAAAA"]);
+        PageCode.outdateScripts();
+        announce("AAAAAAAA", define);
+
+        sinon.assert.notCalled(define);
+
+        ActionScheduler.schedulePushed(action, ["AAAAAAAA"]);
+
+        sinon.assert.calledOnce(define);
+        sinon.assert.calledOnce(scheduleActionStub);
+        assertDefinedAgainWhenNamed(define);
+      });
     });
 
     // A navigation while the chunk is fetched must leave the action stamped with the page it was

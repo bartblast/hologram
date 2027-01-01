@@ -31,8 +31,12 @@ import WorkerRuntime from "./worker_runtime.mjs";
 // runs in it, but gets no new work.
 //
 // After either, no other worker is started: it would load the same scripts and fail the same way. Once a
-// live reload releases one of those scripts, a new worker doesn't load the same ones any more, so the
-// slots that are still unstarted can start.
+// live reload releases one of those scripts, or a move to another build outdates it, a new worker doesn't
+// need the same ones any more, so the slots that are still unstarted can start.
+//
+// The page keeps every function that nothing replaced when its code moves to another build, so the
+// workers keep the outdated scripts too. But they go on without one they can't load, as its file can be
+// gone from the server.
 //
 // The app goes on without a lost worker, only slower, so a warning in the console is all that tells why.
 export default class WorkerPool {
@@ -42,7 +46,8 @@ export default class WorkerPool {
   static calls = new Map();
 
   // The failures that stop new workers, each as the digests of the scripts that the lost worker was
-  // loading. One without digests has nothing to do with the scripts, and is never taken off.
+  // loading. One is taken off once a new worker doesn't need all of those scripts (see #isStopping()).
+  // One without digests has nothing to do with the scripts, and is never taken off.
   //
   // Made public to make tests easier
   static failures = [];
@@ -64,6 +69,11 @@ export default class WorkerPool {
   // Made public to make tests easier
   static nextCallId = 0;
 
+  // The last number given as a script's outdatedAt (see scripts).
+  //
+  // Made public to make tests easier
+  static outdatedCount = 0;
+
   // The digests of the scripts that a live reload rebuilt or deleted, see releaseScripts().
   //
   // Made public to make tests easier
@@ -72,8 +82,12 @@ export default class WorkerPool {
   // What a worker runs. Here for the runtime entry file, which imports only this class.
   static runtime = WorkerRuntime;
 
-  // The scripts the page has loaded, each as {digest, path}, in the order they were defined. A new
-  // worker loads them all.
+  // The scripts the page has loaded, each as {digest, outdatedAt, path}, in the order they were last
+  // defined. A new worker loads them all, but goes on without an outdated one it can't load.
+  //
+  // outdatedAt is null for a current script. The scripts that one move to another build outdated share a
+  // number, and a script that was outdated already when it was defined has one of its own. The numbers go
+  // up with time, so a new worker can tell whose waiting copies were let go when each script was defined.
   //
   // Made public to make tests easier
   static scripts = [];
@@ -84,14 +98,25 @@ export default class WorkerPool {
   // Made public to make tests easier
   static workers = new Map();
 
-  // Loads the script the page has just defined, given as {digest, path}, in every worker.
-  static addScript(script) {
+  // Loads the script the page has just defined, given as {digest, path}, in every worker. A script that
+  // the page defined again moves to the end, as its functions replaced the ones defined since.
+  //
+  // isOutdated says whether the script is outdated on the page, which defines such a script when
+  // something that knows no build needs it (see ScriptRegistry.defineLoaded).
+  static addScript({digest, path}, isOutdated) {
     // A navigation that another one replaced can still define its script after a live reload released
     // it. The script's file can be gone by then, and a worker that can't load a script is lost.
-    if ($.releasedDigests.has(script.digest)) {
+    if ($.releasedDigests.has(digest)) {
       return;
     }
 
+    const script = {
+      digest: digest,
+      outdatedAt: isOutdated ? ++$.outdatedCount : null,
+      path: path,
+    };
+
+    $.scripts = $.scripts.filter((other) => other.digest !== digest);
     $.scripts.push(script);
     Threads.postEntry({kind: "load", script: script});
   }
@@ -129,6 +154,37 @@ export default class WorkerPool {
     );
   }
 
+  // Takes what ScriptRegistry.outdateScripts() returned when the page's code moved to another build: the
+  // digests of the scripts that became outdated, and of the ones forgotten. The workers let go of the
+  // waiting copies of the outdated ones, as the page does.
+  //
+  // A worker started later still loads the outdated ones, since the page goes on with every function that
+  // nothing replaced. It doesn't load the forgotten ones, so it can lack functions the page still has.
+  //
+  // A script that has a number keeps it: when the page tried to define it again and that raised, it's
+  // outdated anew there, but its functions here are still the ones from before.
+  static outdateScripts({forgotten, outdated}) {
+    const outdatedAt = ++$.outdatedCount;
+
+    $.scripts = $.scripts
+      .filter(({digest}) => !forgotten.includes(digest))
+      .map((script) =>
+        script.outdatedAt === null && outdated.includes(script.digest)
+          ? {...script, outdatedAt: outdatedAt}
+          : script,
+      );
+
+    $.failures = $.failures.filter((digests) => $.#isStopping(digests));
+
+    if (outdated.length > 0) {
+      Threads.postEntry({kind: "release", digests: outdated});
+    }
+
+    if (forgotten.length > 0) {
+      Threads.postEntry({kind: "forget", digests: forgotten});
+    }
+  }
+
   // Takes the digests of the scripts that a live reload rebuilt or deleted. Their files are gone or
   // about to go, so a worker started later can't load them, and doesn't have to: the page they belong
   // to is loaded from the server when it's visited again, and that ends the workers.
@@ -139,7 +195,7 @@ export default class WorkerPool {
 
     $.scripts = $.scripts.filter(({digest}) => !$.releasedDigests.has(digest));
 
-    $.failures = $.failures.filter((failure) => !$.#hasReleased(failure));
+    $.failures = $.failures.filter((digests) => $.#isStopping(digests));
 
     Threads.postEntry({kind: "release", digests: released});
   }
@@ -289,9 +345,9 @@ export default class WorkerPool {
   // Takes the digests of the scripts the worker was loading, and the reason as text. A retired worker can
   // fail again, with another script.
   static #handleFailure(slot, {digests, reason}) {
-    // The worker can fail to load a script before or after the page hears that it was released. When
-    // it's released already, a new worker can be started, so there is nothing to warn about.
-    if (!$.#hasReleased(digests)) {
+    // The page can release or outdate a script before it hears that the worker failed to load it. A new
+    // worker can be started then, so there is nothing to warn about.
+    if ($.#isStopping(digests)) {
       $.failures.push(digests);
       $.#warn("lost a web worker", reason);
     }
@@ -346,16 +402,22 @@ export default class WorkerPool {
     );
   }
 
-  static #hasReleased(digests) {
-    return digests.some((digest) => $.releasedDigests.has(digest));
-  }
-
   static #holdPort(slot, peerSlot, port) {
     if (!$.heldPorts.has(slot)) {
       $.heldPorts.set(slot, new Map());
     }
 
     $.heldPorts.get(slot).set(peerSlot, port);
+  }
+
+  // Whether a failure to load the scripts with the given digests stops new workers: a new one has to load
+  // them all too. It doesn't load a released or a forgotten one, and goes on without an outdated one.
+  static #isStopping(digests) {
+    return digests.every((digest) =>
+      $.scripts.some(
+        (script) => script.digest === digest && script.outdatedAt === null,
+      ),
+    );
   }
 
   // Makes the channels between the slot, which is unstarted, and every slot that has none with it yet.
