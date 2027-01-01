@@ -1886,6 +1886,9 @@ defmodule Hologram.Compiler do
       each module is asked, which reads the BEAM of a module that is not loaded (default: none).
     * `:module_metadata` - the stack trace metadata of modules, as `build_module_metadata/1` returns
       it; the modules it does not hold are read from the loaded modules (default: none).
+    * `:ported_mfas` - the manually ported Elixir functions the app's client code can call (see
+      `CallGraph.list_reached_ported_mfas/2`). The runtime defines no others, and has the clause heads
+      of their modules only (default: every manually ported function).
     * `:subsystems` - the keys of the optional runtime subsystems the build ships (see
       `optional_runtime_subsystems/0`), each rendered as an import, a handle the runtime reads it
       through, the manually ported functions that ship with it, their clause heads and the field
@@ -1912,6 +1915,7 @@ defmodule Hologram.Compiler do
     sync_constants_js =
       if :data_layer in subsystem_keys, do: "", else: "\n\nglobalThis.Hologram.sync = null;"
 
+    ported_mfas = Keyword.get(opts, :ported_mfas, CallGraph.manually_ported_elixir_mfas())
     worker_pool? = :worker_pool in subsystem_keys
 
     # A worker has no document whose scripts set it.
@@ -1939,7 +1943,7 @@ defmodule Hologram.Compiler do
 
     ported_functions =
       subsystems
-      |> list_runtime_ported_mfas()
+      |> list_runtime_ported_mfas(ported_mfas)
       |> render_ported_functions(js_dir)
 
     # A module bundled into the runtime script registers its JS bindings here, because
@@ -1976,7 +1980,7 @@ defmodule Hologram.Compiler do
 
     manually_ported_clause_heads =
       ir_plt
-      |> render_manually_ported_clause_heads(subsystems)
+      |> render_manually_ported_clause_heads(subsystems, ported_mfas)
       |> render_block()
 
     # Set before the function definitions: pausable compiled code reads the scheduler when it's defined.
@@ -2447,7 +2451,8 @@ defmodule Hologram.Compiler do
   @doc """
   Creates runtime bundle entry file. Requires the `:subsystems` option: the keys of the optional
   runtime subsystems to render. The `erlang_info_plt:` opt, which is required too, and the
-  `compiled_erlang_plt:` and `error_bundle:` opts are the ones `build_runtime_js/5` takes.
+  `compiled_erlang_plt:`, `error_bundle:` and `ported_mfas:` opts are the ones `build_runtime_js/5`
+  takes.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_runtime_entry_file_5/README.md
   """
@@ -2467,6 +2472,7 @@ defmodule Hologram.Compiler do
       js_dir: opts[:js_dir],
       module_info_plt: opts[:module_info_plt],
       module_metadata: opts[:module_metadata],
+      ported_mfas: Keyword.get(opts, :ported_mfas, CallGraph.manually_ported_elixir_mfas()),
       subsystems: Keyword.fetch!(opts, :subsystems)
     )
     |> create_entry_file("runtime", opts[:tmp_dir])
@@ -3225,9 +3231,10 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the modules whose IR, full or library IR (see `build_missing_module_defs!/3`), the entry files
-  rendered from the given MFAs read: the modules of those MFAs and of the manually ported MFAs whose clause
-  heads the runtime entry file renders, each once. Only the modules the module info PLT holds are listed,
-  since the IR PLT is built for those alone (an Erlang module has no IR).
+  rendered from the given MFAs read: the modules of those MFAs and of the manually ported MFAs with clause
+  heads, each once. All of the latter are listed, whether the runtime ships them or not, so that the IR
+  kept between builds doesn't depend on which of them the app reaches. Only the modules the module info
+  PLT holds are listed, since the IR PLT is built for those alone (an Erlang module has no IR).
   """
   @spec list_ir_modules([mfa], PLT.t()) :: [module]
   def list_ir_modules(mfas, module_info_plt) do
@@ -3528,13 +3535,17 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the manually ported Elixir functions that the runtime defines from generated entries (see
-  `render_ported_functions/2`): all of them but the ones that the error bundle defines and the ones
-  that ship only with an optional runtime subsystem which isn't among the given ones.
+  `render_ported_functions/2`): all of the given ones, by default every manually ported function, but
+  the ones that the error bundle defines and the ones that ship only with an optional runtime subsystem
+  which isn't among the given ones.
   """
-  @spec list_runtime_ported_mfas([map]) :: [mfa]
-  def list_runtime_ported_mfas(subsystems) do
+  @spec list_runtime_ported_mfas([map], [mfa]) :: [mfa]
+  def list_runtime_ported_mfas(
+        subsystems,
+        ported_mfas \\ CallGraph.manually_ported_elixir_mfas()
+      ) do
     reject_unshipped_subsystem_ports(
-      CallGraph.manually_ported_elixir_mfas() -- CallGraph.error_manually_ported_elixir_mfas(),
+      ported_mfas -- CallGraph.error_manually_ported_elixir_mfas(),
       subsystems
     )
   end
@@ -4340,10 +4351,23 @@ defmodule Hologram.Compiler do
   rendered only when it's among the given ones, since without it those ports are never defined. The
   heads of `String.Unicode` are left out, because they are big and its callers never give it a wrong
   argument. With client stacktraces off the errors report no attempted clauses, so nothing is rendered.
+
+  Takes the ported functions the build ships, every one by default. The error bundle's always ship, so
+  they needn't be given. The heads are rendered for all the ports of a module that has one which ships,
+  because ports raise errors for other functions of their module too, like `IO.warn/1` for `IO.warn/2`.
   """
-  @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
-  def render_manually_ported_clause_heads(ir_plt, subsystems) do
+  @spec render_manually_ported_clause_heads(PLT.t(), [map], [mfa]) :: String.t()
+  def render_manually_ported_clause_heads(
+        ir_plt,
+        subsystems,
+        ported_mfas \\ CallGraph.manually_ported_elixir_mfas()
+      ) do
     if Hologram.client_stacktraces?() do
+      shipped_modules =
+        ported_mfas
+        |> Enum.concat(CallGraph.error_manually_ported_elixir_mfas())
+        |> MapSet.new(fn {module, _function, _arity} -> module end)
+
       manually_ported_mfas_with_clause_heads()
       |> reject_unshipped_subsystem_ports(subsystems)
       |> Enum.map(fn {module, function, _arity} -> {module, function, :public} end)
@@ -4352,6 +4376,7 @@ defmodule Hologram.Compiler do
           {module, function, :private}
         end)
       )
+      |> Enum.filter(fn {module, _function, _visibility} -> module in shipped_modules end)
       |> Enum.uniq()
       |> Enum.sort()
       |> Enum.flat_map(fn {module, function, visibility} ->

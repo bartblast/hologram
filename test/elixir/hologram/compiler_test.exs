@@ -10321,6 +10321,35 @@ defmodule Hologram.CompilerTest do
       assert after_entries =~ "Hologram.run("
     end
 
+    test "gives the runtime only the given manually ported functions, and the clause heads of their modules",
+         %{ir_plt: ir_plt} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      ported_mfas = [{FunctionClauseError, :message, 1}, {String, :trim, 1}]
+
+      opts = [
+        erlang_info_plt: PLT.start(),
+        js_dir: @js_dir,
+        ported_mfas: ported_mfas,
+        subsystems: []
+      ]
+
+      js =
+        []
+        |> build_runtime_js(ir_plt, @mfa_sets, [], opts)
+        |> normalize_newlines()
+
+      # The error bundle defines the other one.
+      ported_functions = render_ported_functions([{String, :trim, 1}], @js_dir)
+
+      assert js =~ "\n#{ported_functions.import_statements}\n\nconst startTime"
+      assert js =~ "\nPortedFunctions.entries = #{ported_functions.entries};\n"
+      assert js =~ render_manually_ported_clause_heads(ir_plt, [], ported_mfas)
+
+      refute js =~ ~s/defineFunctionClauseHeads("Code"/
+    end
+
     test "gives the runtime the data layer's manually ported functions only when the build ships the data layer",
          %{ir_plt: ir_plt} do
       opts = [erlang_info_plt: PLT.start(), js_dir: @js_dir]
@@ -16554,7 +16583,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "list_runtime_ported_mfas/1" do
+  describe "list_runtime_ported_mfas/2" do
     test "leaves out the error bundle's functions and the ones of a subsystem that isn't given" do
       result = list_runtime_ported_mfas([])
 
@@ -16580,6 +16609,16 @@ defmodule Hologram.CompilerTest do
       assert {Hologram.DB, :create, 1} in added_mfas
 
       refute {FunctionClauseError, :message, 1} in result
+    end
+
+    test "has only the given functions, without the ones that don't go in the runtime" do
+      ported_mfas = [
+        {FunctionClauseError, :message, 1},
+        {Hologram.DB, :create, 1},
+        {String, :trim, 1}
+      ]
+
+      assert list_runtime_ported_mfas([], ported_mfas) == [{String, :trim, 1}]
     end
   end
 
@@ -19332,7 +19371,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "render_manually_ported_clause_heads/2" do
+  describe "render_manually_ported_clause_heads/3" do
     setup do
       on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
     end
@@ -19378,6 +19417,29 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("Inspect.Algebra", "format", 4/
              )
+    end
+
+    test "renders the clause heads of every port and private function of the given functions' modules, and of the error bundle's",
+         %{ir_plt: ir_plt} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      js = render_manually_ported_clause_heads(ir_plt, [], [{String, :trim, 1}])
+
+      functions =
+        ~r/Interpreter\.defineFunctionClauseHeads\("([^"]+)", "([^"]+)"/
+        |> Regex.scan(js, capture: :all_but_first)
+        |> Enum.uniq()
+
+      assert functions == [
+               ["ErlangError", "normalize"],
+               ["FunctionClauseError", "blame"],
+               ["FunctionClauseError", "message"],
+               ["Protocol.UndefinedError", "message"],
+               ["String", "contains?"],
+               ["String", "list_contains?"],
+               ["String", "replace"],
+               ["String", "trim"]
+             ]
     end
   end
 

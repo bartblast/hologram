@@ -915,6 +915,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       # built has to reach the graph dump too.
       impl_types = impl_types(cache.chunks, chunk_reach)
       held_types = MapSet.intersection(row_types, impl_types)
+      ported_mfas = ported_mfas(cache.chunks, chunk_reach, call_graph)
       graph_unchanged? = graph_still_unchanged?(graph_unchanged?, chunk_reach)
 
       runtime_analysis = runtime_analysis(cache.runtime, call_graph_for_runtime, runtime_kept?)
@@ -997,6 +998,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           client_config: client_config,
           js_binding_modules: runtime_js_binding_modules,
           js_fingerprints: js_fingerprints,
+          ported_mfas: ported_mfas,
           runtime_analysis: runtime_analysis,
           static_dir: opts[:static_dir],
           subsystems: subsystems
@@ -1153,6 +1155,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           erlang_info_plt: call_graph.erlang_info_plt,
           module_info_plt: new_module_info_plt,
           module_metadata: module_metadata,
+          ported_mfas: ported_mfas,
           ref_names_by_page: ref_names_by_page,
           subsystems: subsystems
         )
@@ -1286,6 +1289,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         impl_types: impl_types,
         off_rules: off_rules,
         own_types: own_types,
+        ported_mfas: ported_mfas,
         used_regex_properties: used_regex_properties
       }
 
@@ -1797,6 +1801,15 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp impl_types(_kept_chunks, chunk_reach) do
     Compiler.list_impl_types(chunk_reach.entries_by_type)
+  end
+
+  # The manually ported functions the app's client code can call (see
+  # Hologram.Compiler.CallGraph.list_reached_ported_mfas/2): a fact of the graph too, kept the same way.
+  # It's read from the graph that is kept between compiles, since the runtime's has no ported functions.
+  defp ported_mfas(kept_chunks, nil, _call_graph), do: kept_chunks.ported_mfas
+
+  defp ported_mfas(_kept_chunks, chunk_reach, call_graph) do
+    CallGraph.list_reached_ported_mfas(call_graph, chunk_reach)
   end
 
   # The chunk bundles among the given built ones, by the signature each was built for: a chunk's
@@ -2650,6 +2663,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           dynamic_calls: context.gate.runtime,
           error_bundle_info: Enum.find(built_bundles_info, &(&1.bundle_name == "runtime-errors")),
           js_binding_modules: context.runtime_js_binding_modules,
+          ported_mfas: context.chunk_analysis.ported_mfas,
           subsystems: context.subsystems
         })
         |> Cache.put_runtime()
@@ -2760,9 +2774,10 @@ defmodule Mix.Tasks.Compile.Hologram do
   # module of those MFAs was edited or had its waiting functions or copies changed (see
   # async_changed_modules/3 and copy_changed_modules/2): its functions are in the bundle, so their
   # code is too. It is rebuilt too when a file its bundle read changed (see
-  # Hologram.Compiler.js_inputs_changed?/2), and when the client config or the subsystems it ships
-  # differ from this compile's. The data model is none of its inputs: it goes into a bundle of its
-  # own (see write_data_model_bundle/2), so a data model edit leaves the runtime bundle as it is.
+  # Hologram.Compiler.js_inputs_changed?/2), and when the client config, the subsystems or the manually
+  # ported functions it ships differ from this compile's. The data model is none of its inputs: it
+  # goes into a bundle of its own (see write_data_model_bundle/2), so a data model edit leaves the
+  # runtime bundle as it is.
   # Its bundle, gzip copy and source map are all required, since nothing else in the compile would
   # recreate a missing one.
   #
@@ -2781,6 +2796,7 @@ defmodule Mix.Tasks.Compile.Hologram do
     ) and
       kept_runtime.client_config == inputs[:client_config] and
       kept_runtime.subsystems == inputs[:subsystems] and
+      kept_runtime.ported_mfas == inputs[:ported_mfas] and
       not Enum.any?(
         bundle_infos,
         &Compiler.js_inputs_changed?(&1.js_inputs, inputs[:js_fingerprints])
@@ -3183,6 +3199,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       modules: modules,
       off_rules: chunk_analysis.off_rules,
       own_types: chunk_analysis.own_types,
+      ported_mfas: chunk_analysis.ported_mfas,
       sizes: chunk_sizes,
       used_regex_properties: chunk_analysis.used_regex_properties
     })
