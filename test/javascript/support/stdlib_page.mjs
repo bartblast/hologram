@@ -384,7 +384,8 @@ function monitorRows(process) {
 // - PropEr seeds its random numbers from the clock at the start of each check, unless the process has a seed.
 //   Here the seed comes from the suite, the case and the number of the check in the case, so that each run
 //   draws the same numbers, and the checks of different cases, or of one case, different ones. A property
-//   that reads the clock, like the ones of calendar_prop, can still get other values in each run.
+//   that reads the clock, like the ones of calendar_prop, can still get other values in each run, and so can
+//   the ones of ets_prop, which pick a key with erlang:unique_integer/0.
 // - ct_proper_ext draws atoms from the BEAM's atom table, by an index below the atom count that only the
 //   BEAM's external term format can look up. Here both answer from a fixed list. Only a page with
 //   ct_proper_ext gets these, so that other suites keep the real answers.
