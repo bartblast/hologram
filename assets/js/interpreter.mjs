@@ -178,7 +178,8 @@ export default class Interpreter {
       : defaultValue;
   }
 
-  // The :erlang.apply/3 that plain code calls. A function that waits raises where it would wait (see
+  // The :erlang.apply/3 that compiled code calls for a function that has no entry block, so it can't
+  // pause. A function that waits all the same, through a port, raises where it would wait (see
   // raiseCantWaitHereError()).
   static applySync(module, fun, args) {
     return Erlang["apply/3"](module, fun, args);
@@ -428,7 +429,7 @@ export default class Interpreter {
     return Interpreter.#callCheckedFun(fun, argsArray);
   }
 
-  // The callAnonymousFunction() code that can't wait makes: plain code, the ports and the manually
+  // The callAnonymousFunction() code that can't wait makes: callFun(), the ports and the manually
   // ported functions that call a callback. A callback that waits raises where it would wait (see
   // raiseCantWaitHereError()). The caller, when given, is the text that names the function making the
   // call, which that error then names.
@@ -492,25 +493,10 @@ export default class Interpreter {
     return fun.lambda(...argsArray, ...fun.env);
   }
 
-  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Raises badfun for a term that
-  // isn't a fun.
+  // Calls the fun in bytecode-compiled code's call_fun and call_fun2 when it has no entry block, so it
+  // can't pause. Raises badfun for a term that isn't a fun.
   static callFun(fun, argsArray) {
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
-  }
-
-  // Calls the fun in bytecode-compiled code's tail fun call, made of call_fun or call_fun2
-  // followed by deallocate and return, which the BEAM drops the caller's frame on. The fun runs
-  // with that frame hidden. When the fun can't take the args, the BEAM instead keeps that frame,
-  // at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
-  // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
-  static callFunLast(fun, argsArray) {
-    if (!Interpreter.canCallFun(fun, argsArray)) {
-      Interpreter.raiseFunCallError(fun, argsArray);
-    }
-
-    Interpreter.markTailCall();
-
-    return Interpreter.callCheckedFunSync(fun, argsArray);
   }
 
   // Whether the call of fun with the args (a JS array of terms) gets as far as running the fun. When
@@ -1910,18 +1896,6 @@ export default class Interpreter {
     throw new HologramInterpreterError(message, {isUnported: true});
   }
 
-  // For compiled receive: called when no message matches and the process would have to wait for one
-  // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
-  // its process wait instead of running a wait, so only plain code calls it for one.
-  static raiseReceiveWouldWait() {
-    // The next receive has to start at the first message.
-    Interpreter.receiveReset();
-
-    throw new HologramInterpreterError(
-      "receive has no matching message and would have to wait, which compiled code can't do yet",
-    );
-  }
-
   // Raises in place of a call to a function that runs only on the server, which
   // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/1). The
   // caller is the Module.function/arity text of the function making the call,
@@ -2031,16 +2005,6 @@ export default class Interpreter {
     Interpreter.receiveReset();
 
     throw new HologramBoxedError(Type.atom("timeout_value"));
-  }
-
-  // For compiled receive: called when no message matches and the receive has a timeout (the
-  // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
-  // the timeout instruction, runs the after clause. A pausable function makes its process wait
-  // instead, so only plain code calls it.
-  static receiveWaitTimeout(term) {
-    if (Interpreter.receiveTimeout(term) !== 0) {
-      Interpreter.raiseReceiveWouldWait();
-    }
   }
 
   // With keepsExisting, an alias that is already bound stays as it is: a script loaded later has its

@@ -227,65 +227,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
                ~s/const l1 = Interpreter.defineCompiledLambda(m, "h", 3, 0, 456, f2, c2);/
              ]
     end
-
-    test "call_fun takes the fun from the register after the args" do
-      assert compile([{:call_fun, 2}, :return]) =~
-               ~s/(x0) => {\nlet x1, x2;\nreturn Interpreter.callFun(x2, [x0, x1]);\n/
-    end
-
-    test "call_fun of arity 0 records x0" do
-      js =
-        :m
-        |> beam_file([function(:f, 0, 2, [{:call_fun, 0}, :return])])
-        |> Bytecode.compile(@families, stacktraces?: false)
-
-      assert js =~ ~s/"f", 0, () => {\nlet x0;\nreturn Interpreter.callFun(x0, []);\n/
-    end
-
-    test "call_fun2 with each tag kind" do
-      for tag <- [{:atom, :safe}, {:atom, :unsafe}, {:f, 4}] do
-        body = [{:call_fun2, tag, 1, {:tr, {:x, 1}, {:t_fun, 1, :any, :any}}}, :return]
-
-        assert compile(body) =~
-                 ~s/(x0) => {\nlet x1;\nreturn Interpreter.callFun(x1, [x0]);\n/
-      end
-    end
-
-    test "call_fun2 with the fun in a y register" do
-      assert compile([{:call_fun2, {:atom, :safe}, 1, {:y, 0}}, :return]) =~
-               ~s/\nreturn Interpreter.callFun(y0, [x0]);\n/
-    end
-
-    test "a fun call writes the location first when it is set" do
-      body = [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}, :return]
-
-      assert compile(body, {~c"m.erl", 8}) =~
-               ~s/\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
-                 ~s/x0 = Interpreter.callFun(x1, [x0]);\n/ <>
-                 ~s/Interpreter.setFrameLocation("m.erl", 8, 1);\n/ <>
-                 ~s/x0 = Interpreter.callFun(x1, [x0]);\n/
-    end
-
-    test "a tail fun call becomes callFunLast, which the location is written before" do
-      body = [{:call_fun, 1}, {:deallocate, 0}, :return]
-
-      assert compile(body, {~c"m.erl", 8}) =~
-               ~s/(x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
-                 ~s/return Interpreter.callFunLast(x1, [x0]);\n}/
-    end
-
-    test "a tail call_fun2 becomes callFunLast" do
-      body = [{:call_fun2, {:atom, :safe}, 1, {:y, 0}}, {:deallocate, 1}, :return]
-
-      assert compile(body) =~ ~s/\nreturn Interpreter.callFunLast(y0, [x0]);\n}/
-    end
-
-    test "a fun call with a label before its return stays a call" do
-      js = compile([{:call_fun, 1}, {:deallocate, 0}, {:label, 3}, :return])
-
-      assert js =~ ~s/\nx0 = Interpreter.callFun(x1, [x0]);\ncase 3:\nreturn x0;\n/
-      refute js =~ "callFunLast"
-    end
   end
 
   describe "pausable mode" do
@@ -313,6 +254,45 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
                  X[0] = x0; return S.pop();
                  """)
       end
+    end
+
+    test "call_fun takes the fun from the register after the args" do
+      assert compile_pausable([{:call_fun, 2}, :return]) =~ "return $.callFun(x2, [x0, x1]);\n"
+    end
+
+    test "call_fun of arity 0 records x0" do
+      js =
+        :m
+        |> beam_file([function(:f, 0, 2, [{:call_fun, 0}, :return])])
+        |> Bytecode.compile(@families,
+          pausable_mfas: MapSet.new([{:m, :f, 0}]),
+          stacktraces?: false
+        )
+
+      assert js =~ "\nlet x0"
+      assert js =~ "return $.callFun(x0, []);\n"
+    end
+
+    test "call_fun2 with each tag kind" do
+      for tag <- [{:atom, :safe}, {:atom, :unsafe}, {:f, 4}] do
+        body = [{:call_fun2, tag, 1, {:tr, {:x, 1}, {:t_fun, 1, :any, :any}}}, :return]
+
+        assert compile_pausable(body) =~ "return $.callFun(x1, [x0]);\n"
+      end
+    end
+
+    test "fun calls on one line write their number on it" do
+      body = [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}, :return]
+
+      assert compile_pausable(body, {~c"m.erl", 8}) =~
+               ~r/setFrameLocation\("m\.erl", 8\);\n.*callFun.*setFrameLocation\("m\.erl", 8, 1\);\n.*callFun/s
+    end
+
+    test "a fun call with a label before its return pushes the function" do
+      js = compile_pausable([{:call_fun, 1}, {:deallocate, 0}, {:label, 3}, :return])
+
+      assert js =~ "S.push(p, 4); return $.callFun(x1, [x0]);\n"
+      refute js =~ "callFunLast"
     end
 
     test "make_fun3" do
@@ -417,10 +397,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
                    fn -> compile_pausable(body) end
     end
 
-    test "fun calls record the same calls as in plain mode" do
+    test "fun calls record no calls" do
       beam_file = beam_file(:m, [function(:f, 1, 2, [:return])])
-      module_context = Context.new(beam_file)
       [f] = beam_file.functions
+
+      context =
+        beam_file
+        |> Context.new()
+        |> Context.for_function(f, :pausable)
 
       for instruction <- [
             {:call_fun, 1},
@@ -428,12 +412,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
             {:call_fun2, {:atom, :safe}, 1, {:x, 1}},
             {:call_fun2_last, {:atom, :safe}, 1, {:x, 1}}
           ] do
-        {_plain_js, plain} = Funs.encode(instruction, Context.for_function(module_context, f))
+        {_js, new_context} = Funs.encode(instruction, context)
 
-        {_pausable_js, pausable} =
-          Funs.encode(instruction, Context.for_function(module_context, f, :pausable))
-
-        assert pausable.calls == plain.calls
+        assert new_context.calls == MapSet.new()
       end
     end
   end
@@ -537,7 +518,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
                [{:ok, {1}}, {:ok, 1}, {:ok, {1}}, {:ok, 1}]
     end
 
-    test "bad fun calls raise as in plain code", %{tmp_dir: tmp_dir} do
+    test "bad fun calls raise as on the BEAM", %{tmp_dir: tmp_dir} do
       source = """
       -module(funs_test_pausable_bad).
       -export([body/2, tail/2, body_arity/1, tail_arity/1, body_undef/2, tail_undef/2]).

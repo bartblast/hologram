@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.JsCode
 
@@ -184,10 +185,14 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
           :erlang.is_builtin(module, name, arity) or MapSet.member?(lookups, {name, arity})
         end)
 
-      for opts <- [[], [pausable_mfas: MapSet.new(pausable_mfas)]] do
+      # The functions that pause by themselves have no plain version.
+      pausing_mfas =
+        for {{name, arity}, :pauses} <- PauseTargets.list(beam_file), do: {module, name, arity}
+
+      for mfas <- [pausing_mfas, pausable_mfas] do
         code =
           beam_file
-          |> Bytecode.compile(Bytecode.families(), opts)
+          |> Bytecode.compile(Bytecode.families(), pausable_mfas: MapSet.new(mfas))
           |> code_outside_strings()
 
         assert {module, Regex.run(~r{["'`]|/[^ ]|[^ ]/}, code)} == {module, nil}

@@ -74,7 +74,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
   describe "encoding" do
     test "loop_rec" do
-      assert compile([{:loop_rec, {:f, 3}, {:x, 0}}]) =~
+      assert compile_pausable([{:loop_rec, {:f, 3}, {:x, 0}}]) =~
                "\nx0 = Interpreter.receivePeek(); " <>
                  "if (x0 === undefined) {label = 3; continue body;}\n"
     end
@@ -136,30 +136,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     end
 
     test "timeout" do
-      assert compile([:timeout]) =~ "\nInterpreter.receiveReset();\n"
-    end
-
-    test "wait" do
-      assert compile([{:wait, {:f, 3}}]) =~ "\nInterpreter.raiseReceiveWouldWait();\n"
-    end
-
-    test "wait_timeout" do
-      js = compile([{:wait_timeout, {:f, 3}, {:x, 0}}])
-
-      assert js =~ "\nInterpreter.receiveWaitTimeout(x0);\n"
-    end
-
-    test "wait_timeout with a constant" do
-      js = compile([{:wait_timeout, {:f, 3}, {:integer, 5}}])
-
-      assert js =~ "\nconst c0 = 5;\n"
-      assert js =~ "\nInterpreter.receiveWaitTimeout(c0);\n"
-    end
-
-    test "wait_timeout writes the location first when it is set" do
-      assert compile([{:wait_timeout, {:f, 3}, {:x, 0}}], {~c"m.erl", 4}) =~
-               ~s/\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
-                 "Interpreter.receiveWaitTimeout(x0);\n"
+      assert compile_pausable([:timeout]) =~ "\nInterpreter.receiveReset();\n"
     end
   end
 

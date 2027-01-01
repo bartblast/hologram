@@ -89,9 +89,9 @@ import WaitingCall from "./waiting_call.mjs";
 // 10. erlang:yield/0 and erlang:hibernate/3 are implemented in C on the BEAM, and can pause the
 //    process. Their entry blocks are Scheduler.yield and Scheduler.hibernate, which compiled code
 //    returns like the entry block of a compiled function. As on the BEAM, a tail call of one leaves
-//    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
-//    and the entry blocks call them where blocks run but can't pause. In code that can pause,
-//    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
+//    the caller's frame: the function doesn't call dropFrame(). The entry blocks call the ports
+//    where blocks run but can't pause. In code that can pause, Scheduler.hibernate never returns to its
+//    caller: it empties the stack down to the exit block.
 // 11. String.replace/3, elixir_erl_pass:no_parens_remote/2, file:format_error/1,
 //    error_handler:undefined_function/3 and error_handler:undefined_lambda/3 are ported by hand and call
 //    a function that can wait. Their entry blocks are Scheduler.replaceString, Scheduler.noParensRemote,
@@ -2002,8 +2002,10 @@ export default class Scheduler {
     );
   }
 
-  // For blocks: the callFun() of a tail call. A bad call keeps the caller's frame, as in
-  // Interpreter.callFunLast().
+  // For blocks: the callFun() of a tail call, which the BEAM drops the caller's frame on, so the fun
+  // runs with that frame hidden. When the fun can't take the args, the BEAM instead keeps that
+  // frame, at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
+  // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
   static callFunLast(fun, args) {
     if (!Interpreter.canCallFun(fun, args)) {
       Interpreter.raiseFunCallError(fun, args);

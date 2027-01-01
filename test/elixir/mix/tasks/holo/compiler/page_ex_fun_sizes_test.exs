@@ -8,12 +8,16 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module44
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module52
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module57
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module1
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module4
+  alias Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module5
   alias Mix.Tasks.Holo.Compiler.PageExFunSizes, as: Task
 
   setup_all do
@@ -141,6 +145,42 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
         Regex.run(~r/PageExFunSizes\.Module4,\s+:fun_2, 1\}, (\d+)\}/, output)
 
       assert String.to_integer(fun_1_size) > String.to_integer(fun_2_size)
+    end
+
+    test "gives the size of the code a build makes of a function that can pause", %{
+      call_graph: call_graph,
+      gate: gate
+    } do
+      output =
+        capture_io(fn ->
+          assert Task.print_sizes(Module5, call_graph, gate) == :ok
+        end)
+
+      beam_file =
+        Module5
+        |> CompiledErlang.beam_path()
+        |> File.read!()
+        |> BeamFile.read()
+
+      external =
+        beam_file.functions
+        |> MapSet.new(&{&1.name, &1.arity})
+        |> MapSet.delete({:fun_1, 1})
+
+      pausable_js =
+        Bytecode.compile(beam_file, Bytecode.families(),
+          external: external,
+          functions: MapSet.new(fun_1: 1),
+          pausable_mfas: MapSet.new([{Module5, :fun_1, 1}]),
+          stacktraces?: Hologram.client_stacktraces?()
+        )
+
+      assert pausable_js =~ "definePausableFunction"
+
+      assert [_match, size] =
+               Regex.run(~r/PageExFunSizes\.Module5,\s+:fun_1, 1\}, (\d+)\}/, output)
+
+      assert String.to_integer(size) == String.length(pausable_js)
     end
   end
 

@@ -11618,6 +11618,18 @@ describe("Scheduler", () => {
       Scheduler.callFunLast(fun, [c]);
       assert.deepStrictEqual(x, [a]);
     });
+
+    it("callFunLast() hides the caller's frame when the fun's code isn't on the page, unlike callFun()", () => {
+      const fun = buildCompiledFun(1, [], Interpreter.PENDING_LAMBDA);
+
+      enterCaller();
+
+      assert.throw(() => Scheduler.callFun(fun, [a]));
+      assert.isFalse(CallStack.peek().hidden);
+
+      assert.throw(() => Scheduler.callFunLast(fun, [a]));
+      assert.isTrue(CallStack.peek().hidden);
+    });
   });
 
   describe("call stacks", () => {

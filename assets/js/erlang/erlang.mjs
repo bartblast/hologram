@@ -4304,7 +4304,7 @@ const Erlang = {
   // End apply/2
   // Deps: []
 
-  // Compiled code calls it through Interpreter.applySync().
+  // Compiled code calls it through Interpreter.applySync() for a function that can't pause.
   // Start apply/3
   "apply/3": (module, fun, args) => {
     Interpreter.prepareApply(module, fun, args);

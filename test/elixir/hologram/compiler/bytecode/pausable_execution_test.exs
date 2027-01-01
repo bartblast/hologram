@@ -92,18 +92,12 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   end
 
   describe "compile/3" do
-    test "compiles a function with a receive" do
-      js = compile(beam_file())
-
-      assert js =~ ~s'Erlang["send/2"](x0, x1)'
-      assert js =~ "Interpreter.receivePeek()"
-    end
-
     test "compiles a pausable function with a receive" do
       js = compile(beam_file(), families(), pausable_mfas: MapSet.new([{@module, :f, 1}]))
 
+      assert js =~ ~s'Erlang["send/2"](x0, x1)'
+      assert js =~ "Interpreter.receivePeek()"
       assert js =~ "return $.waitForMessage("
-      refute js =~ "raiseReceiveWouldWait"
     end
   end
 

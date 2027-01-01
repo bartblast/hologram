@@ -3170,7 +3170,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # waiting/2 calls the function of the module with the args after a fun that returns its arg once
   # another process has sent it back. That process runs only when the calling one stops, so the answer
-  # is never there before the receive, and a callback running as plain code raises.
+  # is never there before the receive, and a callback called from code that can't wait raises.
   defp waiting_source(module) do
     """
     waiting(Function, Args) ->

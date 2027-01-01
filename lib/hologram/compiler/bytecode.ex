@@ -164,7 +164,7 @@ defmodule Hologram.Compiler.Bytecode do
        `Context.location_js/1` before a call or a raise, since frames are registered without a
        file or line, or with `Context.tail_call_js/1` before a tail call the BEAM drops the
        caller's frame on (a runtime function that checks the call first, like
-       `Interpreter.callFunLast`, hides the frame itself). Both write the instruction's number
+       `$.callFunLast`, hides the frame itself). Both write the instruction's number
        among those on its line too (see `Context.put_site/2`), clear the file and line when the
        instruction has none, and write nothing when client stacktraces are off,
     6. never change a term in place: each constant is one JS object shared by every call, so
@@ -211,6 +211,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.OnDemandServers
   alias Hologram.Compiler.Bytecode.OptionCalls
   alias Hologram.Compiler.Bytecode.OtpTargets
+  alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
@@ -270,9 +271,10 @@ defmodule Hologram.Compiler.Bytecode do
       the output holds no source file or line, and no statement that sets a frame's location.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
-  compile yet in a function it compiles, and `ArgumentError` when two families claim one key, or
-  when a function of the module in the pausable set is in `:skip` too, is a BIF, or is a table
-  lookup of `:unicode_util`.
+  compile yet in a function it compiles, and `ArgumentError` when two families claim one key, when
+  a function of the module in the pausable set is in `:skip` too, is a BIF, or is a table lookup of
+  `:unicode_util`, or when a function it compiles calls a fun, applies a function, has a receive,
+  hibernates or yields and isn't in the pausable set.
   """
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
@@ -453,8 +455,8 @@ defmodule Hologram.Compiler.Bytecode do
   # Compiled code calls a local function by its JS name, which only exists inside the module's
   # IIFE, so the functions kept are closed under local calls. What a function calls is only known
   # once it's compiled, so the needed ones are compiled here and again for the output, where only
-  # their constants are interned, in BEAM order. Pausable mode calls the same functions, so they
-  # are compiled in plain mode here.
+  # their constants are interned, in BEAM order. Plain mode calls the same functions, so they are
+  # compiled in pausable mode here, which compiles every instruction.
   defp keep_needed_functions(module_context, nil, _beam_file, _table), do: module_context
 
   defp keep_needed_functions(module_context, functions, beam_file, table) do
@@ -467,7 +469,7 @@ defmodule Hologram.Compiler.Bytecode do
       {_js, context} =
         infos
         |> Map.fetch!(function)
-        |> compile_function(module_context, beam_file.exports, table, :plain)
+        |> compile_for_calls(module_context, beam_file.exports, table)
 
       for {:local, callee} <- context.calls, do: callee
     end
@@ -509,9 +511,8 @@ defmodule Hologram.Compiler.Bytecode do
     if Context.pausable?(context, mfa), do: :pausable, else: :plain
   end
 
-  # Pausable mode calls the same functions, so the calls are those of plain mode.
   defp function_calls(function, module_context, exports, table) do
-    {_js, context} = compile_function(function, module_context, exports, table, :plain)
+    {_js, context} = compile_for_calls(function, module_context, exports, table)
 
     named_calls = MapSet.union(context.calls, named_targets(function, context))
 
@@ -715,6 +716,16 @@ defmodule Hologram.Compiler.Bytecode do
     ]
   end
 
+  # Compiles a function to learn what it calls. Plain mode calls the same functions, so the function
+  # is compiled in pausable mode, which compiles every instruction. A table lookup has no pausable
+  # version.
+  defp compile_for_calls(function, module_context, exports, table) do
+    lookup? = MapSet.member?(module_context.unicode_lookups, {function.name, function.arity})
+    mode = if lookup?, do: :plain, else: :pausable
+
+    compile_function(function, module_context, exports, table, mode)
+  end
+
   # The table lookups of :unicode_util call a JS class instead of running their instructions, so
   # they call no function.
   defp compile_function(function, module_context, exports, table, mode) do
@@ -725,9 +736,12 @@ defmodule Hologram.Compiler.Bytecode do
     js_name = Map.fetch!(function_context.functions, key)
 
     {body_js, context} =
-      if MapSet.member?(function_context.unicode_lookups, key),
-        do: {UnicodeTables.function_js(key), function_context},
-        else: compile_body(function, function_context, table)
+      if MapSet.member?(function_context.unicode_lookups, key) do
+        {UnicodeTables.function_js(key), function_context}
+      else
+        check_plain_function!(function, function_context)
+        compile_body(function, function_context, table)
+      end
 
     exported? = MapSet.member?(exports, key)
 
@@ -738,6 +752,18 @@ defmodule Hologram.Compiler.Bytecode do
 
     {js, context}
   end
+
+  # Only pausable code can call a function known only at run time, receive, hibernate or yield. It
+  # isn't an UnsupportedError, since callers rescue that one and would leave the function out.
+  defp check_plain_function!(function, %Context{mode: :plain, module: module}) do
+    if PauseTargets.pauses?(function.body) do
+      raise ArgumentError,
+            "#{Exception.format_mfa(module, function.name, function.arity)} can pause, so it has " <>
+              "to be in :pausable_mfas"
+    end
+  end
+
+  defp check_plain_function!(_function, _context), do: :ok
 
   defp plain_function_js(context, js_name, body_js, exported?) do
     params = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
