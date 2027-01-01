@@ -1,0 +1,364 @@
+defmodule Hologram.Compiler.Bytecode.Differential.FileChangesTest do
+  use Hologram.Test.BasicCase, async: true
+  import Hologram.Test.BytecodeRunner
+
+  # What the calls reach besides the test module.
+  @otp_modules [:file, :lists, :unicode]
+
+  # Makes the calls one after another, and gives their results and what the directory has afterwards.
+  @source ~S"""
+  -module(file_changes_test_calls).
+  -export([run/2]).
+
+  run(Dir, Calls) -> {[result(Call) || Call <- Calls], tree(Dir)}.
+
+  result({Module, Function, Args}) ->
+      try
+          {ok, apply(Module, Function, Args)}
+      catch
+          Class:Reason -> {error, Class, Reason}
+      end.
+
+  tree(Dir) ->
+      {ok, Names} = file:list_dir(Dir),
+      [{Name, entry(unicode:characters_to_list([Dir, "/", Name]))} || Name <- lists:sort(Names)].
+
+  entry(Path) ->
+      case file:read_file(Path) of
+          {ok, Content} -> Content;
+          {error, eisdir} -> tree(Path)
+      end.
+  """
+
+  # By the path in the directory of a case.
+  @files %{
+    "a.txt" => <<"abc", 0, 255>>,
+    "dir/b.txt" => "b",
+    "empty.txt" => ""
+  }
+
+  # Each mode or option that a pair is made of. Left out is what the client does in another way on purpose:
+  # zstd, which it doesn't have, and a delayed_write with wrong values, which empties the file on the BEAM.
+  @modes [
+    :abc,
+    :append,
+    :binary,
+    :compressed,
+    :compressed_one,
+    :delayed_write,
+    :directory,
+    :exclusive,
+    :latin1,
+    :list,
+    :ram,
+    :raw,
+    :read,
+    :read_ahead,
+    :sync,
+    :unicode,
+    :write,
+    1,
+    {:delayed_write, 10, 10},
+    {:encoding, :abc},
+    {:encoding, {:utf16, :little}},
+    {:error, :my_reason}
+  ]
+
+  @moduletag :skip_on_windows
+  @moduletag :tmp_dir
+
+  setup_all do
+    [binary: compile_erlang(@source), opts: otp_module_opts(@otp_modules)]
+  end
+
+  # Compares what the calls of each case give and change on the BEAM and on the client, and returns it:
+  # the results of the calls, and the entries of the case's directory afterwards. A case is a function
+  # that takes the path of its directory and gives a {module, function, args} tuple or a list of them.
+  # Each case has a directory of its own, which is made again for each run, as the BEAM really changes
+  # the files. The functions wait for the file system, so they run only as pausable code.
+  #
+  # The client follows Linux, and the tests run on macOS too, so a case can't be one where the two differ,
+  # like writing to a path with a trailing slash, or to a name that isn't valid UTF-8.
+  defp assert_changes_like_beam(cases, context) do
+    %{binary: binary, opts: opts, tmp_dir: tmp_dir} = context
+
+    root =
+      tmp_dir
+      |> Path.join("changes")
+      |> Path.relative_to_cwd()
+
+    calls =
+      for {fun, index} <- Enum.with_index(cases) do
+        dir = "#{root}/#{index}"
+        case_calls = fun.(dir)
+
+        {:run, [dir, List.wrap(case_calls)]}
+      end
+
+    create_files!(root, length(cases))
+
+    expected =
+      binary
+      |> run_beam(calls)
+      |> Enum.map(&unzip/1)
+
+    for pausable <- [:all, :listed] do
+      create_files!(root, length(cases))
+      opts = [pausable: pausable, setup_js: files_js(root)] ++ opts
+
+      results =
+        binary
+        |> run_js(calls, tmp_dir, opts)
+        |> Enum.map(&unzip/1)
+
+      different =
+        for {{:run, [_dir, call]}, beam, js} <- Enum.zip([calls, expected, results]),
+            beam != js,
+            do: {call, beam, js}
+
+      assert different == []
+    end
+
+    # It fails when a run itself raised.
+    Enum.map(expected, fn {:ok, result} -> result end)
+  end
+
+  # Makes the directories of the cases, each with the same files.
+  defp create_files!(root, count) do
+    File.rm_rf!(root)
+
+    for index <- 0..(count - 1)//1, {name, content} <- @files do
+      path = "#{root}/#{index}/#{name}"
+
+      path
+      |> Path.dirname()
+      |> File.mkdir_p!()
+
+      File.write!(path, content)
+    end
+  end
+
+  # Two encoders can compress the same data to other bytes, so only the data is compared.
+  defp unzip({:ok, {results, tree}}), do: {:ok, {results, unzip_entries(tree)}}
+
+  defp unzip(error), do: error
+
+  defp unzip_entries(tree) do
+    for {name, entry} <- tree do
+      case entry do
+        <<0x1F, 0x8B, _rest::binary>> -> {name, {:gzip, :zlib.gunzip(entry)}}
+        content when is_binary(content) -> {name, content}
+        entries -> {name, unzip_entries(entries)}
+      end
+    end
+  end
+
+  # Gives the content of a file in the directory of a case, or nil when there's none.
+  defp content({_results, tree}, name) do
+    case List.keyfind(tree, name, 0) do
+      {^name, content} -> content
+      nil -> nil
+    end
+  end
+
+  defp write(name, data), do: &{:file, :write_file, ["#{&1}/#{name}", data]}
+
+  defp write(name, data, modes), do: &{:file, :write_file, ["#{&1}/#{name}", data, modes]}
+
+  test "the data of file:write_file/2,3", context do
+    valid = [
+      "",
+      "x",
+      <<0, 128, 255>>,
+      "żółć 😀",
+      String.duplicate("0123456789", 10_000),
+      [],
+      ~c"xyz",
+      [97, ["bc", [], [100]] | "e"]
+    ]
+
+    wrong = [
+      :abc,
+      1,
+      1.5,
+      [256],
+      [-1],
+      [:a],
+      [97 | 98],
+      <<5::size(3)>>,
+      ["a", <<1::1>>],
+      {:a},
+      %{}
+    ]
+
+    cases =
+      for data <- valid ++ wrong, name <- ["a.txt", "new.txt"] do
+        [write(name, data), write(name, data, []), write(name, data, [:raw])]
+      end
+
+    results =
+      cases
+      |> List.flatten()
+      |> assert_changes_like_beam(context)
+
+    {valid_results, wrong_results} = Enum.split(results, length(valid) * 6)
+
+    assert Enum.all?(valid_results, &match?({[{:ok, :ok}], _tree}, &1))
+    assert Enum.all?(wrong_results, &match?({[{:ok, {:error, :badarg}}], _tree}, &1))
+  end
+
+  # The BEAM logs the crash of the process that compresses.
+  @tag :capture_log
+  test "the modes of file:write_file/3, alone and in pairs", context do
+    singles = Enum.map(@modes, &[&1])
+
+    # The BEAM crashes on a list mode given twice.
+    pairs =
+      for first <- @modes,
+          second <- @modes,
+          {first, second} != {:list, :list},
+          do: [first, second]
+
+    cases =
+      for modes <- singles ++ pairs, name <- ["a.txt", "new.txt"], do: write(name, "xé", modes)
+
+    results = assert_changes_like_beam(cases, context)
+    reasons = for {[{:ok, {:error, reason}}], _tree} <- results, uniq: true, do: reason
+
+    assert Enum.sort(reasons) == [:badarg, :eexist, :einval, :function_clause, :my_reason]
+    assert Enum.any?(results, &match?({[{:error, :error, :badarg}], _tree}, &1))
+    assert Enum.any?(results, &(content(&1, ~c"new.txt") == {:gzip, "xé"}))
+    assert Enum.any?(results, &(content(&1, ~c"a.txt") == <<"abc", 0, 255, "xé">>))
+  end
+
+  test "modes of file:write_file/3 that aren't a proper list", context do
+    wrong = [:append, "append", {:append}, [:append | :abc], [:raw | :abc], [:abc | :raw]]
+    cases = for modes <- wrong, data <- ["x", :abc], do: write("a.txt", data, modes)
+
+    results = assert_changes_like_beam(cases, context)
+
+    assert Enum.any?(results, &match?({[{:error, :error, :function_clause}], _tree}, &1))
+    assert Enum.any?(results, &match?({[{:error, :error, :badarg}], _tree}, &1))
+  end
+
+  test "the encodings of file:write_file/3", context do
+    data = for byte <- 0..255, into: "", do: <<byte>>
+
+    encodings =
+      for name <- [:latin1, :unicode, :utf8, :utf16, :utf32],
+          encoding <- [name, {name, :big}, {name, :little}, {name, :abc}],
+          do: {:encoding, encoding}
+
+    wrong = [encoding: "utf8", encoding: 1, encoding: {:utf16, :big, 1}]
+
+    cases =
+      for mode <- [:latin1, :unicode, :utf8, :utf16] ++ encodings ++ wrong,
+          modes <- [[mode], [mode, :append], [mode, :read], [mode, :raw], [mode, :compressed]],
+          do: write("a.txt", data, modes)
+
+    last_cases =
+      for first <- encodings, last <- [:latin1, {:encoding, :utf16}, {:encoding, :abc}] do
+        write("a.txt", data, [first, last])
+      end
+
+    results = assert_changes_like_beam(cases ++ last_cases, context)
+
+    utf16 = :unicode.characters_to_binary(data, :latin1, :utf16)
+    utf32 = :unicode.characters_to_binary(data, :latin1, {:utf32, :little})
+
+    assert Enum.any?(results, &(content(&1, ~c"a.txt") == utf16))
+    assert Enum.any?(results, &(content(&1, ~c"a.txt") == utf32))
+    assert Enum.any?(results, &match?({[{:ok, {:error, :badarg}}], _tree}, &1))
+  end
+
+  test "the paths of file:write_file/2,3", context do
+    names = [
+      "a.txt",
+      "empty.txt",
+      "new.txt",
+      "dir/b.txt",
+      "dir/new.txt",
+      "./dir//..///a.txt",
+      "zażółć 😀.txt",
+      "back\\slash",
+      " ",
+      "...",
+      String.duplicate("a", 255),
+      String.duplicate("a", 256),
+      "dir",
+      "dir/.",
+      "dir/..",
+      "missing/new.txt",
+      "missing/../a.txt",
+      "a.txt/new.txt",
+      "a.txt/../new.txt",
+      "a\0.txt"
+    ]
+
+    paths =
+      Enum.flat_map(names, fn name ->
+        [&"#{&1}/#{name}", &String.to_charlist("#{&1}/#{name}")]
+      end)
+
+    other_paths = [
+      &[String.to_charlist(&1), [~c"/new", [?.]], :txt],
+      &[&1, "/new.txt"],
+      &[String.to_charlist(&1) | ~c"/new.txt"],
+      &[String.to_charlist(&1), -1],
+      &[String.to_charlist(&1), ~c"/", 0xD800],
+      fn _dir -> "" end,
+      fn _dir -> [] end,
+      fn _dir -> :"" end,
+      fn _dir -> :"missing/new.txt" end,
+      fn _dir -> 123 end,
+      fn _dir -> {:a} end
+    ]
+
+    modes = [[], [:append], [:exclusive], [:read], [:raw], [:raw, :exclusive], [:compressed]]
+    args = [["x"]] ++ Enum.map(modes, &["x", &1]) ++ [[:abc], [:abc, []]]
+
+    cases =
+      for path <- paths ++ other_paths, rest <- args do
+        &{:file, :write_file, [path.(&1) | rest]}
+      end
+
+    results = assert_changes_like_beam(cases, context)
+    reasons = for {[{:ok, {:error, reason}}], _tree} <- results, uniq: true, do: reason
+
+    assert Enum.sort(reasons) == [:badarg, :eexist, :eisdir, :enametoolong, :enoent, :enotdir]
+    assert Enum.any?(results, &(content(&1, ~c"zażółć 😀.txt") == "x"))
+  end
+
+  test "several calls of file:write_file/2,3 on the same file", context do
+    steps = [
+      write("new.txt", "abcdef"),
+      write("new.txt", "xy", [:read]),
+      write("new.txt", "gh", [:append]),
+      write("new.txt", <<233>>, [:append, :unicode]),
+      write("new.txt", "z", [:exclusive]),
+      write("new.txt/a.txt", "z"),
+      write("dir/../new.txt", "ij", [:append, :raw])
+    ]
+
+    cases =
+      for count <- 1..length(steps) do
+        fn dir ->
+          steps
+          |> Enum.take(count)
+          |> Enum.map(& &1.(dir))
+        end
+      end
+
+    result =
+      cases
+      |> assert_changes_like_beam(context)
+      |> List.last()
+
+    assert {call_results, _tree} = result
+
+    assert Keyword.get_values(call_results, :ok) ==
+             [:ok, :ok, :ok, :ok, {:error, :eexist}, {:error, :enotdir}, :ok]
+
+    assert content(result, ~c"new.txt") == "xycdefghéij"
+  end
+end
