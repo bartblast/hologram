@@ -24,6 +24,7 @@ import * as Elixir_Inspect_Tuple from "../../../assets/js/elixir/inspect/tuple.m
 import * as Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import FileLocks from "../../../assets/js/file_locks.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import IdentityTracker from "../../../assets/js/identity_tracker.mjs";
@@ -538,6 +539,20 @@ export function buildUndefinedFunctionErrorMsg(
   }
 
   return `function ${moduleName}.${functionName}/${arity} is undefined (module ${moduleName} is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)`;
+}
+
+// Calls the function as another tab would, and gives its result. Another tab has the same files and the same
+// Web Locks, but knows nothing of the file changes that this one has under way. Only what the function
+// calls before its first await counts as the other tab's.
+export function callFromAnotherTab(callable) {
+  const {pending} = FileLocks;
+  FileLocks.pending = new Set();
+
+  try {
+    return callable();
+  } finally {
+    FileLocks.pending = pending;
+  }
 }
 
 export function callsInOrder(elems) {

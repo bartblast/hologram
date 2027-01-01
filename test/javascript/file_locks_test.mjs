@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, installOpfs} from "./support/helpers.mjs";
+import {
+  assert,
+  callFromAnotherTab,
+  defineRuntimeGlobals,
+  installOpfs,
+} from "./support/helpers.mjs";
 
 import FileLocks from "../../assets/js/file_locks.mjs";
 
@@ -64,14 +69,25 @@ describe("FileLocks", () => {
     return run;
   };
 
-  // Checks that the second run starts only once the first one is done.
-  const assertWaits = async (paths_1, paths_2) => {
+  // Does the same as start(), in another tab.
+  const startInAnotherTab = (paths) => callFromAnotherTab(() => start(paths));
+
+  // Checks that the second run starts only once the first one is done. In one tab, it hasn't even asked for
+  // a lock until then.
+  const assertWaits = async (paths_1, paths_2, startSecond) => {
+    const requests_1 = await requestsFor(paths_1);
+    events = [];
+
     const run_1 = start(paths_1);
-    const run_2 = start(paths_2);
+    const run_2 = startSecond(paths_2);
     await settle();
 
     assert.isTrue(run_1.isStarted);
     assert.isFalse(run_2.isStarted);
+
+    if (startSecond === start) {
+      assert.deepStrictEqual(requests(), requests_1);
+    }
 
     await run_1.finish();
     await settle();
@@ -82,9 +98,9 @@ describe("FileLocks", () => {
   };
 
   // Checks that the two runs are under way at the same time.
-  const assertTogether = async (paths_1, paths_2) => {
+  const assertTogether = async (paths_1, paths_2, startSecond) => {
     const run_1 = start(paths_1);
-    const run_2 = start(paths_2);
+    const run_2 = startSecond(paths_2);
     await settle();
 
     assert.isTrue(run_1.isStarted);
@@ -97,6 +113,7 @@ describe("FileLocks", () => {
     originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
     originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
 
+    FileLocks.pending = new Set();
     installOpfs({droppableLocks: true});
     events = [];
 
@@ -305,6 +322,17 @@ describe("FileLocks", () => {
         {exclusive: [["dir", "a.txt"]]},
         {create: [["dir"]]},
       ],
+    ];
+
+    for (const [label, paths_1, paths_2] of together) {
+      it(`${label}, in one tab`, () => assertTogether(paths_1, paths_2, start));
+
+      it(`${label}, in two tabs`, () =>
+        assertTogether(paths_1, paths_2, startInAnotherTab));
+    }
+
+    // In one tab these wait, as they can need the folder (see "order within a tab")
+    const togetherInTwoTabs = [
       [
         "a change inside a folder and making the folder",
         {create: [["dir"]]},
@@ -317,8 +345,9 @@ describe("FileLocks", () => {
       ],
     ];
 
-    for (const [label, paths_1, paths_2] of together) {
-      it(label, () => assertTogether(paths_1, paths_2));
+    for (const [label, paths_1, paths_2] of togetherInTwoTabs) {
+      it(`${label}, in two tabs`, () =>
+        assertTogether(paths_1, paths_2, startInAnotherTab));
     }
   });
 
@@ -377,14 +406,130 @@ describe("FileLocks", () => {
     ];
 
     for (const [label, paths_1, paths_2] of waiting) {
-      it(label, () => assertWaits(paths_1, paths_2));
+      it(`${label}, in one tab`, () => assertWaits(paths_1, paths_2, start));
+
+      it(`${label}, in two tabs`, () =>
+        assertWaits(paths_1, paths_2, startInAnotherTab));
     }
+  });
+
+  describe("order within a tab", () => {
+    it("runs the changes of a path in the order of the calls", async () => {
+      const order = [];
+
+      await Promise.all(
+        [1, 2, 3].map((number) =>
+          FileLocks.run({exclusive: [["a.txt"]]}, async () => {
+            await settle();
+            order.push(number);
+          }),
+        ),
+      );
+
+      assert.deepStrictEqual(order, [1, 2, 3]);
+    });
+
+    it("doesn't let a later run overtake one that waits for its first lock", async () => {
+      const other = startInAnotherTab({exclusive: [["a.txt"]]});
+      await settle();
+
+      const run_1 = start({exclusive: [["a.txt"], ["b.txt"]]});
+      const run_2 = start({exclusive: [["b.txt"]]});
+      await settle();
+
+      assert.isFalse(run_1.isStarted);
+      assert.isFalse(run_2.isStarted);
+
+      await other.finish();
+      await settle();
+
+      assert.isTrue(run_1.isStarted);
+      assert.isFalse(run_2.isStarted);
+
+      await run_1.finish();
+      await settle();
+
+      assert.isTrue(run_2.isStarted);
+
+      await run_2.finish();
+    });
+
+    it("starts a run that conflicts with nothing while earlier ones wait", async () => {
+      const run_1 = start({exclusive: [["a.txt"]]});
+      const run_2 = start({exclusive: [["a.txt"]]});
+      const run_3 = start({exclusive: [["b.txt"]]});
+      await settle();
+
+      assert.isFalse(run_2.isStarted);
+      assert.isTrue(run_3.isStarted);
+
+      await Promise.all([run_1.finish(), run_2.finish(), run_3.finish()]);
+    });
+
+    it("waits for the making of a folder before a change inside it", () =>
+      assertWaits({create: [["dir"]]}, {exclusive: [["dir", "a.txt"]]}, start));
+
+    it("waits for the making of a folder before making one inside it", () =>
+      assertWaits({create: [["dir"]]}, {create: [["dir", "sub"]]}, start));
+
+    it("asks for no lock while it waits for an earlier run", async () => {
+      const run_1 = start({exclusive: [["b.txt"]]});
+      await settle();
+      events = [];
+
+      const run_2 = start({exclusive: [["a.txt"], ["b.txt"]]});
+      await settle();
+
+      assert.deepStrictEqual(requests(), []);
+
+      await run_1.finish();
+      await run_2.finish();
+
+      assert.deepStrictEqual(requests(), [
+        ["hologram_files/A.TXT", "exclusive"],
+        ["hologram_files/B.TXT", "exclusive"],
+      ]);
+    });
+
+    it("starts a run after an earlier one that failed", async () => {
+      const error = new Error("failed");
+
+      const [caught, result] = await Promise.all([
+        FileLocks.run({exclusive: [["a.txt"]]}, async () => {
+          throw error;
+        }).catch((reason) => reason),
+        FileLocks.run({exclusive: [["a.txt"]]}, async () => "next"),
+      ]);
+
+      assert.equal(caught, error);
+      assert.equal(result, "next");
+    });
+
+    it("forgets the runs that are done, failed ones too", async () => {
+      const {pending} = FileLocks;
+
+      const run_1 = start({exclusive: [["a.txt"]]});
+
+      const run_2 = FileLocks.run({exclusive: [["b.txt"]]}, async () => {
+        throw new Error("failed");
+      }).catch(() => {});
+
+      assert.equal(pending.size, 2);
+
+      // They leave the set they were added to, whichever one is there when they're done
+      FileLocks.pending = new Set();
+      await Promise.all([run_1.finish(), run_2]);
+
+      assert.equal(pending.size, 0);
+    });
   });
 
   it("finishes two changes of the same paths in opposite roles", async () => {
     const results = await Promise.all([
       FileLocks.run({exclusive: [["a"]], shared: [["b"]]}, async () => 1),
-      FileLocks.run({exclusive: [["b"]], shared: [["a"]]}, async () => 2),
+      callFromAnotherTab(() =>
+        FileLocks.run({exclusive: [["b"]], shared: [["a"]]}, async () => 2),
+      ),
     ]);
 
     assert.deepStrictEqual(results, [1, 2]);
