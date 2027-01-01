@@ -48,10 +48,80 @@ defmodule Hologram.Test.ConsistencyTests do
         }
 
   @doc """
+  Returns the problems of the test files of the given pairs in the given root dir, or of all of them
+  when no pair is given. Returns an error when the tests can't be compared.
+  """
+  @spec check([pair], Path.t()) :: {:ok, [problem]} | {:error, String.t()}
+  def check(pairs, root_dir) do
+    tool_versions =
+      root_dir
+      |> Path.join(".tool-versions")
+      |> File.read!()
+
+    with :ok <- check_versions(tool_versions, System.version(), System.otp_release()),
+         {:ok, {elixir_paths, js_paths}} <- find_files(pairs, root_dir),
+         {:ok, {elixir_tests, js_files}} <- read_files(elixir_paths, js_paths, root_dir) do
+      {:ok, problems(elixir_tests, js_files)}
+    end
+  end
+
+  @doc """
+  Returns an error when the given Elixir or OTP version is older than the one in the given content of
+  .tool-versions, since some tests are defined only on newer versions.
+  """
+  @spec check_versions(String.t(), String.t(), String.t()) :: :ok | {:error, String.t()}
+  def check_versions(tool_versions, elixir_version, otp_release) do
+    [required_elixir] = Regex.run(~r/^elixir (\d+\.\d+)/m, tool_versions, capture: :all_but_first)
+    [required_otp] = Regex.run(~r/^erlang (\d+)/m, tool_versions, capture: :all_but_first)
+
+    %{major: major, minor: minor} = Version.parse!(elixir_version)
+    required_minor_version = Version.parse!(required_elixir <> ".0")
+
+    if {major, minor} < {required_minor_version.major, required_minor_version.minor} or
+         String.to_integer(otp_release) < String.to_integer(required_otp) do
+      {:error,
+       "the check needs at least Elixir #{required_elixir} and OTP #{required_otp}, the versions in .tool-versions, but runs on Elixir #{elixir_version} and OTP #{otp_release}"}
+    else
+      :ok
+    end
+  end
+
+  @doc """
   Returns the path of the Elixir test file of the given pair.
   """
   @spec elixir_path(pair) :: String.t()
   def elixir_path(pair), do: @elixir_dir <> pair <> "_test.exs"
+
+  @doc """
+  Returns the paths of the Elixir and JavaScript test files of the given pairs, relative to the given
+  root dir, or of all of them when no pair is given. Returns an error when a pair has no file on either
+  side, or when there are no files at all.
+  """
+  @spec find_files([pair], Path.t()) ::
+          {:ok, {[String.t()], [String.t()]}} | {:error, String.t()}
+  def find_files(pairs, root_dir) do
+    elixir_paths = list_files(@elixir_dir <> "**/*_test.exs", root_dir)
+    js_paths = list_files(@js_dir <> "{elixir,erlang,ex_js_consistency}/**/*_test.mjs", root_dir)
+
+    known_pairs = Enum.map(elixir_paths ++ js_paths, &pair/1)
+    unknown_pairs = Enum.reject(pairs, &(&1 in known_pairs))
+
+    cond do
+      known_pairs == [] ->
+        {:error, "no consistency tests found in #{root_dir}"}
+
+      pairs == [] ->
+        {:ok, {elixir_paths, js_paths}}
+
+      unknown_pairs == [] ->
+        selected? = &(pair(&1) in pairs)
+        {:ok, {Enum.filter(elixir_paths, selected?), Enum.filter(js_paths, selected?)}}
+
+      true ->
+        {:error,
+         "no consistency tests found for #{Enum.join(unknown_pairs, ", ")}, a pair is named like erlang/zlib or interpreter/inspect"}
+    end
+  end
 
   @doc """
   Returns the path of the JavaScript test file of the given pair.
@@ -141,6 +211,8 @@ defmodule Hologram.Test.ConsistencyTests do
   def read_js_files([], _root_dir), do: []
 
   def read_js_files(paths, root_dir) do
+    node_path = System.find_executable("node") || raise "node isn't on the PATH"
+
     unique_id = "#{System.pid()}_#{System.unique_integer([:positive])}"
     report_path = Path.join(System.tmp_dir!(), "hologram_consistency_#{unique_id}.json")
 
@@ -160,7 +232,7 @@ defmodule Hologram.Test.ConsistencyTests do
 
     try do
       {output, status} =
-        System.cmd("node", args,
+        System.cmd(node_path, args,
           cd: "assets",
           env: [{"HOLOGRAM_CONSISTENCY_REPORT", report_path}],
           stderr_to_stdout: true
@@ -313,6 +385,13 @@ defmodule Hologram.Test.ConsistencyTests do
 
   defp js_name([_top_level_title | titles]), do: Enum.join(titles, ", ")
 
+  defp list_files(glob, root_dir) do
+    root_dir
+    |> Path.join(glob)
+    |> Path.wildcard()
+    |> Enum.map(&Path.relative_to(&1, root_dir))
+  end
+
   # Whether the pair is of an Erlang or Elixir module, not of the client's internals.
   defp module_pair?("erlang/" <> _rest), do: true
 
@@ -369,6 +448,22 @@ defmodule Hologram.Test.ConsistencyTests do
     :code.delete(module)
   end
 
+  # Reads both sides at the same time, since each takes a few seconds on all the files.
+  defp read_files(elixir_paths, js_paths, root_dir) do
+    results =
+      [
+        fn -> read_elixir_tests(elixir_paths, root_dir) end,
+        fn -> read_js_files(js_paths, root_dir) end
+      ]
+      |> Enum.map(&Task.async(fn -> rescue_read_error(&1) end))
+      |> Task.await_many(:infinity)
+
+    case results do
+      [{:ok, elixir_tests}, {:ok, js_files}] -> {:ok, {elixir_tests, js_files}}
+      _failed -> {:error, Enum.join(for({:error, message} <- results, do: message), "\n\n")}
+    end
+  end
+
   defp refused_file_problem(%{path: path}) do
     problem(
       path,
@@ -376,6 +471,13 @@ defmodule Hologram.Test.ConsistencyTests do
       nil,
       "the tests of Erlang and Elixir modules go to test/javascript/erlang and test/javascript/elixir"
     )
+  end
+
+  # The caller of a task can't rescue what the task raises.
+  defp rescue_read_error(read_fun) do
+    {:ok, read_fun.()}
+  rescue
+    error in RuntimeError -> {:error, error.message}
   end
 
   # Leaves only what declares the tests.

@@ -56,6 +56,87 @@ defmodule Hologram.Test.ConsistencyTestsTest do
     %{lines: lines, titles: titles}
   end
 
+  describe "check/2" do
+    @describetag :tmp_dir
+
+    setup %{tmp_dir: tmp_dir} do
+      write_file(tmp_dir, ".tool-versions", "elixir 1.19.0-otp-28\nerlang 28.0\n")
+
+      write_file(tmp_dir, @elixir_file, """
+      defmodule Hologram.Test.ConsistencyTestsTest.Checked do
+        use ExUnit.Case, async: true
+
+        test "first", do: :ok
+      end
+      """)
+
+      write_file(tmp_dir, @js_file, ~s|describe("Erlang_Zlib", () => it("first", () => {}));|)
+    end
+
+    test "no problems", %{tmp_dir: tmp_dir} do
+      assert check([], tmp_dir) == {:ok, []}
+    end
+
+    test "only the files of the given pairs", %{tmp_dir: tmp_dir} do
+      other_file = "test/javascript/erlang/file_test.mjs"
+      write_file(tmp_dir, other_file, ~s|describe("Erlang_File", () => it("first", () => {}));|)
+
+      assert check(["erlang/zlib"], tmp_dir) == {:ok, []}
+      assert {:ok, [%{file: ^other_file}]} = check([], tmp_dir)
+    end
+
+    test "pair that doesn't exist", %{tmp_dir: tmp_dir} do
+      assert {:error, "no consistency tests found for erlang/missing," <> _rest} =
+               check(["erlang/missing"], tmp_dir)
+    end
+
+    test "older version than the required one", %{tmp_dir: tmp_dir} do
+      write_file(tmp_dir, ".tool-versions", "elixir 1.999.0-otp-28\nerlang 28.0\n")
+
+      assert {:error, "the check needs at least Elixir 1.999 and OTP 28," <> _rest} =
+               check([], tmp_dir)
+    end
+
+    test "files that can't be read on both sides", %{tmp_dir: tmp_dir} do
+      write_file(tmp_dir, @elixir_file, "defmodule")
+      write_file(tmp_dir, @js_file, ~s|import "./missing.mjs";|)
+
+      assert {:error, message} = check([], tmp_dir)
+
+      assert message =~ "#{@elixir_file} doesn't compile:"
+      assert message =~ "instead of loading the JavaScript tests:"
+    end
+  end
+
+  describe "check_versions/3" do
+    @tool_versions "elixir 1.20.5-otp-29\nerlang 29.2\nnodejs 24.13.0"
+
+    test "same versions" do
+      assert check_versions(@tool_versions, "1.20.5", "29") == :ok
+    end
+
+    test "older patch version of Elixir" do
+      assert check_versions(@tool_versions, "1.20.0", "29") == :ok
+    end
+
+    test "newer versions" do
+      assert check_versions(@tool_versions, "1.21.0-rc.0", "30") == :ok
+      assert check_versions(@tool_versions, "2.0.0", "29") == :ok
+    end
+
+    test "older minor version of Elixir" do
+      assert check_versions(@tool_versions, "1.9.4", "29") ==
+               {:error,
+                "the check needs at least Elixir 1.20 and OTP 29, the versions in .tool-versions, but runs on Elixir 1.9.4 and OTP 29"}
+    end
+
+    test "older OTP version" do
+      assert check_versions(@tool_versions, "1.20.5", "28") ==
+               {:error,
+                "the check needs at least Elixir 1.20 and OTP 29, the versions in .tool-versions, but runs on Elixir 1.20.5 and OTP 28"}
+    end
+  end
+
   describe "elixir_path/1" do
     test "Erlang module" do
       assert elixir_path("erlang/zlib") == @elixir_file
@@ -64,6 +145,91 @@ defmodule Hologram.Test.ConsistencyTestsTest do
     test "client internals" do
       assert elixir_path("interpreter/inspect") ==
                "test/elixir/hologram/ex_js_consistency/interpreter/inspect_test.exs"
+    end
+  end
+
+  describe "find_files/2" do
+    @describetag :tmp_dir
+
+    @elixir_module_files [
+      "test/elixir/hologram/ex_js_consistency/elixir/string/unicode_test.exs",
+      "test/javascript/elixir/string/unicode_test.mjs"
+    ]
+
+    @elixir_only_file "test/elixir/hologram/ex_js_consistency/interpreter/calls_test.exs"
+
+    @js_only_file "test/javascript/ex_js_consistency/interpreter/inspect_test.mjs"
+
+    @refused_file "test/javascript/ex_js_consistency/erlang/zlib_test.mjs"
+
+    @top_level_files [
+      "test/elixir/hologram/ex_js_consistency/type_test.exs",
+      "test/javascript/ex_js_consistency/type_test.mjs"
+    ]
+
+    setup %{tmp_dir: tmp_dir} do
+      paths = [
+        @elixir_file,
+        @elixir_only_file,
+        @js_file,
+        @js_only_file,
+        @refused_file,
+        "test/elixir/hologram/ex_js_consistency/erlang/helper.exs",
+        "test/javascript/erlang/helper.mjs",
+        "test/javascript/interpreter_test.mjs"
+        | @elixir_module_files ++ @top_level_files
+      ]
+
+      Enum.each(paths, &write_file(tmp_dir, &1, ""))
+    end
+
+    test "no files", %{tmp_dir: tmp_dir} do
+      root_dir = Path.join(tmp_dir, "empty")
+
+      assert find_files([], root_dir) ==
+               {:error, "no consistency tests found in #{root_dir}"}
+    end
+
+    test "no pairs", %{tmp_dir: tmp_dir} do
+      assert {:ok, {elixir_paths, js_paths}} = find_files([], tmp_dir)
+
+      [elixir_module_elixir_file, elixir_module_js_file] = @elixir_module_files
+      [top_level_elixir_file, top_level_js_file] = @top_level_files
+
+      assert Enum.sort(elixir_paths) == [
+               elixir_module_elixir_file,
+               @elixir_file,
+               @elixir_only_file,
+               top_level_elixir_file
+             ]
+
+      assert Enum.sort(js_paths) == [
+               elixir_module_js_file,
+               @js_file,
+               @refused_file,
+               @js_only_file,
+               top_level_js_file
+             ]
+    end
+
+    test "pair with both files", %{tmp_dir: tmp_dir} do
+      assert find_files(["erlang/zlib"], tmp_dir) == {:ok, {[@elixir_file], [@js_file]}}
+    end
+
+    test "pairs with one file each", %{tmp_dir: tmp_dir} do
+      assert find_files(["interpreter/calls", "interpreter/inspect"], tmp_dir) ==
+               {:ok, {[@elixir_only_file], [@js_only_file]}}
+    end
+
+    test "pair given twice", %{tmp_dir: tmp_dir} do
+      assert find_files(["interpreter/calls", "interpreter/calls"], tmp_dir) ==
+               {:ok, {[@elixir_only_file], []}}
+    end
+
+    test "pairs that don't exist, next to one that does", %{tmp_dir: tmp_dir} do
+      assert find_files(["erlang/a", "erlang/zlib", "erlang/b"], tmp_dir) ==
+               {:error,
+                "no consistency tests found for erlang/a, erlang/b, a pair is named like erlang/zlib or interpreter/inspect"}
     end
   end
 
