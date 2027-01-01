@@ -52,8 +52,7 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
         {"monitors the server after its start and expects the reason of its crash, but on the " <>
            "client the server has already crashed by then", [:undef_handle_continue]},
         {"upgrades code while it runs, which a browser never does", [:undef_code_change]}
-      ],
-      own_process: true
+      ]
     )
   end
 end

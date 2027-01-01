@@ -1290,21 +1290,13 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
-    test "async versions and operators", %{tmp_dir: tmp_dir} do
+    test "functions and operators", %{tmp_dir: tmp_dir} do
       content = """
       const Erlang = {
         // Start map/2
         "map/2": (fun, list) => list,
         // End map/2
         // Deps: []
-
-        // Start async map/2
-        "map@async/2": async (fun, list) => list,
-        // End async map/2
-
-        // Start async only_async/1
-        "only_async@async/1": async (list) => list,
-        // End async only_async/1
 
         // Start /=/2
         "/=/2": (left, right) => left,

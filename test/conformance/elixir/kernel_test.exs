@@ -2,18 +2,8 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [
-    {"starts an agent and waits for its answer, which a case can't do until it runs in its " <>
-       "own process (#2996)", [:"doctest Kernel.is_pid/1 (51)"]},
     {"needs a port, and the client has none", [:"doctest Kernel.is_port/1 (54)"]},
-    {"wait for a message, which a case can't do until it runs in its own process (#2996)",
-     [
-       :"doctest Kernel.spawn/1 (75)",
-       :"doctest Kernel.spawn_link/1 (76)",
-       :"doctest Kernel.spawn_monitor/1 (77)"
-     ]},
-    {"define a module, which waits for a message, and a case can't do that until it runs in " <>
-       "its own process (#2996), and past that compile it, which the client can't do yet " <>
-       "either (#2330)",
+    {"define a module, which the client can't do yet (#3287)",
      [
        :"test @ matching attribute",
        :"test @ setting attribute with do-block",
@@ -24,8 +14,7 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"test in/2 inside and/2",
        :"test in/2 too large list in guards"
      ]},
-    {"evaluate code that defines a module, which the client can't do yet (#2330), and which waits for " <>
-       "a message first, and a case can't do that until it runs in its own process (#2996)",
+    {"evaluate code that defines a module, which the client can't do yet (#3287)",
      [
        :"test defdelegate raises with non-variable arguments",
        :"test in/2 with a compile-time non-list in tail in guards",
@@ -45,7 +34,7 @@ defmodule Hologram.Conformance.Elixir.KernelTest do
        :"test use/2 multi-call with options"
      ]},
     {"captures IO, which reads the group leader with process_info/2, and the client can't do " <>
-       "that yet (#2312), and past that evaluates code that defines a module (#2330), " <>
+       "that yet (#2312), and past that evaluates code that defines a module (#3287), " <>
        "which it can't do yet either", [:"test use/2 multi-call with unquote"]}
   ]
 

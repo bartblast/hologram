@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 17
+  @dump_version 18
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see
@@ -122,20 +122,14 @@ defmodule Hologram.Compiler.Cache do
           sync_constants_js: String.t()
         }
 
-  @type encoding_inputs :: %{
-          async_copy_mfas: MapSet.t(mfa),
-          async_mfas: MapSet.t(mfa),
-          client_stacktraces?: boolean
-        }
+  @type encoding_inputs :: %{client_stacktraces?: boolean}
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
   # code makes regex patterns, :regex_compiler when it compiles one from a string, :runtime_atoms
   # when it looks up atoms, :file_system when it uses the client's file system, and the code scripts
-  # it needs (see Hologram.Compiler.list_code_scripts/1). The component modules are the page and its components,
-  # the ones the runtime holds included (see Hologram.Compiler.CallGraph.list_page_reach/5). The
-  # waiting MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules
-  # that they reached in the waiting graph the page was built with (see
-  # Hologram.Compiler.list_reached_copy_mfas/4). The page looks up atoms when its own MFAs hold the
+  # it needs (see Hologram.Compiler.list_code_scripts/1). The component modules are the page and its
+  # components, the ones the runtime holds included (see
+  # Hologram.Compiler.CallGraph.list_page_reach/5). The page looks up atoms when its own MFAs hold the
   # port that does it (see Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has
   # the list that the port needs, which every page's has when the runtime or a chunk holds the port.
   # All these are kept here because the page's MFA list isn't dumped: the first edit in a new VM
@@ -149,9 +143,7 @@ defmodule Hologram.Compiler.Cache do
           lists_atoms?: boolean,
           looks_up_atoms?: boolean,
           modules: MapSet.t(module),
-          reached_copies: MapSet.t(mfa),
-          shared_bundle_infos: %{String.t() => map},
-          waiting_mfas: [mfa]
+          shared_bundle_infos: %{String.t() => map}
         }
 
   # The body atoms are the names of the runtime's atoms (see
@@ -561,11 +553,9 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Keeps what the JavaScript of the kept bundles depends on besides their modules: the async MFAs,
-  which decide what a function awaits and whether it is awaited, the async copy MFAs, which decide
-  which functions get a waiting copy, and the client stacktraces setting. The next compile takes the
-  modules whose functions entered or left the async or copy MFAs as changed, and reuses the kept
-  chunk sizes only while its own inputs other than the copy MFAs are equal to these.
+  Keeps what the JavaScript of the kept bundles depends on besides their modules: the client
+  stacktraces setting. The next compile reuses the kept chunk sizes only while its own inputs are
+  equal to these.
   """
   @spec put_encoding_inputs(encoding_inputs) :: :ok
   def put_encoding_inputs(encoding_inputs) do
@@ -605,14 +595,13 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Keeps the modules a page reaches, the struct types its client code names, its waiting functions,
-  the waiting copies they reach and the info of the bundle built from them, so that the next compile
-  can reuse that bundle when neither anything the page reaches nor its waiting copies have changed,
-  and the page's reachable MFAs in a PLT of their own, which the page partition reads only when the
-  runtime's MFAs, or what its dynamic calls open, changed: the per-compile partition copies the state
-  of every page, and the MFAs are the bulk of it. Put right after the bundle is written, so the state
-  and the file on disk go together. The files that the bundle and the page's shared files read (their
-  `js_inputs`) join the kept paths.
+  Keeps the modules a page reaches, the struct types its client code names and the info of the bundle
+  built from them, so that the next compile can reuse that bundle when nothing the page reaches has
+  changed, and the page's reachable MFAs in a PLT of their own, which the page partition reads only
+  when the runtime's MFAs, or what its dynamic calls open, changed: the per-compile partition copies
+  the state of every page, and the MFAs are the bulk of it. Put right after the bundle is written, so
+  the state and the file on disk go together. The files that the bundle and the page's shared files
+  read (their `js_inputs`) join the kept paths.
   """
   @spec put_page(module, page_state, [mfa]) :: :ok
   def put_page(page_module, page_state, mfas) do

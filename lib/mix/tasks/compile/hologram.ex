@@ -601,12 +601,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
-      # pages whose bundles can change are the ones these modules reach back to. The exception is
-      # what changes through a protocol, where the walk stops: the functions that wait for a task
-      # and the waiting copies are checked apart from it (see async_changed_modules/3 and
-      # build_changed_waiting_graph/4). The modules include the added ones the graph keeps, since
-      # code that isn't added can already call one, like a module removed and then restored. An
-      # added module nothing names needs no walk, since it is only reachable through an edited one.
+      # pages whose bundles can change are the ones these modules reach back to. The walk stops at
+      # protocol functions (see CallGraph.list_modules_reaching/2). The modules include the added ones
+      # the graph keeps, since code that isn't added can already call one, like a module removed and
+      # then restored. An added module nothing names needs no walk, since it is only reachable through
+      # an edited one.
       # The entity types do need one: a module that names one before it exists is rebuilt without an
       # edit. The modules that depend on a changed entity type's struct need none, since each has an
       # edge to the type, its derived Inspect implementation included.
@@ -684,8 +683,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and
       # exception callbacks of the struct types no page's code names, which the graph holds from the
-      # first compile on, their implementations, and what only those call. Before the async MFAs and
-      # the app versions are taken, which read the whole graph.
+      # first compile on, their implementations, and what only those call. Before the app versions are
+      # taken, which read the whole graph.
       chunk_reach =
         build_chunk_reach(
           call_graph,
@@ -758,36 +757,18 @@ defmodule Mix.Tasks.Compile.Hologram do
       query_shapes =
         list_query_shapes(cache.data_layer, new_module_info_plt, ir_plt, module_digests_diff)
 
-      # Code that waits runs in the scheduler's blocks, so no function is compiled as an async one and
-      # none gets a waiting copy.
-      # Made with Enum.into/2, because Dialyzer reports the MapSet calls on a set it knows is empty.
-      # TODO: in #2996, remove the two sets, with all that reads them.
-      async_mfas = Enum.into([], MapSet.new())
-      async_copy_mfas = Enum.into([], MapSet.new())
-
       mfa_sets = %{
-        async_mfas: async_mfas,
-        copy_mfas: async_copy_mfas,
-        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt, async_mfas),
+        pausable_mfas: list_pausable_mfas(call_graph.erlang_info_plt),
         server_only_mfas: CallGraph.server_only_mfas(call_graph)
       }
 
-      copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
-
-      # Read from the same graph as the async MFAs, which still has every function that calls one.
-      async_changed_modules =
-        async_changed_modules(cache.encoding_inputs, call_graph, async_mfas)
-
       # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
-      # keep checks below read. The edit's reach stops at protocol functions, so it misses the
-      # functions that enter or leave the async set through a protocol, and the ones that call them
-      # (see async_changed_modules/3). The set is empty, so that happens only in the first build after
-      # one that had functions in it.
+      # keep checks below read.
       bundle_reaching_modules =
-        reaching_modules
-        |> MapSet.union(async_changed_modules)
-        |> MapSet.union(copy_changed_modules)
-        |> MapSet.union(built_in_impl_protocols(new_impls, new_module_info_plt))
+        MapSet.union(
+          reaching_modules,
+          built_in_impl_protocols(new_impls, new_module_info_plt)
+        )
 
       runtime_kept? = runtime_kept?(cache.runtime, graph_unchanged?, module_digests_diff)
 
@@ -986,8 +967,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       subsystems = runtime_subsystems(entity_types)
 
       # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
-      # was built from, when a module it carries was edited or had its waiting functions or copies
-      # changed, or when its file is gone. The client config it sets is one of its inputs (see
+      # was built from, when a module it carries was edited or reaches an edited one, or when its file
+      # is gone. The client config it sets is one of its inputs (see
       # Hologram.Compiler.client_config/0): the pages carry none of it. The error bundle holds the
       # functions of the runtime that only error reporting needs, and is kept or rebuilt with it.
       client_config = Compiler.client_config()
@@ -1012,22 +993,11 @@ defmodule Mix.Tasks.Compile.Hologram do
             Compiler.looks_up_atoms?(mfas)
           end)
 
-      # A page's waiting copies can change through a protocol, where the edit's reach stops, so the
-      # kept pages' copies are checked when the graph they were listed on can have changed.
-      checked_waiting_graph =
-        build_changed_waiting_graph(graph_unchanged?, call_graph, mfa_sets, %{
-          kept_inputs: cache.encoding_inputs,
-          page_modules: page_modules,
-          pages_plt: cache.pages_plt,
-          walk_diff: walk_diff
-        })
-
       {pages_to_rebuild, kept_pages} =
         Compiler.partition_pages_to_rebuild(page_modules, call_graph_for_pages,
           gate: gate,
           js_fingerprints: js_fingerprints,
           list_atoms?: list_atoms?,
-          mfa_sets: mfa_sets,
           page_mfas_plt: cache.page_mfas_plt,
           pages_plt: cache.pages_plt,
           pending_pages: cache.pending_pages,
@@ -1039,8 +1009,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               off_rules: off_rules,
               runtime_dynamic_calls: runtime_dynamic_calls,
               shared_mfas: runtime_analysis.shared_mfas
-            }),
-          waiting_graph: checked_waiting_graph
+            })
         )
 
       removed_pages = list_removed_pages(cache, page_modules)
@@ -1129,13 +1098,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       Compiler.prune_ir_plt(ir_plt, kept_modules)
 
       # What the functions' JavaScript depends on besides their modules, kept between compiles (see
-      # Hologram.Compiler.Cache): the next compile compares its own with these to tell whose
+      # Hologram.Compiler.Cache): the next compile compares its own with these to tell whether their
       # JavaScript changed without an edit.
-      encoding_inputs = %{
-        async_copy_mfas: async_copy_mfas,
-        async_mfas: async_mfas,
-        client_stacktraces?: Hologram.client_stacktraces?()
-      }
+      encoding_inputs = %{client_stacktraces?: Hologram.client_stacktraces?()}
 
       # The stack trace metadata of every module, which the bundles look up instead of asking the
       # VM about each module once per bundle. Built only when client stack traces are on, since the
@@ -1242,7 +1207,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               reusable_chunk_sizes(
                 cache.chunks,
                 bundle_reaching_modules,
-                encoding_inputs_kept?(cache.encoding_inputs, encoding_inputs)
+                cache.encoding_inputs == encoding_inputs
               )
           )
         )
@@ -1452,9 +1417,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         shared_regex_scripts:
           Compiler.list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types),
         subsystems: subsystems,
-        supervisor: sup,
-        waiting_graph:
-          ensure_waiting_graph(checked_waiting_graph, pages_to_rebuild, call_graph, mfa_sets)
+        supervisor: sup
       }
 
       # The chunk registry names the chunks the kept state names until the first batch replaces
@@ -1692,31 +1655,6 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # What the kept pages' copies are checked on (see
-  # Hologram.Compiler.partition_pages_to_rebuild/3). None when it can't differ from the graph they
-  # were listed on (see waiting_graph_changed?/3), or when no page has waiting code: there's nothing
-  # to check then.
-  defp build_changed_waiting_graph(true, _call_graph, _mfa_sets, _context), do: nil
-
-  defp build_changed_waiting_graph(false, call_graph, mfa_sets, context) do
-    if waiting_graph_changed?(context.kept_inputs, mfa_sets, context.walk_diff) and
-         waiting_page?(context.page_modules, context.pages_plt) do
-      CallGraph.build_waiting_graph(call_graph, mfa_sets)
-    end
-  end
-
-  # What each page's copies are listed on (see Hologram.Compiler.list_page_copy_mfas/3): the graph the
-  # kept pages were checked on, when there is one (see build_changed_waiting_graph/4). None when no
-  # page is rebuilt either: nothing reads it then.
-  defp ensure_waiting_graph(nil, [], _call_graph, _mfa_sets), do: nil
-
-  defp ensure_waiting_graph(nil, _pages_to_rebuild, call_graph, mfa_sets) do
-    CallGraph.build_waiting_graph(call_graph, mfa_sets)
-  end
-
-  defp ensure_waiting_graph(waiting_graph, _pages_to_rebuild, _call_graph, _mfa_sets),
-    do: waiting_graph
-
   # The graph the pages are listed on: the runtime's copy without the runtime's MFAs, since every page
   # leaves out what the runtime bundle carries, with the option rules that are off for the pages. None
   # while there is no runtime copy (see build_runtime_graph/3 and ensure_pages_graph/4).
@@ -1914,8 +1852,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         context.runtime_js_binding_modules,
         Keyword.merge(context.entry_file_opts,
           list_atoms?: context.list_atoms?,
-          reach_mfas_by_page: mfas_by_page,
-          waiting_graph: context.waiting_graph
+          reach_mfas_by_page: mfas_by_page
         )
       )
       |> Enum.map(fn {page_module, entry_file_path} -> {page_module, entry_file_path, "page"} end)
@@ -2650,7 +2587,6 @@ defmodule Mix.Tasks.Compile.Hologram do
         mfas = batch.mfas_by_page[page_module]
         modules = page_state_modules(mfas)
         looks_up_atoms? = Compiler.looks_up_atoms?(mfas)
-        waiting_mfas = Enum.filter(mfas, &MapSet.member?(context.mfa_sets.async_mfas, &1))
 
         page_state = %{
           bundle_info: bundle_info,
@@ -2659,15 +2595,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           lists_atoms?: context.list_atoms? or looks_up_atoms?,
           looks_up_atoms?: looks_up_atoms?,
           modules: modules,
-          reached_copies:
-            Compiler.list_reached_copy_mfas(
-              waiting_mfas,
-              modules,
-              context.mfa_sets,
-              context.waiting_graph
-            ),
-          shared_bundle_infos: batch.shared_by_page[page_module],
-          waiting_mfas: waiting_mfas
+          shared_bundle_infos: batch.shared_by_page[page_module]
         }
 
         Cache.put_page(page_module, page_state, mfas)
@@ -2734,17 +2662,16 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The chunks kept with their bundles, each on its own: one whose kept bundle was built from the
-  # same functions, none of whose modules was edited or had its waiting functions or copies changed
-  # (see async_changed_modules/3 and copy_changed_modules/2), whose files it read are unchanged (see
-  # Hologram.Compiler.js_inputs_changed?/2) and whose bundle can be served from the static dir (see
-  # Hologram.Compiler.usable_bundle?/2), unless the JS imports the runtime registers changed: a
-  # chunk leaves those out, as a page does. The chunk with the runtime's atoms has no functions and
-  # reads no files, so it's rebuilt when the names of those atoms changed. The one with the Unicode
-  # data of the used regex properties is rebuilt when those changed too. Every struct type has a
-  # chunk, and an exception's callbacks have their own, so an edit of a struct module that changes no
-  # waiting rebuilds the chunks that carry it and no other. A bundle marked as outdated is never kept:
-  # the edit that outdated it is in the kept picture already, so nothing else would tell (see
-  # keep_chunk_state/5). None without a state.
+  # same functions, none of whose modules was edited or reaches an edited one, whose files it read
+  # are unchanged (see Hologram.Compiler.js_inputs_changed?/2) and whose bundle can be served from
+  # the static dir (see Hologram.Compiler.usable_bundle?/2), unless the JS imports the runtime
+  # registers changed: a chunk leaves those out, as a page does. The chunk with the runtime's atoms
+  # has no functions and reads no files, so it's rebuilt when the names of those atoms changed. The
+  # one with the Unicode data of the used regex properties is rebuilt when those changed too. Every
+  # struct type has a chunk, and an exception's callbacks have their own, so an edit of a struct
+  # module rebuilds only the chunks that carry it or a module that reaches it. A bundle marked as
+  # outdated is never kept: the edit that outdated it is in the kept picture already, so nothing else
+  # would tell (see keep_chunk_state/5). None without a state.
   defp keep_chunk_bundles(nil, _chunks, _reaching_modules, _inputs), do: %{}
 
   defp keep_chunk_bundles(kept_chunks, chunks, reaching_modules, inputs) do
@@ -2794,8 +2721,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The runtime bundle carries the functions every page leaves out, so it is rebuilt when its MFAs,
   # the JS imports it registers or the app versions it names differ from the kept ones, and when a
-  # module of those MFAs was edited or had its waiting functions or copies changed (see
-  # async_changed_modules/3 and copy_changed_modules/2): its functions are in the bundle, so their
+  # module of those MFAs was edited or reaches an edited one: its functions are in the bundle, so their
   # code is too. It is rebuilt too when a file its bundle read changed (see
   # Hologram.Compiler.js_inputs_changed?/2), and when the client config, the subsystems or the manually
   # ported functions it ships differ from this compile's. The data model is none of its inputs: it
@@ -3554,56 +3480,6 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp partition_kept_page_reach(_kept_data_layer, page_modules, _impl_seeds, _reaching_modules),
     do: {%{}, page_modules}
 
-  # The modules of the functions that entered or left the async MFAs since the kept encoding inputs,
-  # and of the waiting functions that call one of them directly: waiting code calls a function that
-  # waits differently from one that doesn't, so its JavaScript changes too. A caller that doesn't
-  # wait calls the plain version either way. With the async MFAs unchanged the graph isn't read.
-  # With no kept inputs, all the async MFAs' modules.
-  defp async_changed_modules(%{async_mfas: kept_async_mfas}, call_graph, async_mfas) do
-    changed_mfas =
-      kept_async_mfas
-      |> MapSet.symmetric_difference(async_mfas)
-      |> MapSet.to_list()
-
-    waiting_callers =
-      if changed_mfas == [] do
-        []
-      else
-        call_graph
-        |> CallGraph.list_callers(changed_mfas)
-        |> Enum.filter(&MapSet.member?(async_mfas, &1))
-      end
-
-    MapSet.new(changed_mfas ++ waiting_callers, fn {module, _function, _arity} -> module end)
-  end
-
-  defp async_changed_modules(_kept_inputs, _call_graph, async_mfas) do
-    MapSet.new(async_mfas, fn {module, _function, _arity} -> module end)
-  end
-
-  # The modules of the functions that entered or left the copy MFAs since the kept encoding inputs,
-  # all the copy MFAs' modules when none are kept. A function's copy is part of its module's
-  # JavaScript, so only these modules' JavaScript changes with the copy MFAs, which is why the copy
-  # MFAs stay out of the encoding inputs comparison.
-  defp copy_changed_modules(%{async_copy_mfas: kept_copy_mfas}, async_copy_mfas) do
-    kept_copy_mfas
-    |> MapSet.difference(async_copy_mfas)
-    |> MapSet.union(MapSet.difference(async_copy_mfas, kept_copy_mfas))
-    |> MapSet.new(fn {module, _function, _arity} -> module end)
-  end
-
-  defp copy_changed_modules(_kept_inputs, async_copy_mfas) do
-    MapSet.new(async_copy_mfas, fn {module, _function, _arity} -> module end)
-  end
-
-  # Whether the kept bundles were made with the given inputs, the copy MFAs aside (see
-  # copy_changed_modules/2).
-  defp encoding_inputs_kept?(nil, _inputs), do: false
-
-  defp encoding_inputs_kept?(kept_inputs, inputs) do
-    Map.delete(kept_inputs, :async_copy_mfas) == Map.delete(inputs, :async_copy_mfas)
-  end
-
   # The pages to rebuild and the kept ones, given what they'd be if no page shared code. Which
   # functions go into the files that pages share depends on the lists of all pages, so when they share
   # code and any page is rebuilt, added or removed, every page is rebuilt with those files.
@@ -3782,16 +3658,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # A function can enter or leave the set with no edit of its module, when an edit of a function it
-  # calls, directly or not, changes whether that one can pause. When no protocol call is between them,
-  # its own module and its callers' reach that edit too, so their bundles are rebuilt with the ones the
-  # edit reaches (see CallGraph.list_modules_reaching/2). That walk stops at protocol functions, but a
-  # protocol's dispatcher always counts as able to pause, also one with its only implementation
-  # hard-coded (see Hologram.Compiler.Bytecode.PauseTargets), so the set never changes through a
-  # protocol. Turning the setting on or off rebuilds every bundle (see
+  # calls, directly or not, changes whether that one can pause. Its own module and its callers' reach
+  # that edit too, so their bundles are rebuilt with the ones the edit reaches (see
+  # CallGraph.list_modules_reaching/2). That walk stops at protocol functions, but a protocol's
+  # dispatcher always counts as able to pause (see Hologram.Compiler.Bytecode.PauseTargets), so the
+  # set never changes through a protocol. Turning the setting on or off rebuilds every bundle (see
   # Hologram.Compiler.build_bundle_inputs/1).
-  defp list_pausable_mfas(erlang_info_plt, async_mfas) do
+  defp list_pausable_mfas(erlang_info_plt) do
     if Hologram.pausable_execution?(),
-      do: PausableFunctions.list(erlang_info_plt, async_mfas),
+      do: PausableFunctions.list(erlang_info_plt),
       else: MapSet.new()
   end
 
@@ -4587,33 +4462,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
     {template_modules, template_refs, ref_names_by_page}
-  end
-
-  # Whether any of the given pages was built with waiting code of its own.
-  defp waiting_page?(page_modules, pages_plt) do
-    Enum.any?(
-      page_modules,
-      &match?({:ok, %{waiting_mfas: [_mfa | _rest]}}, PLT.get(pages_plt, &1))
-    )
-  end
-
-  # Whether the graph of waiting code (see Hologram.Compiler.CallGraph.build_waiting_graph/2) can
-  # differ from the one of the last compile: its functions changed, or a changed module holds one of
-  # them, whose calls can have changed. With no kept inputs nothing tells.
-  defp waiting_graph_changed?(nil, _mfa_sets, _walk_diff), do: true
-
-  defp waiting_graph_changed?(kept_inputs, mfa_sets, walk_diff) do
-    changed_modules =
-      MapSet.new(walk_diff.added_modules ++ walk_diff.edited_modules ++ walk_diff.removed_modules)
-
-    in_changed_module? = fn {module, _function, _arity} ->
-      MapSet.member?(changed_modules, module)
-    end
-
-    kept_inputs.async_mfas != mfa_sets.async_mfas or
-      kept_inputs.async_copy_mfas != mfa_sets.copy_mfas or
-      Enum.any?(mfa_sets.async_mfas, in_changed_module?) or
-      Enum.any?(mfa_sets.copy_mfas, in_changed_module?)
   end
 
   # The caller holds the VM lock (see with_vm_lock/1). Retries within itself, not with_lock/2: the VM

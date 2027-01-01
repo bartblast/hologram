@@ -185,21 +185,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                """)
     end
 
-    test "a try in waiting mode doesn't put off error reports" do
-      functions = [function([{:try, {:y, 0}, {:f, 3}}], 1, nil)]
-
-      js =
-        :m
-        |> beam_file(functions)
-        |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
-
-      assert js =~
-               "async (x0) => {\nlet y0, caught, handler;\nlet label = 2;\nbody: for (;;) try {\n"
-
-      assert js =~ "\ncontinue body;\n}\n});\n"
-      refute js =~ "deferring"
-    end
-
     test "try_end" do
       js = compile([{:try_end, {:y, 2}}])
 

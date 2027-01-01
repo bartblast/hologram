@@ -1,6 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {readdirSync} from "node:fs";
+
+import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import * as ElixirString from "../../assets/js/elixir/string.mjs";
 import * as ElixirStringUnicode from "../../assets/js/elixir/string/unicode.mjs";
@@ -15,13 +17,7 @@ describe("PortedFunctions", () => {
   const MODULES = ["Elixir_String", "Elixir_String_Unicode"];
 
   const ENTRIES = [
-    [
-      "String",
-      "replace/3",
-      "public",
-      ElixirString["replace/3"],
-      ElixirString["replace@async/3"],
-    ],
+    ["String", "replace/3", "public", ElixirString["replace/3"]],
     ["String", "trim/1", "public", ElixirString["trim/1"]],
     [
       "String.Unicode",
@@ -92,30 +88,53 @@ describe("PortedFunctions", () => {
         globalThis.Elixir_String_Unicode.__exports__.has("case_context/1"),
       );
     });
+  });
 
-    it("makes the waiting version of a ported function callable through its async key", async () => {
-      PortedFunctions.define();
+  // Only the ports the compiler registers with Interpreter.defineWaitingPort(), and the helpers they
+  // call, can return a promise. Nothing checks what any other port returns for one, so it would pass on
+  // as a term.
+  it("no port is an async function, except the ones that wait", async () => {
+    const waitingPorts = ["Erlang_File._with_path/2", "Erlang_File.altname/1"];
 
-      const compiledReplace = sinon.stub().resolves(Type.bitstring("a-c"));
-      globalThis.Elixir_String["replace@async/4"] = compiledReplace;
+    // The port files themselves, since the entries have only the functions an app reaches.
+    const elixirDir = new URL("../../assets/js/elixir/", import.meta.url);
 
-      const args = [
-        Type.bitstring("abc"),
-        Type.list([Type.bitstring("b")]),
-        Type.bitstring("-"),
-      ];
+    const elixirFiles = readdirSync(elixirDir, {recursive: true})
+      .map((path) => path.replaceAll("\\", "/"))
+      .filter((path) => path.endsWith(".mjs"));
 
-      assert.deepStrictEqual(
-        await globalThis.Elixir_String["replace@async/3"](...args),
-        Type.bitstring("a-c"),
+    const elixirPorts = [];
+
+    for (const path of elixirFiles) {
+      const exports = await import(new URL(path, elixirDir));
+
+      Object.entries(exports)
+        .filter(([name, _port]) => name.includes("/"))
+        .forEach(([name, port]) => elixirPorts.push([`${path}.${name}`, port]));
+    }
+
+    const erlangPorts = Object.getOwnPropertyNames(globalThis)
+      .filter(
+        (name) =>
+          /^Erlang(_|$)/.test(name) &&
+          typeof globalThis[name] === "object" &&
+          globalThis[name] !== null,
+      )
+      .flatMap((name) =>
+        Object.entries(globalThis[name]).map(([key, port]) => [
+          `${name}.${key}`,
+          port,
+        ]),
       );
 
-      sinon.assert.calledOnceWithExactly(compiledReplace, ...args, Type.list());
+    assert.isNotEmpty(elixirPorts);
+    assert.isNotEmpty(erlangPorts);
 
-      assert.isFalse(
-        globalThis.Elixir_String.__exports__.has("replace@async/3"),
-      );
-    });
+    const asyncPorts = [...elixirPorts, ...erlangPorts]
+      .filter(([_name, port]) => port?.constructor?.name === "AsyncFunction")
+      .map(([name, _port]) => name);
+
+    assert.sameMembers(asyncPorts, waitingPorts);
   });
 
   describe("lacksAny()", () => {

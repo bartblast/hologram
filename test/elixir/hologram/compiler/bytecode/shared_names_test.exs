@@ -185,11 +185,7 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
           :erlang.is_builtin(module, name, arity) or MapSet.member?(lookups, {name, arity})
         end)
 
-      for opts <- [
-            [],
-            [copy_mfas: MapSet.new(mfas)],
-            [pausable_mfas: MapSet.new(pausable_mfas)]
-          ] do
+      for opts <- [[], [pausable_mfas: MapSet.new(pausable_mfas)]] do
         code =
           beam_file
           |> Bytecode.compile(BytecodeRunner.families(), opts)

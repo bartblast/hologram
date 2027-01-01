@@ -233,22 +233,6 @@ const replace = (subject, pattern, replacement) => {
   return replaceBytes(subject, pattern, replacement);
 };
 
-// What waiting code calls in place of replace/3, so a replacement function that waits is waited for.
-const replaceAsync = async (subject, pattern, replacement) => {
-  if (!Type.isBinary(subject) || !needsCompiledReplace(pattern, replacement)) {
-    return replace(subject, pattern, replacement);
-  }
-
-  Interpreter.markTailCall();
-
-  return Elixir_String["replace@async/4"](
-    subject,
-    pattern,
-    replacement,
-    Type.list(),
-  );
-};
-
 // Hand-ported, not compiled: Elixir's version was 3 to 44 times slower when measured, except on
 // 10,000 non-ASCII characters, where it was faster.
 const trim = (string) => {
@@ -275,9 +259,4 @@ const trim = (string) => {
   return Bitstring.fromUtf8Runs(runs);
 };
 
-export {
-  contains as "contains?/2",
-  replace as "replace/3",
-  replaceAsync as "replace@async/3",
-  trim as "trim/1",
-};
+export {contains as "contains?/2", replace as "replace/3", trim as "trim/1"};

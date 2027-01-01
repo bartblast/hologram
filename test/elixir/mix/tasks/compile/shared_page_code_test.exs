@@ -120,7 +120,6 @@ defmodule Mix.Tasks.Compile.Hologram.SharedPageCodeTest do
       Enum.any?(
         [
           "defineErlangFunction",
-          "defineErlangFunctionCopy",
           "defineManuallyPortedFunction",
           "definePausableFunction"
         ],

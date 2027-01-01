@@ -146,7 +146,8 @@ defmodule Hologram.Compiler do
   # The runtime's classes that the code of every script besides the runtime is defined with (see
   # render_script_deps/1). The keys of what scriptDeps() in assets/js/script_deps.mjs returns, without
   # the ones a single script takes: Inspector, for the regex engine's (see build_regex_engine_js/1),
-  # and DroppedFileRegistry, for the file system's (see build_file_system_js/1).
+  # DroppedFileRegistry, for the file system's (see build_file_system_js/1), and WaitingCall, for the
+  # error bundle (see build_error_bundle_js/4).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -288,24 +289,20 @@ defmodule Hologram.Compiler do
   ]
 
   @typedoc """
-  The sets of functions that aren't compiled as plain code only: `async_mfas`, the functions whose
-  calls lead to `Task.await/1`, compiled as code that waits (see `CallGraph.list_async_mfas/1`),
-  `copy_mfas`, the functions that get a waiting copy (see `CallGraph.list_async_copy_mfas/2`),
-  `pausable_mfas`, the compiled Erlang functions that run as blocks of the scheduler loop (see
-  `PausableFunctions.list/2`), none when pausable execution is off, and `server_only_mfas`, the
-  functions that only the server can run, whose calls raise (see `CallGraph.server_only_mfas/1`).
+  The sets of functions that aren't compiled as plain code: `pausable_mfas`, the compiled functions
+  that run as blocks of the scheduler loop (see `PausableFunctions.list/1`), none when pausable
+  execution is off, and `server_only_mfas`, the functions that only the server can run, whose calls
+  raise (see `CallGraph.server_only_mfas/1`).
   """
   @type mfa_sets :: %{
-          async_mfas: MapSet.t(mfa),
-          copy_mfas: MapSet.t(mfa),
           pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           server_only_mfas: MapSet.t(mfa)
         }
 
   @typedoc """
   The functions that have a stub in the runtime until the error bundle defines them (see
-  `list_error_stubs/3`): the texts of their modules' atoms, each with the functions' keys, like
-  `"message/1"`, or `"map@async/2"` for a waiting copy.
+  `list_error_stubs/2`): the texts of their modules' atoms, each with the functions' keys, like
+  `"message/1"`.
   """
   @type error_stubs :: [{String.t(), [String.t()]}]
 
@@ -1146,7 +1143,7 @@ defmodule Hologram.Compiler do
 
   The script runs none of its definitions: it leaves them in `globalThis.Hologram.pendingErrorCode`
   for the runtime, which defines them at the first error that needs one (see
-  `assets/js/error_code.mjs`). Until then the runtime has a stub for each (see `list_error_stubs/3`).
+  `assets/js/error_code.mjs`). Until then the runtime has a stub for each (see `list_error_stubs/2`).
   The function isn't in parentheses like the one of a page or a chunk, so that V8 doesn't compile it
   before it's needed. The script doesn't read its own element, since the runtime can also run it as an
   inline one.
@@ -1154,8 +1151,7 @@ defmodule Hologram.Compiler do
   The field names of the struct types it defines are in the runtime script, which inspects such
   structs without it.
 
-  Takes the options `build_page_js/4` takes, but for `:copy_mfas`, `:list_atoms?`, `:reach_mfas` and
-  `:ref_names`.
+  Takes the options `build_page_js/4` takes, but for `:list_atoms?`, `:reach_mfas` and `:ref_names`.
   """
   @spec build_error_bundle_js([mfa], PLT.t(), mfa_sets, T.opts()) :: String.t()
   def build_error_bundle_js(error_mfas, ir_plt, mfa_sets, opts) do
@@ -1186,7 +1182,7 @@ defmodule Hologram.Compiler do
 
     ErrorPorts.entries = #{ported_functions.entries};#{defs}
 
-    ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+    ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type, WaitingCall: deps.WaitingCall});
     ErrorPorts.define();
     };\
     """
@@ -1692,8 +1688,8 @@ defmodule Hologram.Compiler do
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the modules compiled from their BEAM files
-      for one build, shared by its bundles, which all have the same MFA sets but for the copies a
-      page holds (default: none, which compiles them for each bundle).
+      for one build, shared by its bundles, which all have the same MFA sets (default: none, which
+      compiles them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang and Elixir modules (see `CompiledErlang.info/3`),
       which say which functions are compiled from a BEAM file (required).
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
@@ -1704,8 +1700,6 @@ defmodule Hologram.Compiler do
       each module is asked, which reads the BEAM of a module that is not loaded (default: none).
     * `:module_metadata` - the stack trace metadata of modules, as `build_module_metadata/1` returns
       it; the modules it does not hold are read from the loaded modules (default: none).
-    * `:copy_mfas` - the functions whose waiting copy the script holds, as
-      `list_page_copy_mfas/3` returns them (default: every function in the copy set).
     * `:reach_mfas` - all of the page's reachable MFAs. A protocol's dispatcher names the
       implementations among them, and they decide whether the page looks up atoms (default: the
       given MFAs).
@@ -1872,14 +1866,14 @@ defmodule Hologram.Compiler do
   `list_runtime_body_atoms/3`), and there is no chunk of them then (see `put_runtime_atoms_chunk/2`).
 
   With an error bundle, the script holds what must be there before that bundle is: a stub for each
-  of its functions (see `list_error_stubs/3`), the field names of the struct types it defines, and
+  of its functions (see `list_error_stubs/2`), the field names of the struct types it defines, and
   its atoms when the runtime's code or the bundle's looks up atoms.
 
   ## Options
 
     * `:compiled_erlang_plt` - a PLT that keeps the JS of the modules compiled from their BEAM files
-      for one build, shared by its bundles, which all have the same MFA sets but for the copies a
-      page holds (default: none, which compiles them for each bundle).
+      for one build, shared by its bundles, which all have the same MFA sets (default: none, which
+      compiles them for each bundle).
     * `:erlang_info_plt` - the infos of the Erlang and Elixir modules (see `CompiledErlang.info/3`),
       which say which functions are compiled from a BEAM file (required).
     * `:error_bundle` - the MFAs and the JavaScript source of the build's error bundle, as
@@ -1967,13 +1961,7 @@ defmodule Hologram.Compiler do
       |> render_block()
 
     function_defs =
-      render_function_defs(
-        runtime_mfas,
-        ir_plt,
-        mfa_sets,
-        mfa_sets.copy_mfas,
-        opts
-      )
+      render_function_defs(runtime_mfas, ir_plt, mfa_sets, opts)
 
     module_metadata_registration =
       runtime_mfas
@@ -2005,7 +1993,7 @@ defmodule Hologram.Compiler do
     error_stubs =
       if error_bundle do
         error_mfas
-        |> list_error_stubs(mfa_sets, opts)
+        |> list_error_stubs(opts)
         |> render_error_stubs()
         |> render_block()
       else
@@ -2398,9 +2386,7 @@ defmodule Hologram.Compiler do
   maps each page given only a part to all of its reachable MFAs (see the `:reach_mfas` opt of
   `build_page_js/4`). The compile task calls it once per batch. The module info PLT is taken from the
   `module_info_plt:` opt, and each page's literal refs from the `ref_names_by_page:` opt, as
-  `check_template_refs/2` returns them. Each page holds the waiting copies its own waiting code
-  reaches in the `waiting_graph:` opt (see `list_page_copy_mfas/3`), or every copy of its functions
-  without one. The `erlang_info_plt:` opt, which is required, and the
+  `check_template_refs/2` returns them. The `erlang_info_plt:` opt, which is required, and the
   `compiled_erlang_plt:` opt are the ones `build_page_js/4` takes, and so is the `list_atoms?:` opt.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/create_page_entry_files_5/README.md
@@ -2435,7 +2421,6 @@ defmodule Hologram.Compiler do
         mfas
         |> build_page_js(ir_plt, mfa_sets,
           compiled_erlang_plt: opts[:compiled_erlang_plt],
-          copy_mfas: page_copy_mfas(mfas, mfa_sets, opts[:waiting_graph]),
           erlang_info_plt: Keyword.fetch!(opts, :erlang_info_plt),
           js_dir: opts[:js_dir],
           list_atoms?: opts[:list_atoms?],
@@ -2799,31 +2784,7 @@ defmodule Hologram.Compiler do
   """
   @spec get_erlang_function_js(module, atom, non_neg_integer, T.file_path()) :: String.t() | nil
   def get_erlang_function_js(module, function, arity, erlang_js_dir) do
-    key = "#{function}/#{arity}"
-    extract_erlang_function_js(module, erlang_js_dir, key, key)
-  end
-
-  @doc """
-  Extracts JavaScript source code for the async version of the given ported Erlang function: the
-  one that awaits its callbacks, between the `// Start async <fun>/<arity>` and
-  `// End async <fun>/<arity>` markers, keyed `"<fun>@async/<arity>"`.
-
-  Returns nil if the file or the async version doesn't exist.
-
-  ## Examples
-
-      iex> get_async_erlang_function_js(:erlang, :apply, 2, "/path/to/erlang")
-      "async (fun, args) => { ... }"
-  """
-  @spec get_async_erlang_function_js(module, atom, non_neg_integer, T.file_path()) ::
-          String.t() | nil
-  def get_async_erlang_function_js(module, function, arity, erlang_js_dir) do
-    extract_erlang_function_js(
-      module,
-      erlang_js_dir,
-      "async #{function}/#{arity}",
-      "#{function}@async/#{arity}"
-    )
+    extract_erlang_function_js(module, erlang_js_dir, "#{function}/#{arity}")
   end
 
   @doc """
@@ -3175,13 +3136,11 @@ defmodule Hologram.Compiler do
   defines them (see `ErrorCode` in `assets/js/error_code.mjs`), by module, sorted: the ones that a
   call from another bundle, `apply/3` or `function_exported?/3` finds once they're defined. So
   a function that the module doesn't export isn't among them, nor is one that the client can't run.
-  The waiting copies of the functions of Erlang modules are listed too. An Elixir function's waiting
-  version isn't, since every function of an Elixir module has one.
 
   Takes the `:erlang_info_plt` and `:js_dir` options of `build_runtime_js/5`.
   """
-  @spec list_error_stubs([mfa], mfa_sets, T.opts()) :: error_stubs
-  def list_error_stubs(error_mfas, mfa_sets, opts) do
+  @spec list_error_stubs([mfa], T.opts()) :: error_stubs
+  def list_error_stubs(error_mfas, opts) do
     erlang_info_plt = Keyword.fetch!(opts, :erlang_info_plt)
 
     erlang_js_dir =
@@ -3216,29 +3175,15 @@ defmodule Hologram.Compiler do
           get_erlang_function_js(module, function, arity, erlang_js_dir) != nil
       end)
 
-    async_ported_mfas = MapSet.new(CallGraph.async_ported_erlang_mfas())
-
-    copy_mfas =
-      Enum.filter(exported_mfas, fn {module, _function, _arity} = mfa ->
-        not Reflection.alias?(module) and MapSet.member?(mfa_sets.copy_mfas, mfa)
-      end) ++ Enum.filter(ported_mfas, &MapSet.member?(async_ported_mfas, &1))
-
     # The bundle always defines its hand ports of Elixir functions. They aren't among its MFAs, as the
     # call graph has no manually ported functions.
     error_ported_mfas = CallGraph.error_manually_ported_elixir_mfas()
 
-    keyed_functions =
-      Enum.map(exported_mfas ++ ported_mfas ++ error_ported_mfas, fn {module, function, arity} ->
-        {Atom.to_string(module), "#{function}/#{arity}"}
-      end)
-
-    keyed_copies =
-      Enum.map(copy_mfas, fn {module, function, arity} ->
-        {Atom.to_string(module), "#{function}@async/#{arity}"}
-      end)
-
-    (keyed_functions ++ keyed_copies)
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    (exported_mfas ++ ported_mfas ++ error_ported_mfas)
+    |> Enum.group_by(
+      fn {module, _function, _arity} -> Atom.to_string(module) end,
+      fn {_module, function, arity} -> "#{function}/#{arity}" end
+    )
     |> Enum.map(fn {module, keys} -> {module, Enum.sort(keys)} end)
     |> Enum.sort()
   end
@@ -3345,28 +3290,6 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Returns the functions whose waiting copy the bundle of a page with the given MFAs holds: the
-  functions of its modules that its own waiting code, the async MFAs among the given ones, reaches in
-  the given waiting graph (see `CallGraph.build_waiting_graph/2`), which leads through the runtime's
-  and the chunks' functions too. A page with no waiting code holds no copy, and one waiting action
-  leaves out the copies only another page's waiting code needs. A function of its modules that isn't
-  among its MFAs is listed too, since a module compiled from its BEAM file holds each local function
-  its listed ones call, even when another bundle has it. The runtime and the chunks hold every copy
-  of their functions.
-  """
-  @spec list_page_copy_mfas([mfa], mfa_sets, Digraph.t()) :: MapSet.t(mfa)
-  def list_page_copy_mfas(mfas, mfa_sets, waiting_graph) do
-    case Enum.filter(mfas, &MapSet.member?(mfa_sets.async_mfas, &1)) do
-      [] ->
-        MapSet.new()
-
-      waiting_mfas ->
-        modules = MapSet.new(mfas, fn {module, _function, _arity} -> module end)
-        list_reached_copy_mfas(waiting_mfas, modules, mfa_sets, waiting_graph)
-    end
-  end
-
-  @doc """
   Lists, for each given page, the pages among the modules it reaches, itself excluded. A link or a
   path helper in a template is a call with the page module as an argument, which reaches the page's
   module vertex and through it `__params__/0` and `__route__/0` only (an error page has no
@@ -3389,21 +3312,6 @@ defmodule Hologram.Compiler do
       end)
 
     Map.new(page_modules, &{&1, Map.get(links, &1, MapSet.new())})
-  end
-
-  @doc """
-  Returns the functions of the given modules whose waiting copy the given waiting functions reach in
-  the given waiting graph (see `CallGraph.build_waiting_graph/2`). For a page's own async MFAs and
-  its modules, that's what a page state records: a page whose MFAs are unchanged holds other copies
-  only when this differs. A function of its modules that is in the runtime or a chunk is listed too,
-  since a page state has no MFA list to leave it out by.
-  """
-  @spec list_reached_copy_mfas([mfa], MapSet.t(module), mfa_sets, Digraph.t()) :: MapSet.t(mfa)
-  def list_reached_copy_mfas(waiting_mfas, modules, mfa_sets, waiting_graph) do
-    waiting_mfas
-    |> walk_waiting_copies(mfa_sets, waiting_graph)
-    |> Enum.filter(fn {module, _function, _arity} -> MapSet.member?(modules, module) end)
-    |> MapSet.new()
   end
 
   @doc """
@@ -3768,17 +3676,15 @@ defmodule Hologram.Compiler do
 
   A page is rebuilt when the pages PLT holds no state for it (a new page, or the first compile in a
   VM), when the modules of its kept MFAs or of its components, the ones the runtime holds included,
-  meet `reaching_modules` (see
-  `Hologram.Compiler.CallGraph.list_modules_reaching/2`: every way a page's bundle depends on a
-  module is a path in the call graph from a vertex of the page, or of a component it renders, to that
-  module, except what changes through a protocol), when the bundle its kept state describes, its gzip
-  copy or its source map is no longer on disk, or when that bundle belongs to a static dir other than
-  the given one. For what changes through a protocol, the compile task adds the modules whose waiting
-  functions or copies changed to `reaching_modules`, and `partition_pages_to_rebuild/3` checks the
-  copies each page holds. A page whose bundle's recorded inputs no longer match `js_fingerprints`, the
-  fingerprints of the files now, is rebuilt as well (see `js_inputs_changed?/2`): no beam moves when a
-  JavaScript file a bundle inlines is edited. A page in `pending_pages` is rebuilt too: an earlier
-  compile set out to build it and did not, so its kept bundle may predate an edit.
+  meet `reaching_modules` (see `Hologram.Compiler.CallGraph.list_modules_reaching/2`: every way a
+  page's bundle depends on a module is a path in the call graph from a vertex of the page, or of a
+  component it renders, to that module, except through a protocol, whose implementations change
+  nothing in its callers), when the bundle its kept state describes, its gzip copy or its source map
+  is no longer on disk, or when that bundle belongs to a static dir other than the given one. A page
+  whose bundle's recorded inputs no longer match `js_fingerprints`, the fingerprints of the files
+  now, is rebuilt as well (see `js_inputs_changed?/2`): no beam moves when a JavaScript file a bundle
+  inlines is edited. A page in `pending_pages` is rebuilt too: an earlier compile set out to build it
+  and did not, so its kept bundle may predate an edit.
 
   Returns `{pages_to_rebuild, kept_pages}`, where the kept pages carry their state, both in the order
   the pages were given.
@@ -4084,7 +3990,6 @@ defmodule Hologram.Compiler do
     * `:gate` - the dynamic call gate the pages are listed with (see
       `Hologram.Compiler.DynamicCallGate`); read only with `:relist_all?`, where the kept pages are
       listed again with it, as their kept MFA lists were. Defaults to none.
-    * `:mfa_sets` - the MFA sets `:waiting_graph` was built with; read only with it.
     * `:pages_plt` - the PLT of page states kept by `Hologram.Compiler.Cache`.
     * `:page_mfas_plt` - the PLT of page MFA lists kept by `Hologram.Compiler.Cache`; read only with
       `:relist_all?`. A kept page it has no list for is rebuilt then.
@@ -4094,8 +3999,9 @@ defmodule Hologram.Compiler do
       given pages. Defaults to none.
     * `:reaching_modules` - the modules whose JavaScript can differ from what the kept bundles hold:
       the ones that reach the changed ones, from
-      `Hologram.Compiler.CallGraph.list_modules_reaching/2`, and the ones whose waiting functions or
-      copies changed; see `partition_affected_pages/6` for what makes a page affected.
+      `Hologram.Compiler.CallGraph.list_modules_reaching/2`, and the protocols that got an
+      implementation for a built-in type; see `partition_affected_pages/6` for what makes a page
+      affected.
     * `:js_fingerprints` - the fingerprints now of the files the kept bundles read (see
       `fingerprint_js_inputs/2`); a kept page whose recorded inputs, or those of a file it shares
       code through, no longer match them is rebuilt. Defaults to none, which only a page that
@@ -4117,12 +4023,6 @@ defmodule Hologram.Compiler do
       built.
     * `:rebuild_all?` - when the JS import modules the runtime registers changed. Page bundles leave
       those imports out, which their MFA lists do not show, so every page is rebuilt.
-    * `:waiting_graph` - the graph of waiting code (see `CallGraph.build_waiting_graph/2`), given when
-      it can have changed. The waiting copies a page holds can then have changed although nothing it
-      reaches was edited, since `:reaching_modules` stops at protocol functions and waiting code
-      reaches copies through them. The otherwise kept pages whose waiting code reaches other copies
-      than their state recorded are rebuilt (see `list_reached_copy_mfas/4`). Defaults to none, which
-      checks nothing.
 
   The call graph is read only with `:relist_all?`, so a caller that passes it false may pass nil.
   """
@@ -4150,24 +4050,13 @@ defmodule Hologram.Compiler do
         {[], kept_pages}
       end
 
-    {copy_changed_pages, copy_unchanged_pages} =
-      partition_copy_changed_pages(still_kept_pages, opts[:mfa_sets], opts[:waiting_graph])
-
     {atom_list_changed_pages, unchanged_pages} =
       partition_atom_list_changed_pages(
-        copy_unchanged_pages,
+        still_kept_pages,
         Keyword.get(opts, :list_atoms?, false)
       )
 
-    rebuilt_pages =
-      Enum.concat([
-        pages_to_rebuild,
-        moved_pages,
-        copy_changed_pages,
-        atom_list_changed_pages
-      ])
-
-    {rebuilt_pages, unchanged_pages}
+    {Enum.concat([pages_to_rebuild, moved_pages, atom_list_changed_pages]), unchanged_pages}
   end
 
   @doc """
@@ -4437,8 +4326,7 @@ defmodule Hologram.Compiler do
   Renders what a script defines the given manually ported Elixir functions with:
 
     * `:entries` - a JavaScript array with an entry per function: the args of
-      `Interpreter.defineManuallyPortedFunction()` (see `assets/js/interpreter.mjs`), the waiting
-      version last for a function that has one (see `CallGraph.async_manually_ported_elixir_mfas/0`).
+      `Interpreter.defineManuallyPortedFunction()` (see `assets/js/interpreter.mjs`).
     * `:import_statements` - the imports of the files the entries read the functions from, each under
       `elixir/` in the given directory of Hologram's JavaScript sources.
 
@@ -5808,10 +5696,10 @@ defmodule Hologram.Compiler do
     {Enum.map(occurrences, &put_ref_loop(&1, {:for, module})), body_memo}
   end
 
-  defp extract_erlang_function_js(module, erlang_js_dir, marker_key, key) do
+  defp extract_erlang_function_js(module, erlang_js_dir, key) do
     file_path = "#{erlang_js_dir}/#{module}.mjs"
-    start_marker = "// Start #{marker_key}"
-    end_marker = "// End #{marker_key}"
+    start_marker = "// Start #{key}"
+    end_marker = "// End #{key}"
 
     # Matches: start_marker, optional // comment lines, "key": <captured body>, end_marker
     regex =
@@ -7216,30 +7104,6 @@ defmodule Hologram.Compiler do
     {changed_page_modules, unchanged_pages}
   end
 
-  # The kept pages whose waiting code reaches other copies in the given waiting graph than their
-  # state recorded, and the rest with their states. A page with no waiting code holds no copy, so it
-  # isn't walked. Without a waiting graph every page stays kept.
-  defp partition_copy_changed_pages(kept_pages, _mfa_sets, nil), do: {[], kept_pages}
-
-  defp partition_copy_changed_pages(kept_pages, mfa_sets, waiting_graph) do
-    {changed_pages, unchanged_pages} =
-      Enum.split_with(kept_pages, fn {_page_module, page_state} ->
-        page_state.waiting_mfas != [] and
-          page_state.reached_copies !=
-            list_reached_copy_mfas(
-              page_state.waiting_mfas,
-              page_state.modules,
-              mfa_sets,
-              waiting_graph
-            )
-      end)
-
-    changed_page_modules =
-      Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
-
-    {changed_page_modules, unchanged_pages}
-  end
-
   # A compiled module is read. Any other beam is checked against its entry's mtime and size first:
   # another OS process can rewrite it, as a new implementation rewrites a consolidated protocol's,
   # with no compile this VM's tracer sees.
@@ -7508,16 +7372,11 @@ defmodule Hologram.Compiler do
     js_name = ported_module_js_name(module)
     key = "#{function}/#{arity}"
 
-    async_args =
-      if mfa in CallGraph.async_manually_ported_elixir_mfas(),
-        do: [~s/#{js_name}["#{function}@async\/#{arity}"]/],
-        else: []
-
     args = [
       ~s/"#{Reflection.module_name(module)}"/,
       ~s/"#{key}"/,
       ~s/"#{visibility}"/,
-      ~s/#{js_name}["#{key}"]/ | async_args
+      ~s/#{js_name}["#{key}"]/
     ]
 
     "[#{Enum.join(args, ", ")}]"
@@ -9106,13 +8965,6 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # Without a waiting graph a page holds every copy of its functions.
-  defp page_copy_mfas(_mfas, mfa_sets, nil), do: mfa_sets.copy_mfas
-
-  defp page_copy_mfas(mfas, mfa_sets, waiting_graph) do
-    list_page_copy_mfas(mfas, mfa_sets, waiting_graph)
-  end
-
   # The given compiled module with the implementations to prune from its dispatcher, none when it
   # isn't a protocol. A module with an Erlang name has none either: Elixir consolidates no protocol
   # with such a name, so its dispatcher names no implementation.
@@ -9192,27 +9044,24 @@ defmodule Hologram.Compiler do
   end
 
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
-  # from the module's BEAM file, with the module's native records, the ones in the given async set
-  # compiled in waiting mode, the ones in the given pausable set in pausable mode and the ones in the
-  # given copy set, the bundle's, followed by their waiting copies.
+  # from the module's BEAM file, with the module's native records, the ones in the given pausable set
+  # compiled in pausable mode.
   # An Elixir module's code is followed by the clause heads of the given functions (see
   # render_compiled_clause_heads/4).
   # A build passes a PLT to keep the read BEAM files and the JS in, since many bundles hold the same
   # functions. A protocol's dispatcher names no implementation among the given dropped ones, which
-  # differ from bundle to bundle, so they are a part of the keys. The functions of the module in the
-  # copy set differ from page to page (see list_page_copy_mfas/3), so they're in the JS's key too. The
-  # external functions follow from the listed ones (see prepare_dispatch/3), which are in that key. The
-  # other MFA sets and the client stacktraces option aren't, because they're fixed for one build, the
-  # PLT's lifetime. Returns the JS with the names it needs declared before it (see SharedNames.extract/1).
+  # differ from bundle to bundle, so they are a part of the keys. The external functions follow from the
+  # listed ones (see prepare_dispatch/3), which are in the JS's key. The MFA sets and the client
+  # stacktraces option aren't, because they're fixed for one build, the PLT's lifetime. Returns the JS
+  # with the names it needs declared before it (see SharedNames.extract/1).
   defp render_compiled_erlang_module(
          {module, source, functions, external, dropped_impls},
          ir_plt,
          mfa_sets,
-         module_copy_mfas,
          compiled_erlang_plt
        ) do
     dropped_key = Enum.sort(dropped_impls)
-    js_key = {:js, module, Enum.sort(functions), dropped_key, Enum.sort(module_copy_mfas)}
+    js_key = {:js, module, Enum.sort(functions), dropped_key}
 
     fetch_or_put(compiled_erlang_plt, js_key, fn ->
       clause_heads = render_compiled_clause_heads(module, functions, dropped_impls, ir_plt)
@@ -9224,8 +9073,6 @@ defmodule Hologram.Compiler do
         |> CompiledErlang.beam_file(dropped_impls)
       end)
       |> Bytecode.compile(Bytecode.families(),
-        async_mfas: mfa_sets.async_mfas,
-        copy_mfas: MapSet.new(module_copy_mfas),
         external: external,
         functions: MapSet.new(functions),
         pausable_mfas: mfa_sets.pausable_mfas,
@@ -9268,22 +9115,9 @@ defmodule Hologram.Compiler do
     |> JsCode.encode_module_metadata_registration(module_metadata)
   end
 
-  # A port that calls callbacks has an async version too, which waiting code calls, so it's
-  # rendered right after the port wherever the port is.
   defp render_not_compiled_erlang_functions(mfas, erlang_js_dir) do
-    async_ported_mfas = MapSet.new(CallGraph.async_ported_erlang_mfas())
-
-    TaskUtils.map_concurrently(mfas, fn {module, function, arity} = mfa ->
-      function_def = JsCode.encode_erlang_function(module, function, arity, erlang_js_dir)
-
-      if MapSet.member?(async_ported_mfas, mfa) do
-        async_function_def =
-          JsCode.encode_async_erlang_function(module, function, arity, erlang_js_dir)
-
-        function_def <> "\n\n" <> async_function_def
-      else
-        function_def
-      end
+    TaskUtils.map_concurrently(mfas, fn {module, function, arity} ->
+      JsCode.encode_erlang_function(module, function, arity, erlang_js_dir)
     end)
   end
 
@@ -9438,10 +9272,7 @@ defmodule Hologram.Compiler do
       |> render_js_bindings_registration_call(Keyword.get(opts, :keep_js_bindings?, false))
       |> render_block()
 
-    copy_mfas = Keyword.get(opts, :copy_mfas, mfa_sets.copy_mfas)
-
-    function_defs =
-      render_function_defs(mfas, ir_plt, mfa_sets, copy_mfas, opts)
+    function_defs = render_function_defs(mfas, ir_plt, mfa_sets, opts)
 
     module_metadata_registration =
       mfas
@@ -9484,9 +9315,8 @@ defmodule Hologram.Compiler do
   end
 
   # The given compiled modules are the ones list_compiled_erlang_modules/2 lists for the given MFAs.
-  # Their functions are rendered after the others, by module, the ones in the async set as async
-  # functions, the ones in the pausable set as pausable functions and the ones in the copy set with
-  # their waiting copies. One block before the compiled modules declares the names they share.
+  # Their functions are rendered after the others, by module, the ones in the pausable set as pausable
+  # functions. One block before the compiled modules declares the names they share.
   defp render_erlang_function_defs(
          erlang_mfas,
          compiled_modules,
@@ -9514,24 +9344,12 @@ defmodule Hologram.Compiler do
       |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt], erlang_js_dir)
       |> render_not_compiled_erlang_functions(erlang_js_dir)
 
-    copy_mfas_by_module =
-      Enum.group_by(mfa_sets.copy_mfas, fn {module, _function, _arity} -> module end)
-
     {compiled_defs, names} =
       compiled_modules
-      |> Enum.map(fn {module, _source, _functions} = compiled_module ->
-        {prepare_dispatch(compiled_module, reachable_modules, opts[:module_info_plt]),
-         Map.get(copy_mfas_by_module, module, [])}
-      end)
-      |> TaskUtils.map_concurrently(fn {compiled_module, module_copy_mfas} ->
-        render_compiled_erlang_module(
-          compiled_module,
-          ir_plt,
-          mfa_sets,
-          module_copy_mfas,
-          compiled_erlang_plt
-        )
-      end)
+      |> Enum.map(&prepare_dispatch(&1, reachable_modules, opts[:module_info_plt]))
+      |> TaskUtils.map_concurrently(
+        &render_compiled_erlang_module(&1, ir_plt, mfa_sets, compiled_erlang_plt)
+      )
       |> Enum.unzip()
 
     declarations =
@@ -9545,10 +9363,9 @@ defmodule Hologram.Compiler do
   end
 
   # The definitions of the functions among the given MFAs, all of them compiled from BEAM files but the
-  # hand ports and the stubs. The given copy MFAs are the bundle's (see list_page_copy_mfas/3). A
-  # protocol's dispatcher names the implementations among the `reach_mfas:` opt, which the bundle's
-  # page can get from another script, or among the given MFAs without it.
-  defp render_function_defs(mfas, ir_plt, mfa_sets, copy_mfas, opts) do
+  # hand ports and the stubs. A protocol's dispatcher names the implementations among the `reach_mfas:`
+  # opt, which the bundle's page can get from another script, or among the given MFAs without it.
+  defp render_function_defs(mfas, ir_plt, mfa_sets, opts) do
     erlang_info_plt = Keyword.fetch!(opts, :erlang_info_plt)
     compiled_modules = list_compiled_erlang_modules(mfas, erlang_info_plt)
 
@@ -9567,7 +9384,7 @@ defmodule Hologram.Compiler do
       compiled_modules,
       reachable_modules,
       ir_plt,
-      %{mfa_sets | copy_mfas: copy_mfas},
+      mfa_sets,
       opts
     )
     |> render_block()
@@ -10071,13 +9888,6 @@ defmodule Hologram.Compiler do
       validate_ref_part_counts(name, occurrences, root_label)
       validate_atom_ref(name, Enum.filter(occurrences, &(&1.part_count == 0)), root_label)
     end)
-  end
-
-  # The copy MFAs the given waiting functions reach in the given waiting graph.
-  defp walk_waiting_copies(waiting_mfas, mfa_sets, waiting_graph) do
-    waiting_graph
-    |> Digraph.reachable(waiting_mfas)
-    |> Enum.filter(&MapSet.member?(mfa_sets.copy_mfas, &1))
   end
 
   # Whether the given map literal pairs spell all the fields of the given module's struct and nothing

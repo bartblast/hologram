@@ -36,7 +36,11 @@ defmodule HologramFeatureTests.CompiledElixirPage do
       <button $click="read_field"> Read field </button>
       <button $click="read_missing_field"> Read missing field </button>
       <button $click="read_awaiting_function"> Read awaiting function </button>
-      <button $click="run_list_functions_after_waiting"> Run List functions after waiting </button>
+      <button $click="run_list_functions_after_waiting"> Run list functions after waiting </button>
+      <button $click="run_functions_named_alike"> Run functions named alike </button>
+      <button $click="run_awaiting_escape"> Run awaiting escape </button>
+      <button $click="run_awaiting_formatter"> Run awaiting formatter </button>
+      <button $click="run_waiting_evaluated_code"> Run waiting evaluated code </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -108,6 +112,40 @@ defmodule HologramFeatureTests.CompiledElixirPage do
     put_state(component, :result, long_lists_result())
   end
 
+  def action(:run_functions_named_alike, _params, component) do
+    put_state(component, :result, functions_named_alike_result())
+  end
+
+  def action(:run_awaiting_escape, _params, component) do
+    escape = fn name, _char -> await_value("escaped #{name}") end
+
+    put_state(component, :result, Macro.inspect_atom(:literal, :"a b", escape: escape))
+  end
+
+  def action(:run_awaiting_formatter, _params, component) do
+    # Explicit call to have Hologram include format_error/2 in the bundle, since only the error's data
+    # names it.
+    # TODO: replace with MFA whitelisting once it's supported in Hologram.
+    format_error(:badarg, [])
+
+    result =
+      try do
+        :erlang.error(:badarg, [:abc], error_info: %{module: __MODULE__})
+      rescue
+        error in ArgumentError -> Exception.message(error)
+      end
+
+    put_state(component, :result, result)
+  end
+
+  # The message comes after the task's 100 ms, so the evaluated code is waiting for it by then.
+  def action(:run_waiting_evaluated_code, _params, component) do
+    owner = self()
+    spawn(fn -> send(owner, {:sum, awaited_sum()}) end)
+
+    put_state(component, :result, Code.eval_string("receive do {:sum, sum} -> sum + n end", n: 1))
+  end
+
   def awaited_sum do
     :helpers
     |> JS.call(:promiseSum, [20, 22])
@@ -129,9 +167,21 @@ defmodule HologramFeatureTests.CompiledElixirPage do
     String.downcase("ΑΣ ΌΣΟΣ")
   end
 
-  # The results are too long to show, so these are their hashes. No function here calls a fun, since
-  # code that waits and calls funs still uses the JavaScript stack.
-  # TODO: in #2996, remove this limit, once waiting code doesn't use the JavaScript stack.
+  # The names of the two functions differ only in the @async ending (#2497).
+  def echo(value), do: {:echo, value}
+
+  def unquote(:echo@async)(value), do: {:echo_async, value}
+
+  # The function that the error_info of an error names by default.
+  def format_error(_reason, _stacktrace) do
+    %{general: await_value("not a number")}
+  end
+
+  def functions_named_alike_result do
+    {echo(1), unquote(:echo@async)(2), __MODULE__.echo(3), __MODULE__."echo@async"(4)}
+  end
+
+  # The results are too long to show, so these are their hashes.
   def long_lists_result do
     nested = nested_list(@long_list_count, [])
 
@@ -144,6 +194,7 @@ defmodule HologramFeatureTests.CompiledElixirPage do
     keyreplace = List.keyreplace(pairs, 0, 0, {:new, 0})
     keysort = List.keysort(pairs, 0)
     keystore = List.keystore(pairs, :missing, 0, {:new, 0})
+    sort_by = Enum.sort_by(pairs, fn {key, _number} -> -key end)
 
     [
       flatten: :erlang.phash2(flatten),
@@ -151,7 +202,8 @@ defmodule HologramFeatureTests.CompiledElixirPage do
       keydelete: :erlang.phash2(keydelete),
       keyreplace: :erlang.phash2(keyreplace),
       keysort: :erlang.phash2(keysort),
-      keystore: :erlang.phash2(keystore)
+      keystore: :erlang.phash2(keystore),
+      sort_by: :erlang.phash2(sort_by)
     ]
   end
 
@@ -180,6 +232,12 @@ defmodule HologramFeatureTests.CompiledElixirPage do
       uri = URI.parse(url)
       {uri.scheme, uri.host, uri.path, uri.port}
     end
+  end
+
+  defp await_value(value) do
+    :Promise
+    |> JS.call(:resolve, [value])
+    |> Task.await()
   end
 
   defp nested_list(0, acc), do: acc

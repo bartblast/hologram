@@ -949,7 +949,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       tmp_dir: tmp_dir
     } do
       for {name, value} <- [
-            copy_mfas: MapSet.new([{:bytecode_runner_test_prepared, :f, 1}]),
             other_modules: [other_binary],
             pausable: :all,
             ported: [{:bytecode_runner_test_prepared, :f, 1}],
@@ -1100,24 +1099,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                {results, script}
     end
 
-    test "raises when :async_mfas has a pausable function of a prepared module", %{
-      beam_files: beam_files,
-      binary: binary,
-      tmp_dir: tmp_dir
-    } do
-      prepared = prepare_other_modules(beam_files, pausable: :all)
-
-      assert_raise ArgumentError,
-                   "the other modules were prepared with these functions of :async_mfas as " <>
-                     "pausable: :bytecode_runner_test_pausable_second.f/1",
-                   fn ->
-                     run_js(binary, [h: []], tmp_dir,
-                       async_mfas: MapSet.new([{:bytecode_runner_test_pausable_second, :f, 1}]),
-                       prepared_other_modules: prepared
-                     )
-                   end
-    end
-
     test "raises together with :pausable", %{
       beam_files: beam_files,
       binary: binary,
@@ -1183,17 +1164,16 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                [{:ok, @spawned}, {:ok, {@spawned}}]
     end
 
-    test ":all leaves out async and skipped functions", %{tmp_dir: tmp_dir} do
+    test ":all leaves out skipped functions", %{tmp_dir: tmp_dir} do
       setup_js = """
       Interpreter.defineErlangFunction("bytecode_runner_test_pausable", "b", 0, () => Type.atom("ported"));
       """
 
       assert run_js(compile_erlang(@self_source), [{:a, []}, {:b, []}], tmp_dir,
-               async_mfas: MapSet.new([{:bytecode_runner_test_pausable, :a, 0}]),
                skip: MapSet.new(b: 0),
                setup_js: setup_js,
                pausable: :all
-             ) == [{:ok, @root}, {:ok, :ported}]
+             ) == [{:ok, @spawned}, {:ok, :ported}]
     end
 
     test ":all covers the other modules", %{tmp_dir: tmp_dir} do
@@ -1283,20 +1263,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                setup_js: setup_js,
                waiting_ports: [port_mfa]
              ) == [{:ok, {:ported}}]
-    end
-
-    test ":listed leaves out async functions", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(bytecode_runner_test_listed_async).
-      -export([a/1]).
-      a(0) -> self();
-      a(N) -> a(N - 1).
-      """
-
-      assert run_js(compile_erlang(source), [{:a, [1]}], tmp_dir,
-               async_mfas: MapSet.new([{:bytecode_runner_test_listed_async, :a, 1}]),
-               pausable: :listed
-             ) == [{:ok, @root}]
     end
 
     test "a made-up fun in the args comes back", %{tmp_dir: tmp_dir} do

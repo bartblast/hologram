@@ -4,6 +4,7 @@ import Inspector from "../inspector.mjs";
 import Interpreter from "../interpreter.mjs";
 import * as ManuallyPortedElixirStringTokenizer from "./string/tokenizer.mjs";
 import Type from "../type.mjs";
+import WaitingCall from "../erts/waiting_call.mjs";
 
 // The operators and special forms the server quotes only as the name of a remote call.
 const NOT_CALLABLE_NAMES = new Set("% %{} {} <<>> ... .. . ..// ->".split(" "));
@@ -70,8 +71,11 @@ const isUnquoted = (kind, sourceFormat) => {
 
 // Hand-ported, not compiled: with the functions only it needs, the compiled form would add about
 // 2.3 KB (Brotli) to every page.
+// The scheduler's entry block of this function gives it one more argument, canWait. When it's true, it
+// returns a WaitingCall (erts/waiting_call.mjs) in place of the result when it has to call the given
+// escape function, which can wait. Without it, it makes a plain call.
 // Deps: [:erlang.iolist_to_binary/1, :lists.keyfind/3, String.Tokenizer.tokenize/1]
-const inspectAtom = (format, atom, opts) => {
+const inspectAtom = (format, atom, opts, canWait) => {
   const sourceFormat = Type.isAtom(format) ? Type.atomToString(format) : null;
 
   if (!SOURCE_FORMATS.includes(sourceFormat) || !Type.isAtom(atom)) {
@@ -117,21 +121,30 @@ const inspectAtom = (format, atom, opts) => {
     return Type.bitstring(`${prefix}"${Inspector.escapeText(name)}"${suffix}`);
   }
 
-  // TODO: in #2996, when the async transform goes and compiled code pauses at Task.await/1 itself,
-  // hand over to Elixir's compiled code for a given escape function, so it can await a task. Until
-  // then an escape function that awaits a task raises here, since a port can't wait for it.
-  const escaped = Interpreter.callAnonymousFunctionSync(
-    escape,
-    [Type.bitstring(name), Type.integer(34)],
-    "Macro.inspect_atom/3",
-  );
+  const escapeArgs = [Type.bitstring(name), Type.integer(34)];
 
-  return Erlang["iolist_to_binary/1"](
-    Type.list([
-      Type.bitstring(`${prefix}"`),
-      escaped,
-      Type.bitstring(`"${suffix}`),
-    ]),
+  const quote = (escaped) =>
+    Erlang["iolist_to_binary/1"](
+      Type.list([
+        Type.bitstring(`${prefix}"`),
+        escaped,
+        Type.bitstring(`"${suffix}`),
+      ]),
+    );
+
+  if (canWait) {
+    return new WaitingCall(
+      (scheduler) => scheduler.callFun(escape, escapeArgs),
+      quote,
+    );
+  }
+
+  return quote(
+    Interpreter.callAnonymousFunctionSync(
+      escape,
+      escapeArgs,
+      "Macro.inspect_atom/3",
+    ),
   );
 };
 

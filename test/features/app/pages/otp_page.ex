@@ -18,6 +18,7 @@ defmodule HologramFeatureTests.OtpPage do
     <p>
       <button $click="use_agent"> Use agent </button>
       <button $click="use_gen_server"> Use GenServer </button>
+      <button $click="use_global_lock"> Use global lock </button>
       <button $click="use_global_name"> Use global name </button>
       <button $click="use_supervisor"> Use supervisor </button>
     </p>
@@ -55,6 +56,45 @@ defmodule HologramFeatureTests.OtpPage do
       :result,
       {initial_count, cast_result, count, stop_result, Process.alive?(pid)}
     )
+  end
+
+  # The holder sends :holder_done while it still has the lock, so the last function finds the message
+  # only when it ran after the holder left.
+  def action(:use_global_lock, _params, component) do
+    action_pid = self()
+    lock_id = {"counter", action_pid}
+
+    holder_pid =
+      spawn_link(fn ->
+        :global.trans({"counter", self()}, fn ->
+          send(action_pid, :holder_in)
+
+          receive do
+            :leave -> :ok
+          end
+
+          Process.sleep(100)
+          send(action_pid, :holder_done)
+        end)
+      end)
+
+    receive do
+      :holder_in -> :ok
+    end
+
+    result_while_held = :global.trans(lock_id, fn -> :not_aborted end, [node()], 0)
+    send(holder_pid, :leave)
+
+    ran_after_holder? =
+      :global.trans(lock_id, fn ->
+        receive do
+          :holder_done -> true
+        after
+          0 -> false
+        end
+      end)
+
+    put_state(component, :result, {result_while_held, ran_after_holder?})
   end
 
   def action(:use_global_name, _params, component) do

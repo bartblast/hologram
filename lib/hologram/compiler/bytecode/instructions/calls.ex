@@ -32,12 +32,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # erlang in C. The others aren't C functions: they wait for a task or an output device, or call a
   # function that can wait.
   @scheduler_blocks %{
+    {ErlangError, :normalize, 2} => "normalizeError",
     {IO, :inspect, 1} => "inspect1",
     {IO, :inspect, 2} => "inspect2",
     {IO, :inspect, 3} => "inspect3",
     {IO, :warn, 1} => "warn1",
     {IO, :warn, 2} => "warn2",
     {IO, :warn_once, 3} => "warnOnce",
+    {Macro, :inspect_atom, 3} => "inspectAtom",
+    {Module.ParallelChecker, :verify, 1} => "verifyModules",
     {String, :replace, 3} => "replaceString",
     {Task, :await, 1} => "awaitTask",
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",
@@ -197,8 +200,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports, through
-  # the Interpreter's forms of it that also handle a function returning a promise.
+  # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports. It's called
+  # through Interpreter.applySync.
   def encode({:apply, arity}, context), do: encode_apply(context, apply_call(context, arity))
 
   def encode({:apply_last, arity, _dealloc}, context),
@@ -522,27 +525,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
   # A local function left out of the output (implemented in C, skipped or in another bundle) has no
-  # JS name, so it's called through the module proxy, like an external function. In waiting mode, a
-  # function of the async set is awaited, and so is the waiting copy of a function that has one in
-  # the output. Any other compiled function never returns a promise, so its plain version is called
-  # unawaited.
+  # JS name, so it's called through the module proxy, like an external function.
   defp local_target(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
       {args, args_context} = args(context, arity)
-      copy = if context.mode == :waiting, do: Context.copy_function(context, {name, arity})
-
-      call =
-        cond do
-          Context.async?(context, mfa) ->
-            Context.maybe_await(context, "#{Context.local_function(context, mfa)}(#{args})")
-
-          copy != nil ->
-            "(await #{copy}(#{args}))"
-
-          true ->
-            "#{Context.local_function(context, mfa)}(#{args})"
-        end
-
+      call = "#{Context.local_function(context, mfa)}(#{args})"
       {call, Context.put_call(args_context, {:local, {name, arity}})}
     else
       external_target(context, module, name, arity)
@@ -602,17 +589,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   defp apply_function(context, module, name, args_list) do
-    {apply_js(context, module, name, args_list), {"apply", "#{module}, #{name}, #{args_list}"},
-     put_external_call(context, {:erlang, :apply, 3})}
+    {"Interpreter.applySync(#{module}, #{name}, #{args_list})",
+     {"apply", "#{module}, #{name}, #{args_list}"},
+     Context.put_call(context, {:erlang, :apply, 3})}
   end
-
-  # Waiting code waits for the function apply calls. Other code raises when it returns a promise,
-  # which it would otherwise carry on as a value.
-  defp apply_js(%Context{mode: :waiting}, module, name, args_list),
-    do: "(await Interpreter.asyncApply(#{module}, #{name}, #{args_list}))"
-
-  defp apply_js(_context, module, name, args_list),
-    do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
 
   defp external_target(context, module, name, arity) do
     mfa = {module, name, arity}
@@ -623,9 +603,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   # No bundle defines a server-only function (see Context.server_only?/2), so a call to one raises an
-  # error that names the function making it. The raise is synchronous, so waiting code has nothing to
-  # await. Only the call is recorded, as for any other function: the constant would record the module
-  # as one the code names, which would add an edge to the call graph.
+  # error that names the function making it. Only the call is recorded, as for any other function:
+  # the constant would record the module as one the code names, which would add an edge to the call
+  # graph.
   #
   # The set of server-only functions isn't in the digest that decides whether a module's kept info is
   # still good (see Hologram.Compiler.CompiledErlang.digest/4). The info holds the recorded calls,
@@ -641,24 +621,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       |> JsCode.encode_as_string()
 
     {"Interpreter.raiseServerOnlyCallError(#{module_js}, #{name_js}, [#{args}], #{caller_js})",
-     put_external_call(args_context, mfa)}
+     Context.put_call(args_context, mfa)}
   end
 
   defp client_target(context, {module, name, arity} = mfa) do
     {args, args_context} = external_args(context, mfa)
-    new_context = put_external_call(args_context, mfa)
+    new_context = Context.put_call(args_context, mfa)
 
-    call =
-      case context.mode do
-        :waiting ->
-          class = JsCode.encode_module_ref(module, context.module)
-          JsCode.encode_waiting_remote_call(class, mfa, args, context.async_mfas)
-
-        _plain_or_pausable ->
-          "#{external_function(context, module, name, arity)}(#{args})"
-      end
-
-    {call, new_context}
+    {"#{external_function(context, module, name, arity)}(#{args})", new_context}
   end
 
   # An anonymous function or a comprehension is a function of its own in the BEAM file, so the text
@@ -680,16 +650,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     class = JsCode.encode_module_ref(module, context.module)
     "#{class}[#{JsCode.encode_as_string("#{name}/#{arity}")}]"
   end
-
-  # apply/3 calls a function known only at run time, whether erlc emits it as an apply instruction
-  # or, when the length of the args list isn't known, as an external call.
-  defp put_external_call(context, {:erlang, :apply, 3} = mfa) do
-    context
-    |> Context.put_call(mfa)
-    |> Context.put_call(:callback)
-  end
-
-  defp put_external_call(context, mfa), do: Context.put_call(context, mfa)
 
   defp args(context, arity) do
     {names, new_context} =

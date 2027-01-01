@@ -68,6 +68,7 @@ import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 import {PROPERTY_NAMES} from "./regex_property_names.mjs";
 import {buildRegexUnicode} from "./regex_unicode.mjs";
@@ -540,9 +541,7 @@ function defineGlobalModule(moduleJsName, moduleObj) {
   // The define functions of the interpreter, which a bundle uses, register these names as atoms.
   Type.registerAtoms([
     atomTextOfModule(moduleJsName),
-    ...exportedKeys.map((key) =>
-      key.slice(0, key.lastIndexOf("/")).replace(/@async$/, ""),
-    ),
+    ...exportedKeys.map((key) => key.slice(0, key.lastIndexOf("/"))),
   ]);
 }
 
@@ -594,7 +593,13 @@ export function defineRuntimeGlobals() {
   });
 
   // The error bundle does this in a browser.
-  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+  ErrorPorts.provideDeps({
+    Bitstring,
+    HologramBoxedError,
+    Interpreter,
+    Type,
+    WaitingCall,
+  });
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);

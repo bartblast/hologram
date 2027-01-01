@@ -10,8 +10,8 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
 
   The sizes don't add up to the size of the bundle. The constants and the module name are counted for
   each function that uses them, though the functions of one module share them in the bundle, and a
-  protocol's dispatcher is measured with all of the protocol's implementations. Clause heads, waiting
-  copies and local functions the runtime bundle has too aren't counted.
+  protocol's dispatcher is measured with all of the protocol's implementations. Clause heads and local
+  functions the runtime bundle has too aren't counted.
 
   ## Examples
 

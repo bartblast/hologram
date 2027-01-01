@@ -11,6 +11,7 @@ import {
   deepIolistFixture,
   defineRuntimeGlobals,
   sinon,
+  waitingFunFixture,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -4317,6 +4318,35 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
 
       assert.deepStrictEqual(formatter.args, [[format, args]]);
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.atom("general"), Type.bitstring("unknown error: put_chars")],
+        ]),
+      );
+    });
+
+    // Client-only: on the BEAM the fun can wait here too.
+    it("io format: a fun that waits while formatting again is no failed formatting", () => {
+      const format = Type.bitstring("~Kp");
+      const args = Type.list([waitingFunFixture(["a", "b"]), Type.map()]);
+
+      const formatter = sinon.fake((_format, args) =>
+        Interpreter.callAnonymousFunctionSync(Type.listHead(args), [
+          Type.integer(1),
+          Type.integer(2),
+        ]),
+      );
+
+      const result = withIoLibFormat(formatter, () =>
+        formatIoError(
+          "format",
+          Type.list([format, args]),
+          Type.tuple([Type.atom("device"), Type.atom("put_chars")]),
+        ),
+      );
+
+      sinon.assert.calledOnceWithExactly(formatter, format, args);
       assert.deepStrictEqual(
         result,
         Type.map([

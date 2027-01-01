@@ -1,6 +1,5 @@
 "use strict";
 
-import ActionLock from "./action_lock.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import createTermComparer from "./term_comparer.mjs";
@@ -94,7 +93,7 @@ export default class Interpreter {
   static PENDING_LAMBDA = Symbol("pending lambda");
 
   // The digest of the script whose functions are being defined, null outside one (see
-  // ScriptRegistry.defineLoaded()). A waiting copy remembers the script it came from.
+  // ScriptRegistry.defineLoaded()). The code table reads it (see erts/code_table.mjs).
   static definingScriptDigest = null;
 
   // What the code table takes out and puts back when a module is deleted or replaced (see
@@ -131,14 +130,15 @@ export default class Interpreter {
 
         const separatorIndex = functionArityStr.lastIndexOf("/");
 
-        // A waiting call names the function the way the plain call does.
+        // A missing function raises when it's called, not when it's read, so the raise carries the
+        // args, which are evaluated before it, as on the BEAM.
         if (
           separatorIndex >= 0 &&
           /^\d+$/.test(functionArityStr.slice(separatorIndex + 1))
         ) {
           return Interpreter.#missingFunction(
             moduleProxy.__exModule__,
-            functionArityStr.slice(0, separatorIndex).replace(/@async$/, ""),
+            functionArityStr.slice(0, separatorIndex),
             Number(functionArityStr.slice(separatorIndex + 1)),
           );
         }
@@ -153,20 +153,6 @@ export default class Interpreter {
     },
   );
 
-  // For each module proxy, the digests of the scripts that defined a waiting copy of each of its
-  // functions, by the copy's key, with null for a copy defined outside a script, like the
-  // runtime's. A page script holds only the copies its own waiting code reaches, so another page's
-  // plain definition of a function must not take the copy a page loaded earlier still calls, and
-  // every script that defined a copy still holds a page that may call it, unless the script's copies
-  // were let go (see #setWaitingVersion() and #releasedScripts).
-  static #copyScripts = new WeakMap();
-
-  // The digests of the scripts whose copies a plain definition replaces again, since they can be stale:
-  // a live reload rebuilt or deleted their pages, or the tab's page code moved to another build (see
-  // releaseScriptCopies()). A script is taken out when its copies are held again (see
-  // holdScriptCopies()).
-  static #releasedScripts = new Set();
-
   // The reflection functions, which a missing one gets a hint for in #undefinedFunctionHint().
   // Keep in sync with Hologram.Compiler.DynamicCallSites.reflection_functions/0.
   static #REFLECTION_FUNCTIONS = new Set([
@@ -178,32 +164,6 @@ export default class Interpreter {
   // The functions every struct type has, which a missing one gets a hint of its own for in
   // #undefinedFunctionHint().
   static #STRUCT_FUNCTIONS = new Set(["__struct__/0", "__struct__/1"]);
-
-  // The body of asyncApply(), in a frame-tracking wrapper that names erlang:apply/3, as the
-  // bundle's wrapper of the apply/3 port does, so the two give the same stack traces.
-  static #asyncApplyWrapper = Interpreter.#buildFrameTrackingWrapper(
-    "erlang",
-    true,
-    "apply",
-    3,
-    (module, fun, args) => {
-      Interpreter.prepareApply(module, fun, args);
-
-      // apply/3 has no waiting copy, so one called through apply/3 is applied here again, to call
-      // the waiting version of the function it's given.
-      if (
-        Type.atomToString(module) === "erlang" &&
-        Type.atomToString(fun) === "apply" &&
-        Type.listLength(args) === 3
-      ) {
-        return Interpreter.asyncApply(...Type.listToArray(args));
-      }
-
-      const context = Interpreter.buildContext({module: Type.nil()});
-
-      return Interpreter.asyncCallNamedFunction(module, fun, args, context);
-    },
-  );
 
   // Deps: [:lists.keyfind/3]
   static accessKeywordListElement(keywordList, key, defaultValue = null) {
@@ -218,40 +178,14 @@ export default class Interpreter {
       : defaultValue;
   }
 
-  // The :erlang.apply/3 that compiled code outside waiting code calls. A function that awaits a
-  // task returns a promise, which such code would carry on as a value, so it raises an error that
-  // says so instead.
+  // The :erlang.apply/3 that plain code calls. A function that waits raises where it would wait (see
+  // raiseCantWaitHereError()).
   static applySync(module, fun, args) {
-    const mark = ActionLock.mark();
-    const result = Erlang["apply/3"](module, fun, args);
-
-    if (result instanceof Promise) {
-      const functionName = Interpreter.inspectAtomAs(
-        "remote_call",
-        Type.atomToString(fun),
-      );
-
-      Interpreter.raiseCantWaitError(
-        result,
-        `${Interpreter.inspect(module)}.${functionName}/${Type.listLength(args)}`,
-        "it was called from code that can't wait for it",
-        mark,
-      );
-    }
-
-    return result;
+    return Erlang["apply/3"](module, fun, args);
   }
 
-  // The :erlang.apply/3 that waiting code calls: the same checks and frames as the apply/3 port,
-  // then the function's waiting version is called, as in asyncCallNamedFunction(). The caller
-  // awaits the result.
-  static asyncApply(module, fun, args) {
-    return Interpreter.#asyncApplyWrapper(module, fun, args);
-  }
-
-  // What :erlang.apply/3 does before calling the function, shared by the apply/3 port and
-  // asyncApply(): raises for invalid args or too many of them, and leaves on the call stack the frames
-  // the BEAM shows. Runs inside the frame of apply/3.
+  // What :erlang.apply/3 does before calling the function: raises for invalid args or too many of them,
+  // and leaves on the call stack the frames the BEAM shows. Runs inside the frame of apply/3.
   static prepareApply(module, fun, args) {
     // The BEAM shows no frame of apply's own once it has called the function,
     // but keeps the caller's when apply fails, even after a tail call.
@@ -494,24 +428,10 @@ export default class Interpreter {
     return Interpreter.#callCheckedFun(fun, argsArray);
   }
 
-  // The callAnonymousFunction() waiting code makes. A compiled fun made in waiting code runs its
-  // lambda's waiting copy, one made elsewhere its only lambda. A capture of a named function calls
-  // that function's waiting version. The caller awaits the result.
-  static asyncCallAnonymousFunction(fun, argsArray) {
-    if (!Interpreter.canCallFun(fun, argsArray)) {
-      Interpreter.raiseFunCallError(fun, argsArray);
-    }
-
-    return fun.lambda === null
-      ? Interpreter.#callCapturedFunction(fun, argsArray, true)
-      : Interpreter.#callCompiledFun(fun, argsArray, true);
-  }
-
-  // The callAnonymousFunction() code that can't wait makes: compiled code outside waiting code,
-  // the sync versions of the ports and the manually ported functions that call a callback. A
-  // callback that awaits a task returns a promise, which such code would carry on as a value, so
-  // it raises an error that says so instead. The caller, when given, is the text that names the
-  // function making the call.
+  // The callAnonymousFunction() code that can't wait makes: plain code, the ports and the manually
+  // ported functions that call a callback. A callback that waits raises where it would wait (see
+  // raiseCantWaitHereError()). The caller, when given, is the text that names the function making the
+  // call, which that error then names.
   static callAnonymousFunctionSync(fun, argsArray, caller = null) {
     if (!Interpreter.canCallFun(fun, argsArray)) {
       Interpreter.raiseFunCallError(fun, argsArray);
@@ -522,21 +442,12 @@ export default class Interpreter {
 
   // The callAnonymousFunctionSync() of a fun that canCallFun() accepted with the args.
   static callCheckedFunSync(fun, argsArray, caller = null) {
-    const mark = ActionLock.mark();
-
-    const result =
-      caller === null
-        ? Interpreter.#callCheckedFun(fun, argsArray)
-        : Interpreter.withNoWaitPlace(
-            () => `a callback passed to ${caller}`,
-            () => Interpreter.#callCheckedFun(fun, argsArray),
-          );
-
-    if (result instanceof Promise) {
-      Interpreter.raiseCallbackCantWaitError(result, fun, caller, mark);
-    }
-
-    return result;
+    return caller === null
+      ? Interpreter.#callCheckedFun(fun, argsArray)
+      : Interpreter.withNoWaitPlace(
+          () => `a callback passed to ${caller}`,
+          () => Interpreter.#callCheckedFun(fun, argsArray),
+        );
   }
 
   // The callAnonymousFunction() of a fun that canCallFun() accepted with the args.
@@ -546,12 +457,11 @@ export default class Interpreter {
       : Interpreter.#callCompiledFun(fun, argsArray);
   }
 
-  // Calls the function a capture that canCallFun() accepted names, or its waiting version when
-  // waiting is true. A capture pushes no frame of its own: the function's wrapper pushes the
-  // frame, as on the BEAM, where such a capture is the named function. A function the client
-  // doesn't have, like a server-only one, raises here, once the capture is called, unless a handler
-  // answers for it (see undefinedFunctionCall()).
-  static #callCapturedFunction(fun, argsArray, waiting = false) {
+  // Calls the function a capture that canCallFun() accepted names. A capture pushes no frame of its
+  // own: the function's wrapper pushes the frame, as on the BEAM, where such a capture is the named
+  // function. A function the client doesn't have, like a server-only one, raises here, once the
+  // capture is called, unless a handler answers for it (see undefinedFunctionCall()).
+  static #callCapturedFunction(fun, argsArray) {
     const module = fun.capturedModule.startsWith(":")
       ? Type.atom(fun.capturedModule.slice(1))
       : Type.alias(fun.capturedModule);
@@ -559,21 +469,18 @@ export default class Interpreter {
     const functionName = Type.atom(fun.capturedFunction);
     const args = Type.list(argsArray);
 
-    return waiting
-      ? Interpreter.asyncCallNamedFunction(
-          module,
-          functionName,
-          args,
-          fun.context,
-        )
-      : Interpreter.callNamedFunction(module, functionName, args, fun.context);
+    return Interpreter.callNamedFunction(
+      module,
+      functionName,
+      args,
+      fun.context,
+    );
   }
 
-  // Calls the lambda of a compiled fun that canCallFun() accepted, or its waiting copy when waiting
-  // is true and the fun has one. The lambda pushes its own frame. One still pending has no code on
-  // the page, which the BEAM finds out only once the fun is called. The process's error handler can
-  // answer for it (see undefinedLambdaCall()).
-  static #callCompiledFun(fun, argsArray, waiting = false) {
+  // Calls the lambda of a compiled fun that canCallFun() accepted. The lambda pushes its own frame.
+  // One still pending has no code on the page, which the BEAM finds out only once the fun is called.
+  // The process's error handler can answer for it (see undefinedLambdaCall()).
+  static #callCompiledFun(fun, argsArray) {
     if (fun.lambda === Interpreter.PENDING_LAMBDA) {
       const [handler, handlerArgs] =
         Interpreter.undefinedLambdaCall(fun, argsArray) ??
@@ -582,15 +489,11 @@ export default class Interpreter {
       return handler(...handlerArgs);
     }
 
-    const lambda = waiting ? (fun.asyncLambda ?? fun.lambda) : fun.lambda;
-
-    return lambda(...argsArray, ...fun.env);
+    return fun.lambda(...argsArray, ...fun.env);
   }
 
-  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Compiled code can't wait,
-  // and even a compiled fun can return a promise when it reaches a waiting function through
-  // apply/3 or an external call, so every fun goes through callAnonymousFunctionSync(), which
-  // also raises badfun for a term that isn't a fun.
+  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Raises badfun for a term that
+  // isn't a fun.
   static callFun(fun, argsArray) {
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
   }
@@ -608,18 +511,6 @@ export default class Interpreter {
     Interpreter.markTailCall();
 
     return Interpreter.callCheckedFunSync(fun, argsArray);
-  }
-
-  // The callFunLast() waiting code makes: the fun runs its waiting version, as in
-  // asyncCallAnonymousFunction(), and the caller awaits the result.
-  static asyncCallFunLast(fun, argsArray) {
-    if (!Interpreter.canCallFun(fun, argsArray)) {
-      Interpreter.raiseFunCallError(fun, argsArray);
-    }
-
-    Interpreter.markTailCall();
-
-    return Interpreter.asyncCallAnonymousFunction(fun, argsArray);
   }
 
   // Whether the call of fun with the args (a JS array of terms) gets as far as running the fun. When
@@ -663,24 +554,6 @@ export default class Interpreter {
       Type.atomToString(functionName),
       argsArray,
       context,
-    );
-
-    return fun(...argsArray);
-  }
-
-  // The callNamedFunction() waiting code makes: the same checks, then the function's waiting
-  // version is called - its waiting copy, an alias of the function itself, or an Erlang function's
-  // async version - and the function itself when it has none, like an Erlang function that calls no
-  // callbacks. The caller awaits the result.
-  static asyncCallNamedFunction(module, functionName, args, context) {
-    const argsArray = Type.listToArray(args);
-
-    const fun = Interpreter.namedFunction(
-      module,
-      Type.atomToString(functionName),
-      argsArray,
-      context,
-      true,
     );
 
     return fun(...argsArray);
@@ -856,32 +729,6 @@ export default class Interpreter {
       : null;
   }
 
-  // Registers the async version of a ported Erlang function that calls
-  // callbacks, which waiting code calls so that a callback awaiting a task is
-  // waited for. It's keyed "<fun>@async/<arity>" next to the port, frames name
-  // the port itself, and it isn't exported, so apply/3 and
-  // function_exported?/3 see only the port, as on the server.
-  static defineAsyncErlangFunction(
-    moduleExName,
-    functionName,
-    arity,
-    jsFunction,
-  ) {
-    const moduleJsName = Interpreter.moduleJsName(moduleExName);
-
-    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
-    Type.atom(functionName);
-
-    globalThis[moduleJsName][`${functionName}@async/${arity}`] =
-      Interpreter.#buildFrameTrackingWrapper(
-        moduleExName,
-        true,
-        functionName,
-        arity,
-        jsFunction,
-      );
-  }
-
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
@@ -930,27 +777,6 @@ export default class Interpreter {
     return entry;
   }
 
-  // Keeps plain definitions from replacing the waiting copies the script with the given digest
-  // defined, as before they were let go (see releaseScriptCopies()), and the ones it defines from now
-  // on. Called for a script the server names for the current build, before its functions are defined
-  // again or while it's still to arrive, and for one that is as if the tab never heard of it (see
-  // PageCode.outdateScripts()).
-  static holdScriptCopies(scriptDigest) {
-    Interpreter.#releasedScripts.delete(scriptDigest);
-  }
-
-  // Lets plain definitions replace again the waiting copies the script with the given digest
-  // defined, as its copies can be stale: the function may have changed or left the copy set. Called:
-  //
-  // - for a page a live reload rebuilt or deleted while this tab stays on another page. A page that
-  //   still calls such a copy was rebuilt with it, so it is loaded afresh when visited again.
-  // - for every script the tab knows when its page code moves to another build (see
-  //   PageCode.outdateScripts()). The ones the new build still has are held again when a payload names
-  //   them (see holdScriptCopies()).
-  static releaseScriptCopies(scriptDigest) {
-    Interpreter.#releasedScripts.add(scriptDigest);
-  }
-
   // Returns the frame-tracking wrapper. Only exported functions go on the module
   // proxy: a local function (isExported false) is called through the returned
   // wrapper, so a remote call to it raises UndefinedFunctionError, as the BEAM
@@ -983,53 +809,6 @@ export default class Interpreter {
       moduleProxy.__exports__.add(functionArityStr);
     }
 
-    Interpreter.#updateCompiledWaitingVersion(
-      moduleProxy,
-      moduleExName,
-      functionName,
-      arity,
-      wrapper,
-      isExported,
-    );
-
-    return wrapper;
-  }
-
-  // Registers the waiting copy of a compiled Erlang function, whose calls wait for what they call
-  // (see Hologram.Compiler.CallGraph.list_async_copy_mfas/2), and returns its frame-tracking
-  // wrapper. An exported copy is keyed "<fun>@async/<arity>" next to the function, where
-  // waitingFunction() finds it, and isn't exported, so apply/3 and function_exported?/3 see only
-  // the function, as on the server. A local copy (isExported false) is called through the
-  // returned wrapper. Frames name the function itself.
-  static defineErlangFunctionCopy(
-    moduleExName,
-    functionName,
-    arity,
-    jsFunction,
-    isExported = true,
-  ) {
-    const moduleJsName = Interpreter.moduleJsName(moduleExName);
-
-    Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
-    Type.atom(functionName);
-
-    const wrapper = Interpreter.#buildFrameTrackingWrapper(
-      moduleExName,
-      true,
-      functionName,
-      arity,
-      jsFunction,
-    );
-
-    if (isExported) {
-      Interpreter.#putCopy(
-        globalThis[moduleJsName],
-        functionName,
-        arity,
-        wrapper,
-      );
-    }
-
     return wrapper;
   }
 
@@ -1050,16 +829,11 @@ export default class Interpreter {
     };
   }
 
-  // The waiting version is what waiting code calls in place of the function, for a function that calls
-  // callbacks, so a callback that waits is waited for (see @async_manually_ported_elixir_mfas in
-  // Hologram.Compiler.CallGraph). Frames name the function itself. It isn't exported, so apply/3 and
-  // function_exported?/3 see only the function, as on the server.
   static defineManuallyPortedFunction(
     moduleExName,
     functionArityStr,
     visibility,
     fun,
-    waitingFun = null,
   ) {
     const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
 
@@ -1072,28 +846,14 @@ export default class Interpreter {
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName);
     Type.atom(functionName);
 
-    const wrap = (wrappedFun) =>
+    globalThis[moduleJsName][functionArityStr] =
       Interpreter.#buildFrameTrackingWrapper(
         moduleExName,
         false,
         functionName,
         arity,
-        wrappedFun,
+        fun,
       );
-
-    const wrapper = wrap(fun);
-
-    globalThis[moduleJsName][functionArityStr] = wrapper;
-
-    // Waiting code calls a manually ported function without a waiting version by its plain key, but a
-    // function defined here that also has a compiled version, like an entity type's __struct__/1, is
-    // called by its waiting one.
-    Interpreter.#setWaitingVersion(
-      globalThis[moduleJsName],
-      functionName,
-      arity,
-      waitingFun === null ? wrapper : wrap(waitingFun),
-    );
 
     if (visibility === "public") {
       globalThis[moduleJsName].__exports__.add(functionArityStr);
@@ -1184,19 +944,8 @@ export default class Interpreter {
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
     Type.atom(functionName);
 
-    const moduleProxy = globalThis[moduleJsName];
-
-    const fun = () =>
+    globalThis[moduleJsName][`${functionName}/${arity}`] = () =>
       Interpreter.raiseNotYetPortedError(moduleExName, functionName, arity);
-
-    moduleProxy[`${functionName}/${arity}`] = fun;
-
-    // Waiting code calls an Elixir module's function as "<fun>@async/<arity>" directly. The stub is
-    // on the module proxy whether the function is exported or not, so it's always registered there
-    // too.
-    if (Interpreter.#isElixirModuleName(moduleExName)) {
-      Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
-    }
   }
 
   // Registers a compiled Erlang function that can pause, and returns it. Its code runs as blocks of
@@ -1254,15 +1003,6 @@ export default class Interpreter {
       moduleProxy[functionArityStr] = fun;
       moduleProxy.__exports__.add(functionArityStr);
     }
-
-    Interpreter.#updateCompiledWaitingVersion(
-      moduleProxy,
-      moduleExName,
-      functionName,
-      arity,
-      fun,
-      isExported,
-    );
 
     return fun;
   }
@@ -1772,15 +1512,9 @@ export default class Interpreter {
     return globalThis[Interpreter.moduleJsName(alias)];
   }
 
-  // Returns the function callNamedFunction() would call, or asyncCallNamedFunction() when waiting is
-  // true, raising as they do when there is none. The name is a string and the args are a JS array.
-  static namedFunction(
-    module,
-    functionNameStr,
-    args,
-    context,
-    waiting = false,
-  ) {
+  // Returns the function callNamedFunction() would call, raising as it does when there is none. The name
+  // is a string and the args are a JS array.
+  static namedFunction(module, functionNameStr, args, context) {
     const moduleProxy = Interpreter.moduleProxy(module);
     const arity = args.length;
     const functionArityStr = `${functionNameStr}/${arity}`;
@@ -1804,9 +1538,7 @@ export default class Interpreter {
       return Interpreter.#missingFunction(module, functionNameStr, arity);
     }
 
-    return waiting
-      ? Interpreter.waitingFunction(moduleProxy, functionNameStr, arity)
-      : moduleProxy[functionArityStr];
+    return moduleProxy[functionArityStr];
   }
 
   // Returns the entry defineNativeRecord() registered for the given module and record name (atom
@@ -1973,46 +1705,8 @@ export default class Interpreter {
     throw error;
   }
 
-  // The raiseCantWaitError() for the promise a callback returned to code that can't wait, see
-  // callAnonymousFunctionSync().
-  static raiseCallbackCantWaitError(promise, fun, caller, mark) {
-    const reason =
-      caller === null
-        ? "it was called from code that can't wait for it"
-        : `it was called from ${caller}, which can't wait for it`;
-
-    Interpreter.raiseCantWaitError(
-      promise,
-      Interpreter.#describeCallback(fun),
-      reason,
-      mark,
-    );
-  }
-
-  // Raises in place of carrying on a promise, which is what code that can't wait gets from a
-  // function that awaits a task. The waiter names that function, as the sentence's subject, and
-  // the reason says why the code at hand can't wait. The mark is the ActionLock.mark() taken right
-  // before the function was called.
-  static raiseCantWaitError(promise, waiter, reason, mark) {
-    // Nothing awaits the promise from here on, so its rejection would be reported as unhandled.
-    promise.catch(() => {});
-
-    // The function given up on may have stopped at Task.await/1 on the way here. The action that
-    // called it keeps the lock and its batch, and the function never resumes (see ActionLock).
-    ActionLock.abandonSuspensions(mark);
-
-    Interpreter.raiseMisuseError(
-      `${waiter} awaits a task with Task.await/1, but ${reason}. ` +
-        "Code can't wait in a template, init/2, a derived field, a callback JavaScript calls " +
-        "or a function called in a way the compiler can't follow, like apply/3 or a function " +
-        "capture passed around. Await the task in an action instead, or use a for comprehension " +
-        "in place of the callback.",
-    );
-  }
-
   // Raises where code that waits runs but can't wait, like in a template. The action is what it can't do
-  // there. Unlike raiseCantWaitError(), it's raised where the wait is, so there's no promise to give up.
-  // Names the place when it's known, see withNoWaitPlace().
+  // there. Names the place when it's known, see withNoWaitPlace().
   static raiseCantWaitHereError(action) {
     const place = Interpreter.currentNoWaitPlace();
 
@@ -2218,8 +1912,7 @@ export default class Interpreter {
 
   // For compiled receive: called when no message matches and the process would have to wait for one
   // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
-  // its process wait instead of running a wait, so only plain code and waiting copies call it for one.
-  // TODO: in #2996, remove this with the waiting copies.
+  // its process wait instead of running a wait, so only plain code calls it for one.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
     Interpreter.receiveReset();
@@ -2343,8 +2036,7 @@ export default class Interpreter {
   // For compiled receive: called when no message matches and the receive has a timeout (the
   // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
   // the timeout instruction, runs the after clause. A pausable function makes its process wait
-  // instead, so only plain code and waiting copies call it.
-  // TODO: in #2996, remove this with the waiting copies.
+  // instead, so only plain code calls it.
   static receiveWaitTimeout(term) {
     if (Interpreter.receiveTimeout(term) !== 0) {
       Interpreter.raiseReceiveWouldWait();
@@ -2543,16 +2235,20 @@ export default class Interpreter {
         ]);
   }
 
-  // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
-  // the copy when the module has one, else the function itself, or the function that raises
-  // UndefinedFunctionError when it's called for a missing one. It asks for an own key, since a
-  // missed "in" would go on to the module proxy's prototype, which is slower.
-  static waitingFunction(moduleProxy, functionName, arity) {
-    const copyKey = `${functionName}@async/${arity}`;
+  // Calls callable and returns its result, with the given frame on the call stack during the call. It's
+  // for a port, which has one frame, to show also another function that runs there on the server, like
+  // a private one.
+  static withFrame(frame, callable) {
+    if (!globalThis.Hologram.config.stacktraces) return callable();
 
-    return Object.hasOwn(moduleProxy, copyKey)
-      ? moduleProxy[copyKey]
-      : moduleProxy[`${functionName}/${arity}`];
+    // A copy, since each call has its own line and hidden flag.
+    CallStack.push({...frame});
+
+    try {
+      return callable();
+    } finally {
+      CallStack.pop();
+    }
   }
 
   // Calls callable and returns its result. The error raised when code in it tries to wait and can't
@@ -3138,10 +2834,9 @@ export default class Interpreter {
   }
 
   // Wraps a function so each invocation pushes its frame onto the shadow call
-  // stack and pops it when the invocation exits, on every exit path - return,
-  // raise, or async settlement. moduleIsAtom is true when module is the full
-  // atom text, as for Erlang functions, and false for an Elixir module's name
-  // without its prefix.
+  // stack and pops it when the invocation exits, on a return as on a raise.
+  // moduleIsAtom is true when module is the full atom text, as for Erlang
+  // functions, and false for an Elixir module's name without its prefix.
   static #buildFrameTrackingWrapper(
     module,
     moduleIsAtom,
@@ -3154,7 +2849,7 @@ export default class Interpreter {
       // frame an error carries is the raising one, attached at the raise site.
       // The config object is set before any dispatch can run - by the runtime
       // bundle bootstrap in the browser and by the test helpers in tests.
-      let popsFrameOnExit = globalThis.Hologram.config.stacktraces;
+      const popsFrameOnExit = globalThis.Hologram.config.stacktraces;
 
       if (popsFrameOnExit) {
         CallStack.push({
@@ -3171,22 +2866,7 @@ export default class Interpreter {
       }
 
       try {
-        const result = fn(...arguments);
-
-        // An async function is still executing when it returns its promise,
-        // so the frame pops when the promise settles instead of on return -
-        // otherwise every frame below an await would be gone by the time an
-        // error is raised there.
-        if (popsFrameOnExit && result instanceof Promise) {
-          popsFrameOnExit = false;
-
-          // A process that waits is switched out by then, so CallStack has the
-          // frames of another one. The frame is popped from its own process's.
-          const frames = CallStack.frames();
-          return result.finally(() => frames.pop());
-        }
-
-        return result;
+        return fn(...arguments);
       } finally {
         if (popsFrameOnExit) {
           CallStack.pop();
@@ -3673,19 +3353,6 @@ export default class Interpreter {
     );
   }
 
-  // A compiled function's waiting copy that only released scripts defined can be stale, as the
-  // function may have changed or left the copy set, so waiting code calls the function itself again
-  // (see waitingFunction()). A key no script defined, like a port's async twin, stays.
-  static #dropStaleCopy(moduleProxy, functionName, arity) {
-    const copyKey = `${functionName}@async/${arity}`;
-    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(copyKey);
-
-    if (scripts && !Interpreter.#isCopyHeld(scripts)) {
-      scripts.clear();
-      delete moduleProxy[copyKey];
-    }
-  }
-
   // Returns the map's entries sorted by key, or null when the map is nested too
   // deep to sort them. Atom keys are sorted by name with no nested comparison,
   // so a map with only such keys, like a struct, is never too deep.
@@ -3717,15 +3384,6 @@ export default class Interpreter {
     }
 
     return result;
-  }
-
-  // Names a callback, as the subject of a sentence.
-  static #describeCallback(fun) {
-    if (fun.capturedModule !== null) {
-      return `the function ${Interpreter.inspect(fun)}`;
-    }
-
-    return `the anonymous function in ${Interpreter.compiledFunctionPlace(fun)}`;
   }
 
   static #evaluatesToTrue(test, context) {
@@ -3820,27 +3478,10 @@ export default class Interpreter {
     return versionLambdas.has(fun.index);
   }
 
-  // Whether a script whose page may still call a waiting copy defined it, given the digests of the
-  // scripts that defined the copy: one that isn't released (see releaseScriptCopies()).
-  static #isCopyHeld(scripts) {
-    for (const script of scripts) {
-      if (!Interpreter.#releasedScripts.has(script)) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
   // Whether the left side of a dot operator names a module. nil, true and false don't, so mod.fun
   // raises badmap on them, as compiled Elixir does.
   static #isDotOperatorModule(term) {
     return Type.isAtom(term) && !Type.isNil(term) && !Type.isBoolean(term);
-  }
-
-  // Tells whether the given atom text is the name of an Elixir module.
-  static #isElixirModuleName(name) {
-    return name.startsWith("Elixir.");
   }
 
   // Returns true if the own frame is of a private port, whose name starts with an underscore, and
@@ -4203,8 +3844,6 @@ export default class Interpreter {
 
       return scheduler.enterFunction(
         ...callFor(scheduler.state.x.slice(0, arity)),
-        () =>
-          `${Interpreter.inspect(module)}.${Interpreter.inspectAtomAs("remote_call", functionName)}/${arity}`,
       );
     };
 
@@ -4216,26 +3855,6 @@ export default class Interpreter {
   static #nextListItem(items) {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     return items.next().value;
-  }
-
-  // Puts a waiting copy on the module proxy under "<fun>@async/<arity>" and remembers the script
-  // that defined it (see #copyScripts).
-  static #putCopy(moduleProxy, functionName, arity, copy) {
-    const key = `${functionName}@async/${arity}`;
-
-    moduleProxy[key] = copy;
-
-    if (!Interpreter.#copyScripts.has(moduleProxy)) {
-      Interpreter.#copyScripts.set(moduleProxy, new Map());
-    }
-
-    const scriptsByKey = Interpreter.#copyScripts.get(moduleProxy);
-
-    if (!scriptsByKey.has(key)) {
-      scriptsByKey.set(key, new Set());
-    }
-
-    scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
   }
 
   // Raises the reason from the function running, with a copy of its frame on top of the error's
@@ -4348,34 +3967,6 @@ export default class Interpreter {
     throw error;
   }
 
-  // Registers the given function as the one waiting code calls for it, keyed
-  // "<fun>@async/<arity>", unless a script whose page may still call it defined a waiting copy for
-  // that key: a page holds only the copies its own waiting code reaches, so a page that holds the
-  // function without its copy loaded later must not take the copy away from a page loaded before,
-  // whose script isn't defined again just because the page is visited again. Once every script that
-  // defined a copy is released (see releaseScriptCopies()), the plain function replaces it, and a copy
-  // right after it from the same script replaces the plain function as before.
-  //
-  // A script a page needs again is held before it's defined again (see PageCode.requestPageChunks()).
-  // When it defined a copy before, its plain function leaves the copy in place, also one another
-  // build's script put there since, and its own copy replaces that one right after. When it has no
-  // copy, its plain function replaces the one another build's script left, since that script is
-  // released.
-  static #setWaitingVersion(moduleProxy, functionName, arity, fun) {
-    const key = `${functionName}@async/${arity}`;
-    const scripts = Interpreter.#copyScripts.get(moduleProxy)?.get(key);
-
-    if (scripts) {
-      if (Interpreter.#isCopyHeld(scripts)) {
-        return;
-      }
-
-      scripts.clear();
-    }
-
-    moduleProxy[key] = fun;
-  }
-
   // The given pattern segment with its computed size evaluated, in a copy, since the pattern isn't to
   // be changed. The size can read what the segments before it bound. Gives null when the size raises
   // or isn't a non-negative integer, which on the BEAM fails the match. A segment without a computed
@@ -4455,25 +4046,6 @@ export default class Interpreter {
     }
 
     return null;
-  }
-
-  // Updates what waiting code calls for a compiled function that was just defined. Waiting code
-  // calls an Elixir module's function as "<fun>@async/<arity>" directly, so an exported function of
-  // an Elixir module is registered there too. Other waiting code falls back to the function itself
-  // (see waitingFunction()), so for the rest only a stale copy is dropped.
-  static #updateCompiledWaitingVersion(
-    moduleProxy,
-    moduleExName,
-    functionName,
-    arity,
-    fun,
-    isExported,
-  ) {
-    if (isExported && Interpreter.#isElixirModuleName(moduleExName)) {
-      Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
-    } else {
-      Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
-    }
   }
 }
 

@@ -288,141 +288,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
     end
   end
 
-  describe "waiting mode" do
-    test "a fun call awaits the fun's waiting version" do
-      for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
-        js =
-          :m
-          |> beam_file([function(:f, 1, 2, [instruction, :return], {~c"m.erl", 8})])
-          |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
-
-        assert js =~
-                 ~s/async (x0) => {\nlet x1;\nInterpreter.setFrameLocation("m.erl", 8);\n/ <>
-                   ~s/x0 = (await Interpreter.asyncCallAnonymousFunction(x1, [x0]));\nreturn x0;\n/
-      end
-    end
-
-    test "a tail fun call awaits asyncCallFunLast" do
-      for body <- [
-            [{:call_fun, 1}, {:deallocate, 0}, :return],
-            [{:call_fun2, {:atom, :safe}, 1, {:x, 1}}, {:deallocate, 0}, :return]
-          ] do
-        js =
-          :m
-          |> beam_file([function(:f, 1, 2, body)])
-          |> Bytecode.compile(@families,
-            async_mfas: MapSet.new([{:m, :f, 1}]),
-            stacktraces?: false
-          )
-
-        assert js =~
-                 ~s/async (x0) => {\nlet x1;\nreturn (await Interpreter.asyncCallFunLast(x1, [x0]));\n}/
-      end
-    end
-
-    test "make_fun3 in a copy carries the lambda's copy" do
-      body = [{:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, []}}, :return]
-      mfas = MapSet.new([{:m, :f, 1}, {:m, :g, 3}])
-
-      js =
-        :m
-        |> beam_file([function(:f, 1, 2, body), function(:g, 3, 4, [:return])])
-        |> Bytecode.compile(@families, copy_mfas: mfas)
-
-      assert js =~
-               ~s/const f0 = Interpreter.defineErlangFunction(m, "f", 1, (x0) => {\n/ <>
-                 ~s/return Type.compiledFunctionOf(l0, []);\n/
-
-      assert js =~
-               ~s/const w0 = Interpreter.defineErlangFunctionCopy(m, "f", 1, async (x0) => {\n/ <>
-                 ~s/return Type.compiledFunctionOf(l0, [], w1);\n/
-
-      assert registrations(js) == [
-               ~s/const l0 = Interpreter.defineCompiledLambda(m, "g", 3, 0, 123, f1);/
-             ]
-    end
-
-    test "make_fun3 in a copy with an env passes the lambda's copy after it" do
-      body = [
-        {:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, [{:x, 0}, {:atom, :a}]}},
-        :return
-      ]
-
-      js =
-        :m
-        |> beam_file([function(:f, 1, 2, body), function(:g, 3, 4, [:return])])
-        |> Bytecode.compile(@families, copy_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 3}]))
-
-      assert js =~ ~s/ (x0) => {\nreturn Type.compiledFunctionOf(l0, [x0, c0]);\n/
-      assert js =~ ~s/async (x0) => {\nreturn Type.compiledFunctionOf(l0, [x0, c0], w1);\n/
-    end
-
-    test "make_fun3 in a function of the async set carries the lambda's copy" do
-      body = [{:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, []}}, :return]
-
-      js =
-        :m
-        |> beam_file([function(:f, 1, 2, body), function(:g, 3, 4, [:return])])
-        |> Bytecode.compile(@families,
-          async_mfas: MapSet.new([{:m, :f, 1}]),
-          copy_mfas: MapSet.new([{:m, :g, 3}])
-        )
-
-      assert js =~
-               ~s/async (x0) => {\nreturn Type.compiledFunctionOf(l0, [], w1);\n/
-    end
-
-    test "make_fun3 in waiting code carries no waiting lambda for a lambda without a copy" do
-      body = [{:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, []}}, :return]
-
-      js =
-        :m
-        |> beam_file([function(:f, 1, 2, body), function(:g, 3, 4, [:return])])
-        |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
-
-      assert js =~ ~s/return Type.compiledFunctionOf(l0, []);\n/
-    end
-
-    test "make_fun3 in waiting code looks up the waiting version of a left-out lambda function" do
-      body = [{:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, []}}, :return]
-
-      js =
-        :m
-        |> beam_file([function(:f, 1, 2, body), function(:g, 3, 4, [:return])])
-        |> Bytecode.compile(@families,
-          skip: MapSet.new(g: 3),
-          copy_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 3}])
-        )
-
-      assert js =~
-               ~s/(x0) => {\nreturn Type.compiledFunctionOf(l0, []);\n/
-
-      assert js =~
-               ~s/async (x0) => {\nreturn Type.compiledFunctionOf(l0, [], / <>
-                 ~s/(...args) => Interpreter.waitingFunction(Erlang_M, "g", 3)(...args));\n/
-    end
-
-    test "fun calls record the same calls as in plain mode" do
-      beam_file = beam_file(:m, [function(:f, 1, 2, [:return])])
-      module_context = Context.new(beam_file, MapSet.new([{:m, :f, 1}]))
-      [f] = beam_file.functions
-
-      for instruction <- [
-            {:call_fun, 1},
-            {:call_fun_last, 1},
-            {:call_fun2, {:atom, :safe}, 1, {:x, 1}},
-            {:call_fun2_last, {:atom, :safe}, 1, {:x, 1}}
-          ] do
-        {_plain_js, plain} = Funs.encode(instruction, Context.for_function(module_context, f))
-
-        {_waiting_js, waiting} =
-          Funs.encode(instruction, Context.for_function(module_context, f, :waiting))
-
-        assert waiting.calls == plain.calls
-      end
-    end
-  end
-
   describe "pausable mode" do
     test "a fun call ends the block and goes on at the resume label" do
       for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
@@ -450,7 +315,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       end
     end
 
-    test "make_fun3 carries no waiting lambda" do
+    test "make_fun3" do
       body = [{:make_fun3, {:m, :g, 3}, 0, 123, {:x, 0}, {:list, [{:x, 0}]}}, :return]
       js = compile_pausable(body)
 
@@ -554,7 +419,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
     test "fun calls record the same calls as in plain mode" do
       beam_file = beam_file(:m, [function(:f, 1, 2, [:return])])
-      module_context = Context.new(beam_file, MapSet.new())
+      module_context = Context.new(beam_file)
       [f] = beam_file.functions
 
       for instruction <- [
@@ -829,39 +694,29 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
-    test "a copy waits for a callback through a local recursive helper and a lambda",
+    test "a pausable function waits for a callback through a local recursive helper and a lambda",
          %{tmp_dir: tmp_dir} do
+      # The answer comes from another process, so wait/1 has to wait for it.
       source = """
-      -module(funs_test_copy).
-      -export([each/2, twice/2]).
+      -module(funs_test_waiting).
+      -export([each/2, twice/2, wait/1]).
       each(_F, []) -> [];
       each(F, [H | T]) -> [F(H) | each(F, T)].
       twice(F, X) -> G = fun(Y) -> {F(F(Y))} end, call(G, X).
       call(G, X) -> G(X).
+      wait(X) ->
+          Parent = self(),
+          spawn(fun() -> Parent ! {answer, X} end),
+          receive {answer, Y} -> {Y} end.
       """
 
       binary = compile_erlang(source)
       assert_keys(binary, [:make_fun3, :call_fun, :call])
 
-      copy_mfas =
-        MapSet.new(BeamFile.read(binary).functions, &{:funs_test_copy, &1.name, &1.arity})
+      callback = Function.capture(:funs_test_waiting, :wait, 1)
+      calls = [{:each, [callback, [1, 2]]}, {:twice, [callback, 3]}]
 
-      # A callback whose waiting version waits, so it returns a promise.
-      callback_js =
-        ~s/Type.compiledFunction(Type.atom("cb"), "cb", 1, 0, 0, [], (x) => x, null, null, / <>
-          ~s/async (x) => Type.tuple([x]))/
-
-      calls = [
-        {:each@async, [{:js, callback_js}, [1, 2]]},
-        {:twice@async, [{:js, callback_js}, 3]},
-        {:each, [{:js, callback_js}, [4]]}
-      ]
-
-      assert run_js(binary, calls, tmp_dir, copy_mfas: copy_mfas) == [
-               {:ok, [{1}, {2}]},
-               {:ok, {{{3}}}},
-               {:ok, [4]}
-             ]
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == run_beam(binary, calls)
     end
 
     test "a compiled fun passed to a hand-written function", %{tmp_dir: tmp_dir} do

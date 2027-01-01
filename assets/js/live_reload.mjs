@@ -1,7 +1,6 @@
 "use strict";
 
 import ERTS from "./erts.mjs";
-import Interpreter from "./interpreter.mjs";
 import Type from "./type.mjs";
 
 // The half of live reload that every build reads: the digests of the page code this tab holds,
@@ -19,15 +18,14 @@ export default class LiveReload {
   // for may still have run it.
   static requestedPageDigests = new Map();
 
-  // The pages whose scripts this tab let go of the waiting copies of, by the page module's
-  // value (see releasePages).
+  // The pages a live reload rebuilt or deleted while this tab was on another page, by the page
+  // module's value (see releasePages).
   static releasedPages = new Set();
 
   // Whether this tab may hold the page's code in a version other than the one under the given
   // digest, the digest the server serves the page under now: it ran a script of the page under
-  // another digest, or a live reload let go of the page's scripts' waiting copies. Answered only
-  // where live reload runs: elsewhere a digest can change only with a deploy, which is not this
-  // module's concern.
+  // another digest, or a live reload released the page (see releasePages). Answered only where live
+  // reload runs: elsewhere a digest can change only with a deploy, which is not this module's concern.
   static holdsOldPageBundle(pageModule, pageDigest) {
     if (!globalThis.Hologram.config.liveReload) {
       return false;
@@ -64,17 +62,16 @@ export default class LiveReload {
     $.requestedPageDigests.set(pageModuleName, digests);
   }
 
-  // Lets go of the waiting copies of every script this tab ran for the given rebuilt or deleted
-  // pages, which it stays off: they can be stale, and another page's plain definition may replace
-  // them again (see Interpreter.releaseScriptCopies()). Such a page is loaded afresh when visited
-  // again, even under a digest this tab ran, since its script may be among those let go. The pages
-  // come by name, as in DevTools.handleReload(). The workers of the pool let go of the same scripts.
+  // Releases the given rebuilt or deleted pages that this tab ran scripts of, and which it stays off.
+  // Such a page is loaded afresh when visited again, even under a digest this tab ran: its script
+  // isn't run a second time, and a page loaded since can have replaced its functions with those of
+  // another build. The pages come by name, as in DevTools.handleReload(). The workers of the pool
+  // that start later don't load the scripts.
   static releasePages(pages) {
     for (const page of pages) {
       const digests = $.#ranPageDigests(page);
 
       if (digests.size > 0) {
-        digests.forEach((digest) => Interpreter.releaseScriptCopies(digest));
         ERTS.workerPool?.releaseScripts(digests);
         $.releasedPages.add(page);
       }

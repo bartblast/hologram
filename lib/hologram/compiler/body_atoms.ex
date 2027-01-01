@@ -27,12 +27,8 @@ defmodule Hologram.Compiler.BodyAtoms do
 
   @missing_module "#{@interpreter}missingModule\\(\\s*"
 
-  # A module's global, plain or in the forms Hologram.Compiler.JsCode.encode_module_ref/2 and
-  # Hologram.Compiler.Bytecode.SharedNames give it.
-  @module_ref "(?:[\\w$]+(?:\\(\\))?|\\(globalThis\\.[\\w$]+ \\?\\? #{@missing_module}#{@string}\\)\\))"
-
   # The define functions that put a function on a module.
-  @define_erlang "#{@interpreter}define(?:(?:Async|NotImplemented)?Erlang|Pausable)Function(?:Copy)?\\(\\s*"
+  @define_erlang "#{@interpreter}define(?:(?:NotImplemented)?Erlang|Pausable)Function\\(\\s*"
 
   @doc """
   Returns the sorted texts of the atoms that the function bodies in the given JS name, without the
@@ -142,10 +138,10 @@ defmodule Hologram.Compiler.BodyAtoms do
 
   # The modules and functions that the JS calls or captures.
   defp call_target_names(js) do
-    # The key a function has on its module, like "map/2" or "map@async/2".
+    # The key a function has on its module, like "map/2".
     keyed_functions =
       for key <- strings("\\[(#{@string})\\]", js),
-          [_key, name] <- [Regex.run(~r'\A(.*?)(?:@async)?/\d+\z's, key)],
+          [_key, name] <- [Regex.run(~r'\A(.*)/\d+\z's, key)],
           do: name
 
     server_only_functions =
@@ -154,12 +150,9 @@ defmodule Hologram.Compiler.BodyAtoms do
         js
       )
 
-    waiting_functions =
-      strings("#{@interpreter}waitingFunction\\(\\s*#{@module_ref},\\s*(#{@string})", js)
-
     missing_modules = strings("#{@missing_module}(#{@string})", js)
 
-    keyed_functions ++ server_only_functions ++ waiting_functions ++ missing_modules
+    keyed_functions ++ server_only_functions ++ missing_modules
   end
 
   # The words in the hand-written ports that look like atoms. A port can name an atom in many ways, like
@@ -167,7 +160,7 @@ defmodule Hologram.Compiler.BodyAtoms do
   # indented, so it ends at the next statement that isn't.
   defp port_words(js) do
     for port_js <- Regex.split(~r/^(?=\$?Interpreter[._]|\(\(\) => |const )/m, js),
-        port_js =~ ~r/\AInterpreter\.define(?:Async)?ErlangFunction\("/,
+        port_js =~ ~r/\AInterpreter\.defineErlangFunction\("/,
         word <- all_strings(port_js),
         word =~ ~r/\A[a-z_][A-Za-z0-9_@]*[?!]?\z/,
         do: word

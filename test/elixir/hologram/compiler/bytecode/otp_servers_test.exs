@@ -189,6 +189,178 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
                ok: {true, [], :ok}
              ]
     end
+
+    # Runs f/0 of an Erlang module with the given code and these helpers, on both sides:
+    # - hold/2 starts a process that takes the lock with trans/2 and calls the fun in it, once leave/1
+    #   told it to. Returns when the process has the lock
+    # - leave/1 gives what the process's trans/2 returned or raised
+    # - try_lock/1 tries to take the lock once, as another requester, and frees it again
+    defp assert_locks_like_beam(module, code, expected, tmp_dir) do
+      source = """
+      -module(#{module}).
+      -export([f/0]).
+      #{code}
+      hold(Resource, Fun) ->
+        Parent = self(),
+        Holder = spawn(fun() ->
+          Hold = fun() ->
+            Parent ! {self(), locked},
+            receive leave -> Fun() end
+          end,
+          Result =
+            try global:trans({Resource, self()}, Hold)
+            catch Class:Reason -> {Class, Reason}
+            end,
+          Parent ! {self(), Result}
+        end),
+        receive {Holder, locked} -> Holder end.
+      leave(Holder) ->
+        Holder ! leave,
+        receive {Holder, Result} -> Result end.
+      try_lock(Resource) ->
+        global:trans({Resource, self()}, fun() -> entered end, [node()], 0).
+      """
+
+      binary = compile_erlang(source)
+      results = run_js_with_otp(binary, [f: []], tmp_dir, otp_modules: [:global, :rand])
+
+      assert results == [ok: expected]
+      assert results == run_beam(binary, f: [])
+    end
+
+    test "trans/2 keeps others out while its fun runs", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Resource = otp_servers_test_global_trans,
+        Holder = hold(Resource, fun() -> my_result end),
+        During = try_lock(Resource),
+        Result = leave(Holder),
+        {During, Result, try_lock(Resource)}.
+      """
+
+      expected = {:aborted, :my_result, :entered}
+      assert_locks_like_beam(:otp_servers_test_global_trans, code, expected, tmp_dir)
+    end
+
+    test "trans/2 frees the lock when its fun raises", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Resource = otp_servers_test_global_raise,
+        Holder = hold(Resource, fun() -> error(my_error) end),
+        During = try_lock(Resource),
+        Result = leave(Holder),
+        {During, Result, try_lock(Resource)}.
+      """
+
+      expected = {:aborted, {:error, :my_error}, :entered}
+      assert_locks_like_beam(:otp_servers_test_global_raise, code, expected, tmp_dir)
+    end
+
+    test "trans/2 waits until the holder is done", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Resource = otp_servers_test_global_wait,
+        Parent = self(),
+        Holder = hold(Resource, fun() -> Parent ! {event, left}, ok end),
+        spawn(fun() ->
+          Parent ! waiting,
+          global:trans({Resource, self()}, fun() -> Parent ! {event, entered} end)
+        end),
+        receive waiting -> ok end,
+        receive after 50 -> ok end,
+        During = try_lock(Resource),
+        ok = leave(Holder),
+        First = receive {event, Event1} -> Event1 end,
+        Second = receive {event, Event2} -> Event2 end,
+        {During, First, Second}.
+      """
+
+      expected = {:aborted, :left, :entered}
+      assert_locks_like_beam(:otp_servers_test_global_wait, code, expected, tmp_dir)
+    end
+
+    test "a taken lock with 0 retries", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Resource = otp_servers_test_global_retries,
+        Holder = hold(Resource, fun() -> ok end),
+        During = ask(Resource),
+        ok = leave(Holder),
+        {During, ask(Resource)}.
+      ask(Resource) ->
+        Id = {Resource, self()},
+        Trans = global:trans(Id, fun() -> self() ! ran, my_result end, [node()], 0),
+        Ran = receive ran -> true after 0 -> false end,
+        Set = global:set_lock(Id, [node()], 0),
+        global:del_lock(Id, [node()]),
+        {Trans, Ran, Set}.
+      """
+
+      expected = {{:aborted, false, false}, {:my_result, true, true}}
+      assert_locks_like_beam(:otp_servers_test_global_retries, code, expected, tmp_dir)
+    end
+
+    test "processes with the same requester ID hold a lock together", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Resource = otp_servers_test_global_shared,
+        {Pid1, Set1} = share(Resource),
+        {Pid2, Set2} = share(Resource),
+        Both = try_lock(Resource),
+        Deleted1 = delete(Pid1),
+        One = try_lock(Resource),
+        Deleted2 = delete(Pid2),
+        {Set1, Set2, Both, Deleted1, One, Deleted2, try_lock(Resource)}.
+      share(Resource) ->
+        Parent = self(),
+        Id = {Resource, my_requester},
+        Pid = spawn(fun() ->
+          Parent ! {self(), global:set_lock(Id, [node()], 0)},
+          receive delete -> Parent ! {self(), global:del_lock(Id)} end,
+          receive stop -> ok end
+        end),
+        receive {Pid, Set} -> {Pid, Set} end.
+      delete(Pid) ->
+        Pid ! delete,
+        receive {Pid, Deleted} -> Deleted end.
+      """
+
+      expected = {true, true, :aborted, true, :aborted, true, :entered}
+      assert_locks_like_beam(:otp_servers_test_global_shared, code, expected, tmp_dir)
+    end
+
+    # The BEAM's name server sees the exit a bit later than the monitor, so the lock is asked for with
+    # retries after the kill.
+    test "killing the holder frees its lock", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Resource = otp_servers_test_global_kill,
+        Holder = hold(Resource, fun() -> ok end),
+        Before = try_lock(Resource),
+        Ref = monitor(process, Holder),
+        exit(Holder, kill),
+        receive {'DOWN', Ref, process, Holder, killed} -> ok end,
+        {Before, global:trans({Resource, self()}, fun() -> entered end, [node()], 5)}.
+      """
+
+      expected = {:aborted, :entered}
+      assert_locks_like_beam(:otp_servers_test_global_kill, code, expected, tmp_dir)
+    end
+
+    test "a taken lock with and without the own node in the list", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Resource = otp_servers_test_global_nodes,
+        Holder = hold(Resource, fun() -> ok end),
+        Id = {Resource, self()},
+        During = {global:set_lock(Id, [], 0), global:set_lock(Id, [node()], 0)},
+        ok = leave(Holder),
+        {During, try_lock(Resource)}.
+      """
+
+      expected = {{true, false}, :entered}
+      assert_locks_like_beam(:otp_servers_test_global_nodes, code, expected, tmp_dir)
+    end
   end
 
   describe "logger" do
