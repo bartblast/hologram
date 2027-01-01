@@ -37251,11 +37251,11 @@ describe("Erlang", () => {
 
       const garbageCollection = (values) =>
         Type.keywordList([
-          ["max_heap_size", values.max_heap_size],
-          ["min_bin_vheap_size", values.min_bin_vheap_size],
-          ["min_heap_size", values.min_heap_size],
-          ["fullsweep_after", values.fullsweep_after],
-          ["minor_gcs", integer0],
+          [Type.atom("max_heap_size"), values.max_heap_size],
+          [Type.atom("min_bin_vheap_size"), values.min_bin_vheap_size],
+          [Type.atom("min_heap_size"), values.min_heap_size],
+          [Type.atom("fullsweep_after"), values.fullsweep_after],
+          [Type.atom("minor_gcs"), integer0],
         ]);
 
       function assertValues(pid, values) {
@@ -38694,11 +38694,11 @@ describe("Erlang", () => {
           [
             "garbage_collection",
             Type.keywordList([
-              ["max_heap_size", maxHeapSize],
-              ["min_bin_vheap_size", Type.integer(46422)],
-              ["min_heap_size", Type.integer(233)],
-              ["fullsweep_after", Type.integer(65535)],
-              ["minor_gcs", integer0],
+              [Type.atom("max_heap_size"), maxHeapSize],
+              [Type.atom("min_bin_vheap_size"), Type.integer(46422)],
+              [Type.atom("min_heap_size"), Type.integer(233)],
+              [Type.atom("fullsweep_after"), Type.integer(65535)],
+              [Type.atom("minor_gcs"), integer0],
             ]),
           ],
           ["group_leader", StandardDevices.userPid],

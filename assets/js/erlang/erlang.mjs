@@ -9636,9 +9636,9 @@ const Erlang = {
             "min_bin_vheap_size",
             "min_heap_size",
             "fullsweep_after",
-          ].map((name) => [name, flagGetter(name)(process)]),
+          ].map((name) => [Type.atom(name), flagGetter(name)(process)]),
           // The client can't see the garbage collections.
-          ["minor_gcs", Type.integer(0)],
+          [Type.atom("minor_gcs"), Type.integer(0)],
         ]),
       group_leader: (process) => process.groupLeader,
       heap_size: (_process) => Type.integer(0),
