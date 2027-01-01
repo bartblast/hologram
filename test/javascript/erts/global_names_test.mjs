@@ -13,6 +13,12 @@ const name1 = Type.atom("my_name_1");
 const name2 = Type.atom("my_name_2");
 const name3 = Type.atom("my_name_3");
 
+const requester1 = Type.atom("my_requester_1");
+const requester2 = Type.atom("my_requester_2");
+
+const resource1 = Type.atom("my_resource_1");
+const resource2 = Type.atom("my_resource_2");
+
 // An equal PID that is another object, as a decoder builds it.
 function copyPid(pid) {
   return Type.pid(pid.node, pid.segments.slice());
@@ -58,6 +64,85 @@ describe("GlobalNames", () => {
 
   it("is available as ERTS.globalNames", () => {
     assert.strictEqual(ERTS.globalNames, GlobalNames);
+  });
+
+  describe("isLockable()", () => {
+    it("a free resource", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+
+      assert.isTrue(GlobalNames.isLockable(resource2, requester2));
+    });
+
+    it("a locked resource, with the same requester ID", () => {
+      const buildRequesterId = () =>
+        Type.tuple([Type.atom("my_key"), Type.bitstring("abc")]);
+
+      GlobalNames.lock(resource1, buildRequesterId(), pid1);
+
+      assert.isTrue(GlobalNames.isLockable(resource1, buildRequesterId()));
+    });
+
+    it("a locked resource, with another requester ID", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+    });
+
+    it("finds a resource ID that is a compound term by an equal one", () => {
+      const buildResourceId = () =>
+        Type.tuple([Type.atom("my_key"), Type.bitstring("abc")]);
+
+      GlobalNames.lock(buildResourceId(), requester1, pid1);
+
+      assert.isFalse(GlobalNames.isLockable(buildResourceId(), requester2));
+    });
+
+    it("tells 1 from 1.0 as resource IDs", () => {
+      GlobalNames.lock(Type.integer(1), requester1, pid1);
+
+      assert.isFalse(GlobalNames.isLockable(Type.integer(1), requester2));
+      assert.isTrue(GlobalNames.isLockable(Type.float(1.0), requester2));
+    });
+
+    it("tells 1 from 1.0 as requester IDs", () => {
+      GlobalNames.lock(resource1, Type.integer(1), pid1);
+
+      assert.isTrue(GlobalNames.isLockable(resource1, Type.integer(1)));
+      assert.isFalse(GlobalNames.isLockable(resource1, Type.float(1.0)));
+    });
+  });
+
+  describe("lock()", () => {
+    it("locks only the given resource", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+      assert.isTrue(GlobalNames.isLockable(resource2, requester2));
+    });
+
+    it("a process that locks the resource twice holds the lock once", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.lock(resource1, requester1, pid1);
+
+      GlobalNames.unlock(resource1, requester1, pid1);
+
+      assert.isTrue(GlobalNames.isLockable(resource1, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 0);
+    });
+
+    it("processes with the same requester ID hold the lock together", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.lock(resource1, requester1, pid2);
+
+      GlobalNames.unlock(resource1, requester1, pid1);
+
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+
+      GlobalNames.unlock(resource1, requester1, pid2);
+
+      assert.isTrue(GlobalNames.isLockable(resource1, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 0);
+    });
   });
 
   describe("lookup()", () => {
@@ -212,22 +297,102 @@ describe("GlobalNames", () => {
       assert.strictEqual(GlobalNames.byPid.size, 1);
     });
 
-    it("does nothing for a process with no names", () => {
+    it("does nothing for a process with no names and no locks", () => {
       GlobalNames.register(name1, pid1);
+      GlobalNames.lock(resource1, requester1, pid1);
+
       GlobalNames.releaseOwnedBy(pid2);
 
       assert.strictEqual(GlobalNames.lookup(name1), pid1);
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+    });
+
+    it("frees all locks that only the process holds and keeps the others", () => {
+      const resource3 = Type.atom("my_resource_3");
+
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.lock(resource2, requester1, pid2);
+      GlobalNames.lock(resource3, requester1, pid1);
+
+      GlobalNames.releaseOwnedBy(pid1);
+
+      assert.isTrue(GlobalNames.isLockable(resource1, requester2));
+      assert.isFalse(GlobalNames.isLockable(resource2, requester2));
+      assert.isTrue(GlobalNames.isLockable(resource3, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 1);
+    });
+
+    it("keeps a lock that another process holds too", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.lock(resource1, requester1, pid2);
+
+      GlobalNames.releaseOwnedBy(pid1);
+
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+
+      GlobalNames.releaseOwnedBy(pid2);
+
+      assert.isTrue(GlobalNames.isLockable(resource1, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 0);
+    });
+
+    it("frees both the names and the locks of the process", () => {
+      GlobalNames.register(name1, pid1);
+      GlobalNames.lock(resource1, requester1, pid1);
+
+      GlobalNames.releaseOwnedBy(pid1);
+
+      assert.isNull(GlobalNames.lookup(name1));
+      assert.isTrue(GlobalNames.isLockable(resource1, requester2));
     });
   });
 
   it("reset()", () => {
     GlobalNames.register(name1, pid1);
     GlobalNames.register(name2, pid2);
+    GlobalNames.lock(resource1, requester1, pid1);
+    GlobalNames.lock(resource2, requester2, pid2);
 
     GlobalNames.reset();
 
     assert.deepStrictEqual(GlobalNames.names(), []);
     assert.strictEqual(GlobalNames.byPid.size, 0);
+    assert.isTrue(GlobalNames.isLockable(resource1, requester2));
+    assert.strictEqual(GlobalNames.locks.size, 0);
+  });
+
+  describe("unlock()", () => {
+    it("frees the lock and keeps the process's other locks", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.lock(resource2, requester1, pid1);
+
+      GlobalNames.unlock(resource1, requester1, pid1);
+
+      assert.isTrue(GlobalNames.isLockable(resource1, requester2));
+      assert.isFalse(GlobalNames.isLockable(resource2, requester2));
+    });
+
+    it("does nothing when the process doesn't hold the lock", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.unlock(resource1, requester1, pid2);
+
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+    });
+
+    it("does nothing for another requester ID", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.unlock(resource1, requester2, pid1);
+
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+    });
+
+    it("does nothing when nobody locked the resource", () => {
+      GlobalNames.lock(resource1, requester1, pid1);
+      GlobalNames.unlock(resource2, requester1, pid1);
+
+      assert.isFalse(GlobalNames.isLockable(resource1, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 1);
+    });
   });
 
   describe("unregister()", () => {

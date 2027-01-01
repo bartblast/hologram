@@ -10313,6 +10313,71 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("global locks of ended processes", () => {
+    const requester1 = Type.atom("my_requester_1");
+    const requester2 = Type.atom("my_requester_2");
+    const resource = Type.atom("my_resource");
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    // Spawns a process that takes the lock and then runs the given block.
+    function spawnLocking(next) {
+      return Scheduler.spawn(() => {
+        GlobalNames.lock(resource, requester1, Scheduler.current().pid);
+        assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+        return next;
+      }, []);
+    }
+
+    function assertFree() {
+      assert.isTrue(GlobalNames.isLockable(resource, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 0);
+    }
+
+    it("frees the lock of a process that is done", () => {
+      const process = spawnLocking(pauser);
+      Scheduler.run();
+
+      assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assertFree();
+    });
+
+    it("frees the lock of a process that failed", () => {
+      const error = new Error("my error");
+      const process = spawnLocking(buildThrower(error));
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, error);
+      assertFree();
+    });
+
+    it("frees the lock of a process that was killed", () => {
+      const process = spawnLocking(pauser);
+      Scheduler.run();
+
+      assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.strictEqual(process.status, "exited");
+      assertFree();
+    });
+  });
+
   describe("ETS tables of ended processes", () => {
     const data = Type.atom("my_data");
     const tableName = Type.atom("my_table");
@@ -12433,6 +12498,19 @@ describe("Scheduler", () => {
 
       assert.isNull(GlobalNames.lookup(name));
       assert.strictEqual(GlobalNames.byPid.size, 0);
+    });
+
+    it("frees the global locks", () => {
+      const resource = Type.atom("my_resource");
+      GlobalNames.lock(resource, Type.atom("my_requester_1"), ERTS.INIT_PID);
+
+      const requester2 = Type.atom("my_requester_2");
+      assert.isFalse(GlobalNames.isLockable(resource, requester2));
+
+      Scheduler.reset();
+
+      assert.isTrue(GlobalNames.isLockable(resource, requester2));
+      assert.strictEqual(GlobalNames.locks.size, 0);
     });
 
     it("empties the run queue", () => {
