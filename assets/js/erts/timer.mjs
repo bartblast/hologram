@@ -7,7 +7,7 @@
 // two differ by ERTS.clockOffset, see ERTS.monotonicTime().
 //
 // A timer never expires before its deadline, but it can expire late. The JS timeout runs when the
-// main thread is free, and browsers slow timeouts down in background tabs.
+// timer's thread is free, and browsers slow timeouts down in background tabs.
 //
 // A paused timer doesn't expire, and the time it has left stands still. Once resumed, it goes on with
 // that time.

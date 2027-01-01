@@ -4,6 +4,7 @@
 
 import ApplicationEnv from "./application_env.mjs";
 import Deserializer from "../deserializer.mjs";
+import ERTS from "../erts.mjs";
 import HologramRuntimeError from "../errors/runtime_error.mjs";
 import MemoryStorage from "../memory_storage.mjs";
 import OsEnv from "./os_env.mjs";
@@ -19,6 +20,7 @@ const newStamps = () => ({
   appEnv: new Map(),
   env: new Map(),
   persistentTerm: new Map(),
+  workingDirectory: new Map(),
 });
 
 // Returns the key that MemoryStorage has the persistent term of a persistentTerm entry under.
@@ -101,17 +103,28 @@ const STORES = {
       }
     },
   },
+
+  // There is only one, so the key is always null. It's never deleted.
+  workingDirectory: {
+    id: (key) => key,
+
+    read: () => ERTS.workingDirectory,
+
+    write: (_key, value) => {
+      ERTS.workingDirectory = value;
+    },
+  },
 };
 
 // The state that the page and its web workers share: the OS environment, the application environment, the
-// persistent terms and the names in the atom table. Each thread has a full copy, so that reads are plain
-// and at once, and tells the others of its changes in entries (see Threads). The entries of the kinds here
-// have these fields:
+// persistent terms, the working directory and the names in the atom table. Each thread has a full copy, so
+// that reads are plain and at once, and tells the others of its changes in entries (see Threads). The
+// entries of the kinds here have these fields:
 //
-// - env, appEnv, persistentTerm: key, value and clock. When two threads change a key at the same time, the
-//   change with the higher stamp wins in every thread. The stamp is the clock, and then the slot of the
-//   thread that made the change. The stamp of a deleted key stays, or an older change that arrives later
-//   would bring the key back.
+// - env, appEnv, persistentTerm, workingDirectory: key, value and clock. When two threads change a key at
+//   the same time, the change with the higher stamp wins in every thread. The stamp is the clock, and then
+//   the slot of the thread that made the change. The stamp of a deleted key stays, or an older change that
+//   arrives later would bring the key back.
 // - atoms: names, the new names in the atom table of the thread.
 // - rules: frame, a sync_rules frame that the page has applied (see SyncStream). Only the page makes these,
 //   and WorkerRuntime applies them, as only an app with a data model has them.
@@ -174,6 +187,9 @@ export default class SharedState {
       $.#share("persistentTerm", key, value);
     };
 
+    ERTS.workingDirectoryChangeHook = (path) =>
+      $.#share("workingDirectory", null, path);
+
     OsEnv.changeHook = (name, value) => $.#share("env", name, value);
     Threads.beforePost = $.#postAtoms;
     Type.newAtomHook = $.#collectAtom;
@@ -184,6 +200,7 @@ export default class SharedState {
   // Made public to make tests easier
   static reset() {
     ApplicationEnv.changeHook = null;
+    ERTS.workingDirectoryChangeHook = null;
     MemoryStorage.changeHook = null;
     OsEnv.changeHook = null;
     Threads.beforePost = null;

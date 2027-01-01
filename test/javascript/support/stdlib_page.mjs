@@ -281,7 +281,7 @@ function monitorRows(process) {
     ...[...(process.monitors?.values() ?? [])].map((monitor) =>
       row(monitor, "origin", monitor.target?.pid ?? monitor.item),
     ),
-    ...[...(process.monitoredBy ?? [])].map((monitor) =>
+    ...[...(process.monitoredBy?.values() ?? [])].map((monitor) =>
       row(monitor, "target", monitor.owner.pid),
     ),
   ];

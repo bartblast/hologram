@@ -777,8 +777,8 @@ const Erlang_Erts_Internal = {
   // End counters_info/1
   // Deps: [:atomics._get_array/2]
 
-  // The BEAM keeps a copy of the counters for each scheduler. The client has one array, as all Elixir
-  // code runs on the main thread.
+  // The BEAM keeps a copy of the counters for each scheduler. The client has one array, as the
+  // runtime places every process on the main thread until #3249.
   // Start counters_new/1
   "counters_new/1": (size) => {
     const raise = (reason) =>
@@ -1772,7 +1772,6 @@ const Erlang_Erts_Internal = {
 
     const result = isValid
       ? Erlang["_start_with_options/5"](module, fun, args, spawnOptions, ref)
-          .pid
       : Type.atom("badopt");
 
     if (

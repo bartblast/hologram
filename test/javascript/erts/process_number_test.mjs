@@ -61,7 +61,7 @@ describe("ProcessNumber", () => {
       }
     });
 
-    it("give 0 for the root process and the standard output devices", () => {
+    it("give 0 for the page's root process and standard output devices", () => {
       for (const number of [0, 1, 2]) {
         assert.strictEqual(ProcessNumber.homeSlot(number), 0);
         assert.strictEqual(ProcessNumber.spawnerSlot(number), 0);
@@ -108,6 +108,22 @@ describe("ProcessNumber", () => {
       );
 
       assert.strictEqual(ProcessNumber.next(0, 0), 4);
+    });
+  });
+
+  describe("ofRoot()", () => {
+    it("gives 0 for the page", () => {
+      assert.strictEqual(ProcessNumber.ofRoot(0), 0);
+    });
+
+    it("gives a number that tells the slot, and that next() never gives", () => {
+      for (const slot of [1, 2, 255]) {
+        const number = ProcessNumber.ofRoot(slot);
+
+        assert.strictEqual(number, ((slot << 8) | slot) * 2 ** 28);
+        assert.strictEqual(ProcessNumber.homeSlot(number), slot);
+        assert.isAbove(ProcessNumber.next(slot, slot), number);
+      }
     });
   });
 

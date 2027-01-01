@@ -14,6 +14,7 @@ import {
   defineRuntimeGlobals,
   sinon,
   syncFunFixture,
+  waitForEventLoop,
   waitingFunFixture,
 } from "../support/helpers.mjs";
 
@@ -930,6 +931,111 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("in a web worker", () => {
+    const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
+    const originalScheduler = ERTS.scheduler;
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      Threads.reset();
+      ERTS.scheduler = originalScheduler;
+      ERTS.threads = null;
+    });
+
+    it("the root process has a PID of its own, made from the worker's slot", () => {
+      const root = Scheduler.rootProcess();
+
+      assert.strictEqual(root.id, ProcessNumber.ofRoot(2));
+      assert.deepStrictEqual(root.pid, clientPid(0, 0x202));
+      assert.strictEqual(Scheduler.current(), root);
+    });
+
+    it("lookup() finds the worker's root process, but not the page's or the devices", () => {
+      const root = Scheduler.rootProcess();
+      const pids = [root.pid, clientPid(0), clientPid(1), clientPid(2)];
+      const findAll = () => pids.map((pid) => Scheduler.lookup(pid));
+      let found;
+
+      Scheduler.spawn(() => {
+        found = findAll();
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(found, [root, null, null, null]);
+      assert.deepStrictEqual(findAll(), [root, null, null, null]);
+    });
+
+    it("an exit signal that the root process ignores is logged with its PID", () => {
+      const root = Scheduler.rootProcess();
+
+      Scheduler.spawn(() => {
+        Scheduler.exitSignal(
+          state.process.pid,
+          root,
+          Type.atom("my_reason"),
+          "exit",
+        );
+
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      sinon.assert.calledOnceWithExactly(
+        consoleErrorStub,
+        "Process #PID<0.0.514> can't end, so it ignored an exit signal from #PID<0.3.514>\n** (exit) :my_reason",
+      );
+    });
+
+    it("lookup() doesn't find the root process of another worker", () => {
+      assert.isNull(Scheduler.lookup(clientPid(0, 0x303)));
+    });
+
+    it("whereis() gives the PIDs of the page's devices, and lookupName() doesn't", () => {
+      assert.strictEqual(
+        Scheduler.whereis(Type.atom("user")),
+        StandardDevices.userPid,
+      );
+
+      assert.strictEqual(
+        Scheduler.whereis(Type.atom("standard_error")),
+        StandardDevices.standardErrorPid,
+      );
+
+      assert.isNull(Scheduler.whereis(Type.atom("my_name")));
+      assert.isNull(Scheduler.lookupName(Type.atom("user")));
+    });
+
+    it("registeredNames() has the devices and the worker's own names", () => {
+      const name = Type.atom("my_name");
+      Scheduler.register(name, Scheduler.spawn(pauser, []));
+
+      assert.deepStrictEqual(Scheduler.registeredNames(), [
+        ...deviceNames,
+        name,
+      ]);
+    });
+
+    it("starts no server on demand", () => {
+      const name = Type.atom("elixir_config");
+      const spawn = sinon.spy(Scheduler, "spawn");
+
+      assert.isNull(Scheduler.lookupName(name));
+      assert.isNull(Scheduler.whereis(name));
+      assert.isFalse(Scheduler.sendToName(name, Type.atom("my_message")));
+
+      sinon.assert.notCalled(spawn);
+    });
+  });
+
   describe("ended processes", () => {
     beforeEach(() => {
       globalThis.Hologram.config.stacktraces = true;
@@ -1674,7 +1780,12 @@ describe("Scheduler", () => {
           [
             [
               Type.encodeMapKey(process2.pid),
-              {pid: process2.pid, priority: false},
+              {
+                pid: process2.pid,
+                priority: false,
+                unlinkId: null,
+                relinkedId: null,
+              },
             ],
           ],
         );
@@ -1684,7 +1795,12 @@ describe("Scheduler", () => {
           [
             [
               Type.encodeMapKey(process1.pid),
-              {pid: process1.pid, priority: false},
+              {
+                pid: process1.pid,
+                priority: false,
+                unlinkId: null,
+                relinkedId: null,
+              },
             ],
           ],
         );
@@ -1701,11 +1817,15 @@ describe("Scheduler", () => {
           assert.deepStrictEqual(link1, {
             pid: process2.pid,
             priority: priority1,
+            unlinkId: null,
+            relinkedId: null,
           });
 
           assert.deepStrictEqual(link2, {
             pid: process1.pid,
             priority: priority2,
+            unlinkId: null,
+            relinkedId: null,
           });
         };
 
@@ -2533,6 +2653,7 @@ describe("Scheduler", () => {
           ref,
           owner,
           target,
+          remoteNumber: null,
           type: Type.atom("process"),
           item: target.pid,
           key: Type.encodeMapKey(ref),
@@ -2541,7 +2662,7 @@ describe("Scheduler", () => {
         });
 
         assert.strictEqual(owner.monitors.size, 1);
-        assert.deepStrictEqual([...target.monitoredBy], [entry]);
+        assert.deepStrictEqual([...target.monitoredBy.values()], [entry]);
         assert.isNull(owner.monitoredBy);
         assert.isNull(target.monitors);
       });
@@ -2718,7 +2839,7 @@ describe("Scheduler", () => {
 
         assertExited(owner, reason);
         assert.deepStrictEqual(
-          [...target.monitoredBy].map((entry) => entry.owner),
+          [...target.monitoredBy.values()].map((entry) => entry.owner),
           [other],
         );
 
@@ -11991,7 +12112,7 @@ describe("Scheduler", () => {
       end(process);
 
       assert.strictEqual(table.owner, heirProcess.pid);
-      assert.strictEqual(table.heir, heir);
+      assert.deepStrictEqual(table.heir, heir);
 
       assert.deepStrictEqual(
         [...EtsTables.owned],
@@ -12308,6 +12429,24 @@ describe("Scheduler", () => {
           ]),
         ]);
       });
+
+      it("drops the message for an heir that an earlier signal ended", () => {
+        const heirProcess = spawnWaiting();
+
+        const {process, table} = spawnOwner({
+          heir: {pid: heirProcess.pid, data},
+        });
+
+        // Its end sends a signal to the owner first, and the message goes behind the one to the heir.
+        const linked = spawnWaiting();
+        Scheduler.link(linked, process);
+        Scheduler.link(linked, heirProcess);
+
+        Scheduler.exitSignal(ERTS.INIT_PID, linked, reason, "exit");
+
+        assert.deepStrictEqual(heirProcess.exitReason, reason);
+        assertCleanedUp(process, table);
+      });
     });
   });
 
@@ -12599,6 +12738,366 @@ describe("Scheduler", () => {
       await nextMacrotask();
 
       assert.strictEqual(queued.status, "done");
+    });
+  });
+
+  describe("limit per turn of the event loop", () => {
+    const originalScheduler = ERTS.scheduler;
+
+    let log, now;
+
+    // Takes the given number of milliseconds, and logs the name.
+    const worker = () => {
+      const [name, duration] = x;
+      log.push(name);
+      now += duration;
+
+      return state.stack.pop();
+    };
+
+    // Waits for promises that are settled already, one after another, and takes a little time before
+    // each. Gives up in the end, so that a test fails instead of hanging.
+    const awaiter = () => {
+      let waitCount = 0;
+
+      const loop = (stack) => {
+        ++waitCount;
+        now += 0.01;
+
+        return waitCount === 20_000
+          ? stack.pop()
+          : Scheduler.awaitPromise(Promise.resolve(1), loop);
+      };
+
+      return loop;
+    };
+
+    // Waits until a message of another thread has ended the processes.
+    const assertKilledByEnvelope = async (processes) => {
+      const {port1, port2} = new MessageChannel();
+      const originalHandlers = Threads.handlers;
+
+      Threads.handlers = {
+        kill: () =>
+          processes
+            .filter((process) => process.exitReason === null)
+            .forEach((process) =>
+              Scheduler.exitSignal(
+                ERTS.INIT_PID,
+                process,
+                Type.atom("kill"),
+                "exit",
+              ),
+            ),
+      };
+
+      try {
+        Threads.connect(0, 1, port1);
+
+        port2.postMessage({
+          body: {type: "kill"},
+          clock: 0,
+          knows: {entries: [], spawns: []},
+          now: 0,
+        });
+
+        await waitUntil(() =>
+          processes.every((process) => process.exitReason !== null),
+        );
+      } finally {
+        Threads.handlers = originalHandlers;
+        port2.close();
+      }
+
+      processes.forEach((process) =>
+        assert.deepStrictEqual(process.exitReason, Type.atom("killed")),
+      );
+    };
+
+    // Lets the microtask that the first spawn scheduled run the loop.
+    const runLoop = () => Promise.resolve();
+
+    // Passes the limit, with another process queued behind the one that does.
+    const passLimit = async () => {
+      Scheduler.spawn(worker, ["long", 5]);
+      const queued = Scheduler.spawn(worker, ["queued", 0]);
+
+      await runLoop();
+
+      assert.deepStrictEqual(log, ["long"]);
+      assert.strictEqual(queued.status, "runnable");
+
+      return queued;
+    };
+
+    const waitUntil = async (condition) => {
+      while (!condition()) {
+        await waitForEventLoop();
+      }
+    };
+
+    beforeEach(() => {
+      log = [];
+      now = 1_000;
+
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+      sinon.stub(performance, "now").callsFake(() => now);
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      Threads.reset();
+
+      ERTS.scheduler = originalScheduler;
+      ERTS.threads = null;
+    });
+
+    it("stops the loop, which goes on in the next turn", async () => {
+      const logsAtPosts = [];
+      const postMessage = MessagePort.prototype.postMessage;
+
+      sinon
+        .stub(MessagePort.prototype, "postMessage")
+        .callsFake(function (message) {
+          logsAtPosts.push([...log]);
+          postMessage.call(this, message);
+        });
+
+      ["a", "b", "c", "d", "e"].forEach((name) =>
+        Scheduler.spawn(worker, [name, 3]),
+      );
+
+      await runLoop();
+
+      assert.deepStrictEqual(log, ["a", "b"]);
+      assert.isFalse(Scheduler.isBusy());
+      assert.strictEqual(Scheduler.current().id, 0);
+
+      await waitUntil(() => log.length > 4);
+
+      assert.deepStrictEqual(log, ["a", "b", "c", "d", "e"]);
+
+      // Each turn posts its message before it runs anything.
+      assert.deepStrictEqual(logsAtPosts, [
+        [],
+        ["a", "b"],
+        ["a", "b", "c", "d"],
+      ]);
+    });
+
+    it("counts over all the runs of a turn", async () => {
+      const postMessageSpy = sinon.spy(MessagePort.prototype, "postMessage");
+
+      Scheduler.spawn(worker, ["a", 3]);
+      await runLoop();
+
+      Scheduler.spawn(worker, ["b", 3]);
+      Scheduler.spawn(worker, ["c", 3]);
+      await runLoop();
+
+      assert.deepStrictEqual(log, ["a", "b"]);
+      sinon.assert.calledOnce(postMessageSpy);
+
+      await waitUntil(() => log.length > 2);
+
+      assert.deepStrictEqual(log, ["a", "b", "c"]);
+      sinon.assert.calledTwice(postMessageSpy);
+    });
+
+    it("counts the time between the runs of a turn", async () => {
+      Scheduler.spawn(worker, ["a", 0]);
+      await runLoop();
+
+      now += 5;
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+      Scheduler.spawn(worker, ["b", 0]);
+
+      sinon.assert.notCalled(queueMicrotaskSpy);
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["a", "b"]);
+    });
+
+    it("starts anew for a run after a pause, which starts at once", async () => {
+      const waiting = Scheduler.spawn(pauser, []);
+      Scheduler.spawn(worker, ["a", 5]);
+      await runLoop();
+
+      assert.strictEqual(waiting.status, "waiting");
+
+      // Long enough for the message that ends the turn to arrive.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      now += 1_000;
+      Scheduler.resume(waiting, [123]);
+      ["b", "c", "d"].forEach((name) => Scheduler.spawn(worker, [name, 3]));
+
+      await runLoop();
+
+      assert.strictEqual(waiting.result, 123);
+      assert.deepStrictEqual(log, ["a", "b", "c"]);
+    });
+
+    it("posts nothing while no process runs", async () => {
+      Scheduler.spawn(worker, ["a", 10]);
+      await runLoop();
+
+      const postMessageSpy = sinon.spy(MessagePort.prototype, "postMessage");
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      sinon.assert.notCalled(postMessageSpy);
+    });
+
+    it("doesn't exist without the worker pool", () => {
+      const channelSpy = sinon.spy(globalThis, "MessageChannel");
+      ERTS.threads = null;
+
+      Scheduler.spawn(worker, ["a", 10]);
+      Scheduler.spawn(worker, ["b", 10]);
+      Scheduler.spawn(worker, ["c", 10]);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["a", "b", "c"]);
+      sinon.assert.notCalled(channelSpy);
+    });
+
+    it("lets a message of another thread end processes that keep each other busy", async () => {
+      let turnCount = 0;
+
+      // Gives up in the end, so that the test fails instead of hanging.
+      const busy = () => {
+        ++turnCount;
+        now += 0.01;
+
+        if (turnCount >= 20_000) {
+          throw new Error("never ended");
+        }
+
+        state.stack.push(busy);
+        return Scheduler.yield;
+      };
+
+      await assertKilledByEnvelope([
+        Scheduler.spawn(busy, []),
+        Scheduler.spawn(busy, []),
+      ]);
+    });
+
+    it("lets a message of another thread end a process that awaits settled promises", async () => {
+      await assertKilledByEnvelope([Scheduler.spawn(awaiter(), [])]);
+    });
+
+    it("lets a message of another thread end several processes that await settled promises", async () => {
+      await assertKilledByEnvelope([
+        Scheduler.spawn(awaiter(), []),
+        Scheduler.spawn(awaiter(), []),
+        Scheduler.spawn(awaiter(), []),
+      ]);
+    });
+
+    it("holds for a process spawned once it has passed", async () => {
+      await passLimit();
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      Scheduler.spawn(worker, ["spawned", 0]);
+
+      sinon.assert.notCalled(queueMicrotaskSpy);
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued", "spawned"]);
+    });
+
+    it("doesn't hold for start(), which runs only its own process", async () => {
+      await passLimit();
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      const result = Scheduler.start(pausable(identity), [123]);
+
+      assert.strictEqual(result, 123);
+      assert.deepStrictEqual(log, ["long"]);
+      sinon.assert.notCalled(queueMicrotaskSpy);
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued"]);
+    });
+
+    it("doesn't hold for callEntry(), but for what its call spawns", async () => {
+      await passLimit();
+      const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+      const spawner = () => {
+        Scheduler.spawn(worker, ["spawned", 0]);
+        x[0] = 123;
+        return state.stack.pop();
+      };
+
+      assert.strictEqual(Scheduler.callEntry(spawner, []), 123);
+      assert.deepStrictEqual(log, ["long"]);
+      sinon.assert.notCalled(queueMicrotaskSpy);
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued", "spawned"]);
+    });
+
+    it("stops a direct run() after one process once it has passed", async () => {
+      const postMessageSpy = sinon.spy(MessagePort.prototype, "postMessage");
+
+      ["a", "b", "c", "d"].forEach((name) =>
+        Scheduler.spawn(worker, [name, 5]),
+      );
+
+      await runLoop();
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["a", "b"]);
+      sinon.assert.calledOnce(postMessageSpy);
+
+      await waitUntil(() => log.length > 3);
+
+      assert.deepStrictEqual(log, ["a", "b", "c", "d"]);
+      sinon.assert.calledThrice(postMessageSpy);
+    });
+
+    it("starts anew after reset(), which drops the message on its way", async () => {
+      const dropped = await passLimit();
+
+      Scheduler.reset();
+
+      // Long enough for the dropped message to arrive.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+
+      assert.strictEqual(dropped.status, "runnable");
+
+      log = [];
+      const queued = await passLimit();
+
+      await waitUntil(() => log.length > 1);
+
+      assert.deepStrictEqual(log, ["long", "queued"]);
+      assert.strictEqual(queued.status, "done");
+    });
+
+    it("starts anew for a process spawned right after reset()", async () => {
+      await passLimit();
+
+      Scheduler.reset();
+      log = [];
+      ["a", "b", "c"].forEach((name) => Scheduler.spawn(worker, [name, 3]));
+
+      await runLoop();
+
+      assert.deepStrictEqual(log, ["a", "b"]);
+
+      await waitUntil(() => log.length > 2);
+
+      assert.deepStrictEqual(log, ["a", "b", "c"]);
     });
   });
 
@@ -13390,6 +13889,261 @@ describe("Scheduler", () => {
     it("is true while start() runs its process, and false after it", () => {
       assert.isTrue(Scheduler.start(pausable(busyReader), []));
       assert.isFalse(Scheduler.isBusy());
+    });
+  });
+
+  describe("spawnDescribed()", () => {
+    const erlang = Type.atom("erlang");
+    const normal = Type.atom("normal");
+
+    const applyEntry = (name, ...args) => ({
+      type: "apply",
+      module: erlang,
+      name: Type.atom(name),
+      args: Type.list(args),
+    });
+
+    const entry = applyEntry("self");
+
+    const funEntry = (callable) => ({
+      type: "fun",
+      fun: syncFunFixture([], callable),
+    });
+
+    const integerMap = (values) =>
+      new Map(
+        Object.entries(values).map(([name, value]) => [
+          name,
+          Type.integer(value),
+        ]),
+      );
+
+    afterEach(() => {
+      ERTS.pageOrigin = null;
+      ERTS.systemFlags.reset();
+    });
+
+    it("returns the PID of a queued process that gets the next number", () => {
+      const pid1 = Scheduler.spawnDescribed(entry);
+      const pid2 = Scheduler.spawnDescribed(entry);
+
+      assert.deepStrictEqual(pid1, clientPid(3));
+      assert.deepStrictEqual(pid2, clientPid(4));
+      assert.strictEqual(Scheduler.lookup(pid1).status, "runnable");
+      assert.isTrue(Scheduler.lookup(pid1).isQueued);
+    });
+
+    it("runs a fun", () => {
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(funEntry(() => Type.atom("my_result"))),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.result, Type.atom("my_result"));
+    });
+
+    it("applies a function to its args", () => {
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(
+          applyEntry("+", Type.integer(1), Type.integer(2)),
+        ),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.result, Type.integer(3));
+    });
+
+    it("starts the process here with the worker pool when no other slot is set", () => {
+      const originalScheduler = ERTS.scheduler;
+      ERTS.scheduler = Scheduler;
+      ERTS.threads = Threads;
+
+      try {
+        const pid = Scheduler.spawnDescribed(entry);
+
+        assert.deepStrictEqual(pid, clientPid(3));
+        assert.strictEqual(Scheduler.lookup(pid).status, "runnable");
+      } finally {
+        ERTS.scheduler = originalScheduler;
+        ERTS.threads = null;
+      }
+    });
+
+    it("gives the process the group leader and the origin of its parent", () => {
+      const origin = {epoch: 1, actorKeyChanges: 0};
+      ERTS.pageOrigin = () => origin;
+      Scheduler.current().groupLeader = clientPid(100);
+
+      const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+      assert.deepStrictEqual(process.groupLeader, clientPid(100));
+      assert.strictEqual(process.origin, origin);
+    });
+
+    it("gives the process no flags, links or monitors by default", () => {
+      const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+      assert.isNull(process.flags);
+      assert.isNull(process.links);
+      assert.isNull(process.monitoredBy);
+    });
+
+    it("gives the process the changed defaults of the flags", () => {
+      ERTS.systemFlags.setProcessDefault("min_heap_size", Type.integer(1));
+
+      const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+      assert.deepStrictEqual(process.flags, integerMap({min_heap_size: 1}));
+    });
+
+    it("puts the given flags over the changed defaults", () => {
+      ERTS.systemFlags.setProcessDefault("min_heap_size", Type.integer(1));
+      ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(2));
+
+      const flags = integerMap({min_heap_size: 3, min_bin_vheap_size: 4});
+
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(entry, {flags: flags}),
+      );
+
+      assert.deepStrictEqual(
+        process.flags,
+        integerMap({
+          min_heap_size: 3,
+          fullsweep_after: 2,
+          min_bin_vheap_size: 4,
+        }),
+      );
+
+      // The caller's map isn't the process's.
+      assert.strictEqual(flags.size, 2);
+
+      assert.deepStrictEqual(
+        ERTS.systemFlags.processDefault("min_heap_size"),
+        Type.integer(1),
+      );
+    });
+
+    for (const isPriority of [false, true]) {
+      it(`links the process to its parent before it runs, with the priority option ${isPriority ? "on" : "off"}`, () => {
+        const parent = Scheduler.current();
+
+        const pid = Scheduler.spawnDescribed(entry, {
+          link: {isPriority: isPriority},
+        });
+
+        assert.deepStrictEqual(
+          [...parent.links.values()],
+          [{pid: pid, priority: isPriority, unlinkId: null, relinkedId: null}],
+        );
+
+        assert.deepStrictEqual(
+          [...Scheduler.lookup(pid).links.values()],
+          [
+            {
+              pid: parent.pid,
+              priority: false,
+              unlinkId: null,
+              relinkedId: null,
+            },
+          ],
+        );
+      });
+    }
+
+    it("monitors the process before it runs, with the given options", () => {
+      const parent = Scheduler.current();
+      const ref = ERTS.uniqueReference();
+      const tag = Type.atom("my_tag");
+
+      const pid = Scheduler.spawnDescribed(entry, {
+        monitor: {ref: ref, options: {tag: tag}},
+      });
+
+      assert.strictEqual(Scheduler.lookup(pid).monitoredBy.size, 1);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(parent.mailbox.toArray(), [
+        Type.tuple([tag, ref, Type.atom("process"), pid, normal]),
+      ]);
+    });
+
+    it("links and monitors a process together", () => {
+      const parent = Scheduler.current();
+      parent.trapExit = true;
+      const ref = ERTS.uniqueReference();
+
+      const pid = Scheduler.spawnDescribed(entry, {
+        link: {isPriority: false},
+        monitor: {ref: ref, options: {}},
+      });
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(parent.mailbox.toArray(), [
+        Type.tuple([Type.atom("EXIT"), pid, normal]),
+        Type.tuple([Type.atom("DOWN"), ref, Type.atom("process"), pid, normal]),
+      ]);
+    });
+
+    describe("start marker", () => {
+      const originalStartMarker = Scheduler.startMarker;
+
+      afterEach(() => {
+        Scheduler.startMarker = originalStartMarker;
+      });
+
+      it("puts the start marker of the entry on the stack before the process runs", () => {
+        const marker = (stack) => stack.pop();
+        const startMarker = sinon.stub().returns(marker);
+        Scheduler.startMarker = startMarker;
+
+        const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+        sinon.assert.calledOnceWithExactly(startMarker, entry);
+        assert.strictEqual(process.stack.length, 2);
+        assert.strictEqual(process.stack[1], marker);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+      });
+
+      it("puts nothing on the stack for an entry without a start marker", () => {
+        Scheduler.startMarker = () => undefined;
+
+        const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+
+        assert.strictEqual(process.stack.length, 1);
+      });
+
+      it("makes no process when the start marker's search fails", () => {
+        const error = new RangeError("my message");
+        Scheduler.startMarker = sinon.stub().throws(error);
+        const count = Scheduler.processTable.size;
+
+        assert.throws(
+          () => Scheduler.spawnDescribed(entry),
+          RangeError,
+          "my message",
+        );
+
+        assert.strictEqual(Scheduler.processTable.size, count);
+      });
+
+      it("runs the process on a page without the code loader's script", () => {
+        Scheduler.startMarker = null;
+
+        const process = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+        assert.strictEqual(process.stack.length, 1);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+      });
     });
   });
 

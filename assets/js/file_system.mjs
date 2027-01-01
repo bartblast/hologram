@@ -422,9 +422,11 @@ export default class FileSystem {
 
       await handle.checkFolder?.();
 
-      ERTS.workingDirectory = `/${names.join("/")}`;
+      const newPath = `/${names.join("/")}`;
+      ERTS.workingDirectoryChangeHook?.(newPath);
+      ERTS.workingDirectory = newPath;
 
-      return Type.charlist(ERTS.workingDirectory);
+      return Type.charlist(newPath);
     });
   }
 

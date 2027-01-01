@@ -359,6 +359,7 @@ defmodule HologramTest do
       assert env() == :test
     end
 
+    @tag timeout: 120_000
     test "returns the build env on a node started without Mix or the release script, ignoring MIX_ENV",
          %{build_env_path: build_env_path} do
       File.write!(build_env_path, "prod")
@@ -366,6 +367,7 @@ defmodule HologramTest do
       assert call_on_peer_without_mix([{~c"MIX_ENV", ~c"dev"}]) == {:ok, :prod}
     end
 
+    @tag timeout: 120_000
     test "raises on a node started without Mix or the release script when the app was built as test",
          %{build_env_path: build_env_path} do
       File.write!(build_env_path, "test")
@@ -374,6 +376,7 @@ defmodule HologramTest do
       assert message =~ "built in the test env, which runs only with"
     end
 
+    @tag timeout: 120_000
     test "raises on a node started without Mix or the release script when the build env was never recorded",
          %{build_env_path: build_env_path} do
       File.rm(build_env_path)
@@ -383,6 +386,7 @@ defmodule HologramTest do
       assert message =~ "Set the HOLOGRAM_ENV environment variable"
     end
 
+    @tag timeout: 120_000
     test "returns HOLOGRAM_ENV on a node started without Mix or the release script", %{
       build_env_path: build_env_path
     } do
@@ -391,6 +395,7 @@ defmodule HologramTest do
       assert call_on_peer_without_mix([{~c"HOLOGRAM_ENV", ~c"prod"}]) == {:ok, :prod}
     end
 
+    @tag timeout: 120_000
     test "raises on a node started without Mix or the release script when Hologram's priv dir can't be found" do
       hologram_ebin_dir = module_ebin_dir(Hologram)
 
@@ -480,6 +485,7 @@ defmodule HologramTest do
       end
     end
 
+    @tag timeout: 120_000
     test "is false on a node started without Mix" do
       assert call_on_peer_without_mix([], &Function.identity/1, :mix_project?) == {:ok, false}
     end
@@ -609,6 +615,9 @@ defmodule HologramTest do
   # Calls the given Hologram function (env/0 by default) on a fresh node with this node's code
   # path minus Mix's, the way a :peer node or a bare `erl` boot runs, with the given OS env vars
   # set and the code path passed through map_code_path.
+  #
+  # The boot and the two calls can take up to 105 seconds, more than the default 60 a test has, so
+  # each test that uses this needs a longer timeout.
   defp call_on_peer_without_mix(env_vars, map_code_path \\ &Function.identity/1, fun \\ :env) do
     mix_ebin_dir = module_ebin_dir(Mix)
 
@@ -617,23 +626,17 @@ defmodule HologramTest do
       |> Enum.reject(&(to_string(&1) == mix_ebin_dir))
       |> map_code_path.()
 
-    {:ok, peer, _node} =
-      :peer.start_link(%{
-        args: Enum.flat_map(code_path, &[~c"-pa", &1]),
-        connection: :standard_io,
-        env: env_vars,
-        wait_boot: 45_000
-      })
+    peer_opts = [args: Enum.flat_map(code_path, &[~c"-pa", &1]), env: env_vars]
 
-    try do
-      false = :peer.call(peer, Code, :ensure_loaded?, [Mix])
+    with_peer(peer_opts, fn call ->
+      try do
+        false = call.(Code, :ensure_loaded?, [Mix])
 
-      {:ok, :peer.call(peer, Hologram, fun, [])}
-    rescue
-      error in RuntimeError -> {:raised, error.message}
-    after
-      :peer.stop(peer)
-    end
+        {:ok, call.(Hologram, fun, [])}
+      rescue
+        error in RuntimeError -> {:raised, error.message}
+      end
+    end)
   end
 
   defp module_ebin_dir(module) do
