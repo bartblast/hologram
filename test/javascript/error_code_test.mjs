@@ -11,9 +11,11 @@ import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import ProcessExit from "../../assets/js/errors/process_exit.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import ScriptEvaluator from "../../assets/js/script_evaluator.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
 import Type from "../../assets/js/type.mjs";
+import WaitingCall from "../../assets/js/erts/waiting_call.mjs";
 import scriptDeps from "../../assets/js/script_deps.mjs";
 
 defineRuntimeGlobals();
@@ -27,6 +29,7 @@ const WARNING =
 describe("ErrorCode", () => {
   // Global module proxies, which the tests define themselves.
   const PROXY_NAMES = [
+    "Elixir_ErlangError",
     "Elixir_Exception",
     "Elixir_MyException",
     "Elixir_MyModule",
@@ -133,6 +136,12 @@ describe("ErrorCode", () => {
       assert.isTrue(ErrorCode.define());
 
       sinon.assert.calledOnceWithExactly(defineFunctions, scriptDeps());
+
+      // The scheduler tells a WaitingCall by its class, so the bundle needs the same one.
+      assert.strictEqual(
+        defineFunctions.firstCall.args[0].WaitingCall,
+        WaitingCall,
+      );
       assert.notProperty(globalThis.Hologram, "pendingErrorCode");
       assert.equal(ErrorCode.status, "defined");
       assert.isEmpty(requests);
@@ -582,6 +591,42 @@ describe("ErrorCode", () => {
           cantCall("MyModule.my_fun/1"),
         );
       });
+    });
+
+    it("passes canWait on from the scheduler's block of ErlangError.normalize/2", async () => {
+      ErrorCode.defineStubs({"Elixir.ErlangError": ["normalize/2"]});
+
+      const port = sinon.fake(
+        () =>
+          new WaitingCall(
+            (scheduler) =>
+              scheduler.awaitPromise(
+                Promise.resolve(1),
+                scheduler.state.stack.pop(),
+              ),
+            (result) => Type.tuple([result]),
+          ),
+      );
+
+      defineFunctions.callsFake(() => {
+        globalThis.Elixir_ErlangError["normalize/2"] = port;
+      });
+
+      const args = [Type.atom("my_reason"), Type.list()];
+
+      const result = await Scheduler.start(
+        {
+          entry: () => {
+            args.forEach((arg, index) => (Scheduler.state.x[index] = arg));
+            return Scheduler.normalizeError;
+          },
+        },
+        [],
+      );
+
+      assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+      sinon.assert.calledOnceWithExactly(port, ...args, true);
+      sinon.assert.calledOnce(defineFunctions);
     });
 
     describe("called from pausable code", () => {

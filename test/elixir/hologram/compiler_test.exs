@@ -7814,7 +7814,7 @@ defmodule Hologram.CompilerTest do
 
       expected_end =
         normalize_newlines("""
-        ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+        ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type, WaitingCall: deps.WaitingCall});
         ErrorPorts.define();
         };\
         """)
@@ -8067,9 +8067,12 @@ defmodule Hologram.CompilerTest do
       [_full_match, destructured] =
         Regex.run(~r/const \{(.*?)\} = deps;/s, build_data_model_js(""))
 
-      # Only the regex engine's script takes Inspector, see build_regex_engine_js/1.
+      assert ["WaitingCall"] in runtime_deps
+
+      # Only the regex engine's script takes Inspector, and only the error bundle takes WaitingCall, see
+      # build_regex_engine_js/1 and build_error_bundle_js/4.
       assert Regex.scan(~r/(\w+),/, destructured, capture: :all_but_first) ==
-               List.delete(runtime_deps, ["Inspector"])
+               runtime_deps -- [["Inspector"], ["WaitingCall"]]
     end
   end
 

@@ -511,7 +511,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     # the caller keeps is there after the wait. The callbacks get their message from another process.
     @callbacks_source """
     -module(pausable_execution_test_callbacks).
-    -export([replace/4, format/2, format_error/1, frames/1, trace/1]).
+    -export([replace/4, format/2, format_error/1, format_error/2, frames/1, inspect_atom/2, io_lib_format/2, normalize/3, trace/1]).
 
     replace(direct, S, P, X) -> R = 'Elixir.String':replace(S, P, waits(X)), {R, S, X};
     replace(tail, S, P, X) -> 'Elixir.String':replace(S, P, waits(X));
@@ -537,6 +537,54 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     format_error({text, X}) -> wait(X);
     format_error({raise, X}) -> error(wait(X)).
 
+    inspect_atom(direct, X) -> R = 'Elixir.Macro':inspect_atom(literal, 'a b', escape(X)), {R, X};
+    inspect_atom(tail, X) -> 'Elixir.Macro':inspect_atom(literal, 'a b', escape(X));
+    inspect_atom(apply, X) -> R = apply(id('Elixir.Macro'), inspect_atom, [key, 'a b', escape(X)]), {R, X};
+    inspect_atom(apply_tail, X) -> apply(id('Elixir.Macro'), inspect_atom, [key, 'a b', escape(X)]);
+    inspect_atom(capture, X) -> F = id(fun 'Elixir.Macro':inspect_atom/3), R = F(remote_call, 'a b', escape(X)), {R, X};
+    inspect_atom(capture_tail, X) -> F = id(fun 'Elixir.Macro':inspect_atom/3), F(remote_call, 'a b', escape(X));
+    inspect_atom(caught, X) ->
+      try 'Elixir.Macro':inspect_atom(literal, 'a b', escape(X)) of R -> {R, X}
+      catch C:E -> {caught, C, E, X}
+      end.
+
+    escape({not_a_function, X}) -> [{escape, X}];
+    escape(X) -> [{escape, fun(Name, Char) -> outcome(X, [Name, Char]) end}].
+
+    normalize(direct, Reason, X) -> R = 'Elixir.ErlangError':normalize(Reason, stack(X)), {R, X};
+    normalize(tail, Reason, X) -> 'Elixir.ErlangError':normalize(Reason, stack(X));
+    normalize(apply, Reason, X) -> R = apply(id('Elixir.ErlangError'), normalize, [Reason, stack(X)]), {R, X};
+    normalize(apply_tail, Reason, X) -> apply(id('Elixir.ErlangError'), normalize, [Reason, stack(X)]);
+    normalize(capture, Reason, X) -> F = id(fun 'Elixir.ErlangError':normalize/2), R = F(Reason, stack(X)), {R, X};
+    normalize(capture_tail, Reason, X) -> F = id(fun 'Elixir.ErlangError':normalize/2), F(Reason, stack(X));
+    normalize(caught, Reason, X) ->
+      try 'Elixir.ErlangError':normalize(Reason, stack(X)) of R -> {R, X}
+      catch C:E -> {caught, C, E, X}
+      end.
+
+    stack(X) -> [{my_module, my_fun, [1, 2], opts(X)}].
+
+    opts({map, X}) -> maps:from_list(opts(X));
+    opts({improper, X}) -> opts(X) ++ 5;
+    opts(X) -> [{error_info, \#{module => pausable_execution_test_callbacks, cause => X}}].
+
+    format_error(_Reason, [{_, _, _, [{error_info, \#{cause := X}}]} | _]) ->
+      outcome(X, \#{2 => <<"two">>}).
+
+    outcome(value, Value) -> wait(Value);
+    outcome(throws, _) -> throw(wait(oops));
+    outcome(throws_now, _) -> throw(oops);
+    outcome(bad_reason, _) -> wait(\#{1 => <<"one">>, reason => not_text});
+    outcome(bad_reason_now, _) -> \#{1 => <<"one">>, reason => not_text};
+    outcome({value, Value}, _) -> wait(Value);
+    outcome({Class, Reason}, _) -> erlang:raise(Class, wait(Reason), []).
+
+    io_lib_format(direct, Order) -> R = io_lib:format("~Kp", [order(Order), \#{1 => 1, 2 => 2}]), {lists:flatten(R), Order};
+    io_lib_format(tail, Order) -> io_lib:format("~Kp", [order(Order), \#{1 => 1, 2 => 2}]).
+
+    order(up) -> fun(A, B) -> wait(A =< B) end;
+    order(down) -> fun(A, B) -> wait(A >= B) end.
+
     waits(X) -> fun(Match) -> <<Match/binary, (wait(X))/binary>> end.
 
     wait(X) ->
@@ -555,22 +603,39 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     frames_of(replace) -> R = 'Elixir.String':replace(<<"ab">>, <<"b">>, waits(<<"x">>)), {R};
     frames_of(replace_tail) -> 'Elixir.String':replace(<<"ab">>, <<"b">>, waits(<<"x">>));
     frames_of(format) -> R = file:format_error({1, pausable_execution_test_callbacks, {text, "x"}}), {R};
-    frames_of(format_tail) -> file:format_error({1, pausable_execution_test_callbacks, {text, "x"}}).
+    frames_of(format_tail) -> file:format_error({1, pausable_execution_test_callbacks, {text, "x"}});
+    frames_of(inspect_atom) -> R = 'Elixir.Macro':inspect_atom(literal, 'a b', escape({value, <<"x">>})), {R};
+    frames_of(inspect_atom_tail) -> 'Elixir.Macro':inspect_atom(literal, 'a b', escape({value, <<"x">>}));
+    frames_of(normalize) -> R = 'Elixir.ErlangError':normalize(badarg, stack(value)), {R};
+    frames_of(normalize_tail) -> 'Elixir.ErlangError':normalize(badarg, stack(value)).
 
     trace(Kind) ->
       try traced(Kind)
-      catch error:oops:St ->
-        [{M, F, A} || {M, F, A, _} <- St, lists:member(M, ['Elixir.String', file, pausable_execution_test_callbacks])]
+      catch _:_:St ->
+        [{M, F, arity(A)} || {M, F, A, _} <- St, lists:member(M, ['Elixir.ErlangError', 'Elixir.Keyword', 'Elixir.Macro', 'Elixir.String', file, pausable_execution_test_callbacks])]
       end.
+
+    arity(Args) when is_list(Args) -> length(Args);
+    arity(Arity) -> Arity.
 
     traced(Kind) -> R = traced_in(Kind), {R}.
 
+    traced_in({normalize, X}) -> R = 'Elixir.ErlangError':normalize(badarg, stack(X)), {R};
+    traced_in({plain_normalize, X}) ->
+      R = bytecode_runner_js:call_plain(fun() -> Y = 'Elixir.ErlangError':normalize(badarg, stack(X)), {Y} end),
+      {R};
     traced_in(replace) -> R = 'Elixir.String':replace(<<"ab">>, <<"b">>, raises()), {R};
     traced_in(replace_tail) -> 'Elixir.String':replace(<<"ab">>, <<"b">>, raises());
     traced_in(replace_apply_tail) -> apply(id('Elixir.String'), replace, [<<"ab">>, <<"b">>, raises()]);
     traced_in(format) -> R = file:format_error({1, pausable_execution_test_callbacks, {raise, oops}}), {R};
     traced_in(format_tail) -> file:format_error({1, pausable_execution_test_callbacks, {raise, oops}});
-    traced_in(format_apply_tail) -> apply(id(file), format_error, [{1, pausable_execution_test_callbacks, {raise, oops}}]).
+    traced_in(format_apply_tail) -> apply(id(file), format_error, [{1, pausable_execution_test_callbacks, {raise, oops}}]);
+    traced_in(inspect_atom) -> R = 'Elixir.Macro':inspect_atom(literal, 'a b', escape(throws)), {R};
+    traced_in(inspect_atom_tail) -> 'Elixir.Macro':inspect_atom(literal, 'a b', escape(throws));
+    traced_in(inspect_atom_apply_tail) -> apply(id('Elixir.Macro'), inspect_atom, [literal, 'a b', escape(throws)]);
+    traced_in(normalize) -> R = 'Elixir.ErlangError':normalize(badarg, stack(throws)), {R};
+    traced_in(normalize_tail) -> 'Elixir.ErlangError':normalize(badarg, stack(throws));
+    traced_in(normalize_apply_tail) -> apply(id('Elixir.ErlangError'), normalize, [badarg, stack(throws)]).
 
     raises() -> fun(_) -> error(wait(oops)) end.
     """
@@ -649,6 +714,105 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       assert_waits_like_beam(calls, tmp_dir)
     end
 
+    # The ports of the runtime are in the runner, so only what they call is compiled with the module.
+    defp elixir_port_opts(extra_opts) do
+      hand_port_opts([:erlang, :lists, :unicode], string_chars_modules(), extra_opts)
+    end
+
+    defp assert_elixir_port_waits_like_beam(calls, tmp_dir) do
+      binary = compile_erlang(@callbacks_source)
+      expected = run_beam(binary, calls)
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, elixir_port_opts(stacktraces: stacktraces?)) ==
+                 expected
+      end
+
+      expected
+    end
+
+    test "Macro.inspect_atom/3", %{tmp_dir: tmp_dir} do
+      calls = for form <- @forms, do: {:inspect_atom, [form, {:value, "x"}]}
+      expected = assert_elixir_port_waits_like_beam(calls, tmp_dir)
+
+      assert hd(expected) == {:ok, {~s':"x"', {:value, "x"}}}
+    end
+
+    test "Macro.inspect_atom/3, when the callback raises, throws, exits, gives no text or isn't one",
+         %{tmp_dir: tmp_dir} do
+      calls =
+        for outcome <- [
+              error: :oops,
+              throw: :oops,
+              exit: :oops,
+              value: :not_text,
+              not_a_function: :abc
+            ],
+            do: {:inspect_atom, [:caught, outcome]}
+
+      assert [{:ok, {:caught, :error, :oops, _outcome}} | _rest] =
+               assert_elixir_port_waits_like_beam(calls, tmp_dir)
+    end
+
+    test "ErlangError.normalize/2", %{tmp_dir: tmp_dir} do
+      calls =
+        for form <- @forms, reason <- [:badarg, :system_limit, :my_reason] do
+          {:normalize, [form, reason, :value]}
+        end
+
+      expected = assert_elixir_port_waits_like_beam(calls, tmp_dir)
+
+      assert {:ok, {%ArgumentError{message: message}, :value}} = hd(expected)
+      assert message =~ "2nd argument: two"
+    end
+
+    test "ErlangError.normalize/2, when the formatter raises, throws, exits or gives no map", %{
+      tmp_dir: tmp_dir
+    } do
+      calls =
+        for outcome <- [error: :oops, throw: :oops, exit: :oops, value: [1]],
+            reason <- [:badarg, :my_reason] do
+          {:normalize, [:caught, reason, outcome]}
+        end
+
+      expected = assert_elixir_port_waits_like_beam(calls, tmp_dir)
+
+      assert {:ok, {%ArgumentError{message: "argument error"}, {:error, :oops}}} = hd(expected)
+      assert {:ok, {:caught, :throw, :oops, _outcome}} = Enum.at(expected, 2)
+    end
+
+    # A compiled function, so the function that orders the keys can wait in it.
+    test ":io_lib.format/2 with a function for ~K", %{tmp_dir: tmp_dir} do
+      calls =
+        for form <- [:direct, :tail], order <- [:up, :down], do: {:io_lib_format, [form, order]}
+
+      binary = compile_erlang(@callbacks_source)
+      expected = run_beam(binary, calls)
+
+      assert Enum.take(expected, 2) == [
+               {:ok, {~c"\#{1 => 1,2 => 2}", :up}},
+               {:ok, {~c"\#{2 => 2,1 => 1}", :down}}
+             ]
+
+      erlang_modules = [
+        :epp,
+        :erlang,
+        :io_lib,
+        :io_lib_format,
+        :io_lib_pretty,
+        :lists,
+        :maps,
+        :string,
+        :unicode,
+        :unicode_util
+      ]
+
+      for stacktraces? <- [false, true] do
+        opts = hand_port_opts(erlang_modules, [], stacktraces: stacktraces?)
+        assert run_js(binary, calls, tmp_dir, opts) == expected
+      end
+    end
+
     test "the stacktrace of an error of the callback", %{tmp_dir: tmp_dir} do
       kinds = [
         :replace,
@@ -670,6 +834,88 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       assert run_js(binary, calls, tmp_dir, callbacks_opts(stacktraces: true)) == expected
     end
 
+    test "the stacktrace of a throw of the callback, in the ports of Elixir modules",
+         %{tmp_dir: tmp_dir} do
+      kinds = [
+        :inspect_atom,
+        :inspect_atom_tail,
+        :inspect_atom_apply_tail,
+        :normalize,
+        :normalize_tail,
+        :normalize_apply_tail
+      ]
+
+      binary = compile_erlang(@callbacks_source)
+      calls = for kind <- kinds, do: {:trace, [kind]}
+      expected = run_beam(binary, calls)
+
+      assert {:ok, trace} = Enum.at(expected, 4)
+      assert {ErlangError, :normalize, 2} in trace
+      refute {@callbacks_module, :traced_in, 1} in trace
+
+      assert run_js(binary, calls, tmp_dir, elixir_port_opts(stacktraces: true)) == expected
+    end
+
+    # A plain call is one that code which can't wait makes. Only the runner has a function for that.
+    test "the stacktrace of an error in ErlangError.normalize/2, in a plain call too",
+         %{tmp_dir: tmp_dir} do
+      causes = [
+        :bad_reason,
+        :throws_now,
+        {:improper, :throws_now},
+        {:map, :throws_now}
+      ]
+
+      binary = compile_erlang(@callbacks_source)
+      expected = run_beam(binary, for(cause <- causes, do: {:trace, [{:normalize, cause}]}))
+
+      assert [
+               [{ErlangError, :normalize, 2} | _rest_1],
+               [
+                 {@callbacks_module, :outcome, 2},
+                 {ErlangError, :error_info, 3},
+                 {ErlangError, :normalize, 2} | _rest_2
+               ],
+               [
+                 {Keyword, :delete_key, 2},
+                 {Keyword, :put, 3},
+                 {ErlangError, :error_info, 3},
+                 {ErlangError, :normalize, 2} | _rest_3
+               ],
+               [
+                 {Keyword, :put, 3},
+                 {ErlangError, :error_info, 3},
+                 {ErlangError, :normalize, 2} | _rest_4
+               ]
+             ] = for({:ok, trace} <- expected, do: trace)
+
+      setup_js = ported_functions_js() <> call_plain_js()
+      opts = elixir_port_opts(setup_js: setup_js, stacktraces: true)
+
+      calls = for cause <- causes, do: {:trace, [{:normalize, cause}]}
+      assert run_js(binary, calls, tmp_dir, opts) == expected
+
+      plain_causes = [:bad_reason_now | tl(causes)]
+      plain_calls = for cause <- plain_causes, do: {:trace, [{:plain_normalize, cause}]}
+      plain_results = run_js(binary, plain_calls, tmp_dir, opts)
+
+      assert Enum.map(plain_results, &port_frames/1) == Enum.map(expected, &port_frames/1)
+    end
+
+    # The frames down to the port's own.
+    defp port_frames({:ok, trace}) do
+      own_index = Enum.find_index(trace, &(&1 == {ErlangError, :normalize, 2}))
+      Enum.take(trace, own_index + 1)
+    end
+
+    defp call_plain_js do
+      """
+      Interpreter.defineErlangFunction("bytecode_runner_js", "call_plain", 1, (fun) =>
+        Interpreter.callAnonymousFunctionSync(fun, [], "call_plain"),
+      );
+      """
+    end
+
     # The frames of the module after the call: one the port's block forgot to take away would be
     # there too, and one it took away by mistake would be missing.
     test "the call stack is as before after the call", %{tmp_dir: tmp_dir} do
@@ -677,6 +923,22 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       setup_js = ported_functions_js() <> frames_js(@callbacks_module)
       opts = callbacks_opts(setup_js: setup_js, stacktraces: true)
+
+      results = run_js(compile_erlang(@callbacks_source), calls, tmp_dir, opts)
+
+      for result <- results do
+        assert {:ok, {_result, [frames: _line]}} = result
+      end
+    end
+
+    test "the call stack is as before after the call, in the ports of Elixir modules",
+         %{tmp_dir: tmp_dir} do
+      calls =
+        for kind <- [:inspect_atom, :inspect_atom_tail, :normalize, :normalize_tail],
+            do: {:frames, [kind]}
+
+      setup_js = ported_functions_js() <> frames_js(@callbacks_module)
+      opts = elixir_port_opts(setup_js: setup_js, stacktraces: true)
 
       results = run_js(compile_erlang(@callbacks_source), calls, tmp_dir, opts)
 

@@ -149,7 +149,8 @@ defmodule Hologram.Compiler do
 
   # The runtime's classes that the code of every script besides the runtime is defined with (see
   # render_script_deps/1). The keys of what scriptDeps() in assets/js/script_deps.mjs returns, without
-  # Inspector, which only the regex engine's script takes (see build_regex_engine_js/1).
+  # Inspector, which only the regex engine's script takes (see build_regex_engine_js/1), and
+  # WaitingCall, which only the error bundle takes (see build_error_bundle_js/4).
   @script_deps ~w(
     Bitstring
     ERTS
@@ -1137,7 +1138,7 @@ defmodule Hologram.Compiler do
     globalThis.Hologram.pendingErrorCode = (deps) => {
       #{render_script_deps(2)}#{defs}
 
-    ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+    ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type, WaitingCall: deps.WaitingCall});
     ErrorPorts.define();
     };\
     """

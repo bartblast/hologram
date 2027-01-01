@@ -2067,6 +2067,22 @@ export default class Interpreter {
     return context;
   }
 
+  // Calls callable and returns its result, with the given frame on the call stack during the call. It's
+  // for a port, which has one frame, to show also another function that runs there on the server, like
+  // a private one.
+  static withFrame(frame, callable) {
+    if (!globalThis.Hologram.config.stacktraces) return callable();
+
+    // A copy, since each call has its own line and hidden flag.
+    CallStack.push({...frame});
+
+    try {
+      return callable();
+    } finally {
+      CallStack.pop();
+    }
+  }
+
   // Calls callable and returns its result. The error raised when code in it tries to wait and can't
   // names the place, like "the template of MyApp.HomePage" (see raiseCantWaitHereError()). The place is
   // given as a function that builds the text, so it costs nothing until then, or as null for code that

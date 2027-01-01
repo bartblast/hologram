@@ -1594,12 +1594,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a call to a hand port with a scheduler's block ends the block and enters the scheduler's" do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
+            {{ErlangError, :normalize, 2}, "normalizeError"},
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
             {{IO, :inspect, 3}, "inspect3"},
             {{IO, :warn, 1}, "warn1"},
             {{IO, :warn, 2}, "warn2"},
             {{IO, :warn_once, 3}, "warnOnce"},
+            {{Macro, :inspect_atom, 3}, "inspectAtom"},
             {{Task, :await, 1}, "awaitTask"}
           ] do
         {module, name, arity} = mfa
@@ -1629,12 +1631,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for {mfa, block} <- [
             {{:elixir_erl_pass, :no_parens_remote, 2}, "noParensRemote"},
             {{:file, :format_error, 1}, "formatFileError"},
+            {{ErlangError, :normalize, 2}, "normalizeError"},
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
             {{IO, :inspect, 3}, "inspect3"},
             {{IO, :warn, 1}, "warn1"},
             {{IO, :warn, 2}, "warn2"},
             {{IO, :warn_once, 3}, "warnOnce"},
+            {{Macro, :inspect_atom, 3}, "inspectAtom"},
             {{String, :replace, 3}, "replaceString"},
             {{Task, :await, 1}, "awaitTask"}
           ],
@@ -1680,6 +1684,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 3, {:extfunc, IO, :inspect, 3}},
             {:call_ext, 2, {:extfunc, IO, :warn, 2}},
             {:call_ext_only, 2, {:extfunc, IO, :warn, 2}},
+            {:call_ext, 3, {:extfunc, Macro, :inspect_atom, 3}},
+            {:call_ext_only, 3, {:extfunc, Macro, :inspect_atom, 3}},
+            {:call_ext, 2, {:extfunc, ErlangError, :normalize, 2}},
+            {:call_ext_only, 2, {:extfunc, ErlangError, :normalize, 2}},
             {:call_ext, 3, {:extfunc, String, :replace, 3}},
             {:call_ext_only, 3, {:extfunc, String, :replace, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},

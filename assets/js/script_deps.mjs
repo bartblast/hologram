@@ -10,11 +10,12 @@ import Interpreter from "./interpreter.mjs";
 import MemoryStorage from "./memory_storage.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
+import WaitingCall from "./erts/waiting_call.mjs";
 
 // The runtime's classes that the code of every script besides the runtime is defined with (see
-// @script_deps in lib/hologram/compiler.ex), and Inspector, which only the regex engine's script
-// takes. It's a function because these classes import each other, so not all of them are set yet while
-// this module loads.
+// @script_deps in lib/hologram/compiler.ex), Inspector, which only the regex engine's script takes, and
+// WaitingCall, which only the error bundle takes. It's a function because these classes import each
+// other, so not all of them are set yet while this module loads.
 export default function scriptDeps() {
   return {
     Bitstring,
@@ -27,5 +28,6 @@ export default function scriptDeps() {
     MemoryStorage,
     Type,
     Utils,
+    WaitingCall,
   };
 }

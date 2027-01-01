@@ -21183,6 +21183,61 @@ describe("Interpreter", () => {
     assert.deepStrictEqual(result, expected);
   });
 
+  describe("withFrame()", () => {
+    const frame = {
+      module: "MyModule",
+      moduleIsAtom: false,
+      function: "my_fun",
+      arityOrArgs: 2,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+      site: 0,
+    };
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+    });
+
+    it("returns the result, with a copy of the frame on the call stack during the call", () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      const result = Interpreter.withFrame(frame, () => {
+        assert.deepStrictEqual(CallStack.frames(), [frame]);
+        assert.notStrictEqual(CallStack.peek(), frame);
+        return 7;
+      });
+
+      assert.strictEqual(result, 7);
+      assert.deepStrictEqual(CallStack.frames(), []);
+    });
+
+    it("takes the frame away when the call throws", () => {
+      globalThis.Hologram.config.stacktraces = true;
+      const error = new Error("my error");
+
+      assert.throws(
+        () =>
+          Interpreter.withFrame(frame, () => {
+            throw error;
+          }),
+        error,
+      );
+
+      assert.deepStrictEqual(CallStack.frames(), []);
+    });
+
+    it("only makes the call with stacktraces off", () => {
+      globalThis.Hologram.config.stacktraces = false;
+
+      assert.deepStrictEqual(
+        Interpreter.withFrame(frame, () => [...CallStack.frames()]),
+        [],
+      );
+    });
+  });
+
   describe("withNoWaitPlace()", () => {
     const assertPlace = (place) =>
       assertBoxedError(

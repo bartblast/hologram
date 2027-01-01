@@ -22,6 +22,7 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 import {
   callRaw,
   encodeOutcome,
@@ -41,6 +42,7 @@ export const deps = {
   MemoryStorage,
   Type,
   Utils,
+  WaitingCall,
 };
 
 const AVAILABLE_INTERNAL_STATE = Type.atom("available_internal_state");
@@ -805,7 +807,13 @@ export function start({appVersions, config, pausableExecution, pcre2Version}) {
   ERTS.pcre2Version = pcre2Version;
 
   // The page holds all the functions, so there is no error bundle to define these.
-  ErrorPorts.provideDeps({Bitstring, HologramBoxedError, Interpreter, Type});
+  ErrorPorts.provideDeps({
+    Bitstring,
+    HologramBoxedError,
+    Interpreter,
+    Type,
+    WaitingCall,
+  });
   ErrorPorts.define();
 
   PortedFunctions.define();
