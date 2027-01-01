@@ -38,7 +38,7 @@ defmodule HologramFeatureTests.CodeLoadingTest do
 
   # The client can't turn a BEAM file into its code yet, so the server compiles the replacement and
   # the code loader of the page is given the result, by a script that announces itself like a chunk.
-  # TODO: remove it in #2330, which compiles the file on the client.
+  # TODO: remove it in #3297, which compiles the file on the client.
   defp provide_compiled_replacement(session) do
     beam_file = BeamFile.read(Page1.compile_replacement())
 

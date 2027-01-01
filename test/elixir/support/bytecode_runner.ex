@@ -735,7 +735,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   @doc """
   Returns the `:setup_js` that lets the client load the given BEAM binaries at run time. The compiler
-  that turns a BEAM file into JS doesn't run on the client yet (TODO: use it, in #2330), so the files
+  that turns a BEAM file into JS doesn't run on the client yet (TODO: use it, in #3297), so the files
   are compiled here and the code table finds the JS of a file by its bytes. A file that isn't among them
   crashes the call. As the table requires, all the functions of a module are pausable and drop their
   frames. Options:

@@ -857,7 +857,7 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
                run_js(main, [load: [@new, version(1)]], tmp_dir, otp_module_opts([:erlang]))
 
       assert message =~ "not yet ported"
-      assert message =~ "2330"
+      assert message =~ "3297"
     end
   end
 end

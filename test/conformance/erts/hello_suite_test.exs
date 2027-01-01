@@ -4,7 +4,7 @@ defmodule Hologram.Conformance.ERTS.HelloSuiteTest do
   test "hello_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "hello_SUITE"}, tmp_dir,
       failing: [
-        {"reads a source file (#1532), compiles it and loads the code (#2330), which " <>
+        {"reads a source file (#1532), compiles it (#3298) and loads the code (#3297), which " <>
            "the client can't do yet", [:hello]}
       ]
     )

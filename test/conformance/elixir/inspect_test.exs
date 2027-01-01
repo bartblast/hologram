@@ -16,7 +16,7 @@ defmodule Hologram.Conformance.Elixir.InspectTest do
     {"needs a temporary directory, and the client has no files yet (#1532), and past that " <>
        "writes a file, which it can't do yet either (#3180), runs a command, which needs a " <>
        "port, and the client has none, and loads a BEAM file, which it can't do yet either " <>
-       "(#2330)", [{Inspect.NativeRecordTest, :"test basic"}]}
+       "(#3297)", [{Inspect.NativeRecordTest, :"test basic"}]}
   ]
 
   test "inspect_test.exs", %{tmp_dir: tmp_dir} do
