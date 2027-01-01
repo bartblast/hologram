@@ -571,6 +571,22 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert atom_signs({:erl_error, :format_fun, 3}, :erl_eval) == [option_by_name: :qlc_query]
     end
 
+    test "in the function that calls a log handler's formatter" do
+      from = {:hologram_logger, :try_format, 3}
+      args = [:unknown, :unknown]
+
+      assert call_signs(from, :unknown, {:fixed, :format}, args) == []
+
+      # Its own call with a format that prints with the pretty printer.
+      assert call_signs(from, {:fixed, :io_lib}, {:fixed, :format}, [
+               {:fixed, ~c"FORMATTER CRASH: ~0tp"},
+               :unknown
+             ]) == [option: :pretty_print]
+
+      assert call_signs({:hologram_logger, :log, 2}, :unknown, {:fixed, :format}, args) ==
+               [option_by_name: :pretty_print]
+    end
+
     test "in the dispatch of a protocol" do
       from = {MyProtocol, :format, 2}
       args = [:unknown, :unknown]

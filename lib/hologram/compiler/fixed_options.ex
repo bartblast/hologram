@@ -285,6 +285,9 @@ defmodule Hologram.Compiler.FixedOptions do
   #     module of a fun or a stack frame. Code that prints errors reaches them, evaluated code too.
   #   * erl_lint:is_format_function/2 only compares io and io_lib with the module of a call in the code
   #     it checks. Evaluated code reaches it.
+  #   * hologram_logger:try_format/3 calls format/2 of a log handler's formatter with a log event, which
+  #     is no format string. Any chunk that logs has it, so as a sign it would turn the rule off for
+  #     every page. Its own ~p is still one.
   @safe_by_name_callers [
     {Ecto.Type, :format, 1},
     {:erl_error, :format_fun, 2},
@@ -296,6 +299,7 @@ defmodule Hologram.Compiler.FixedOptions do
     {:file_io_server, :invalid_unicode_error, 4},
     {:file_io_server, :io_request, 2},
     {:file_io_server, :put_chars, 3},
+    {:hologram_logger, :try_format, 3},
     {:proc_lib, :"-format_exception/5-fun-0-", 3}
   ]
 
