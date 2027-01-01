@@ -4,15 +4,23 @@ import {
   assert,
   assertBoxedError,
   buildFunctionClauseErrorMsg,
+  clauseFunFixture,
+  contextFixture,
+  defineFunctionFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/function_clause_error_test.exs
+// Always update both together.
 
 const message = (struct) =>
   Bitstring.toText(Elixir_FunctionClauseError["message/1"](struct));
@@ -92,7 +100,7 @@ describe("Elixir_FunctionClauseError", () => {
     const moduleStruct = (module, data = {}) =>
       Type.mapPut(structFixture(data), Type.atom("module"), Type.alias(module));
 
-    it("sets the clauses and the kind from the heads registered for the function", () => {
+    it("sets the clauses and the kind when the function's clauses are known", () => {
       // def my_fun(1, y)
       Interpreter.defineFunctionClauseHeads(
         "MyHeadsModule",
@@ -193,6 +201,114 @@ describe("Elixir_FunctionClauseError", () => {
           term,
           Type.list(),
         ]),
+      );
+    });
+  });
+
+  describe("call with no matching clause", () => {
+    const module =
+      "Hologram.Test.Fixtures.ExJsConsistency.Elixir.FunctionClauseError.Module1";
+
+    const defineFunction = (functionName, arity, clauses) => {
+      defineFunctionFixture(module, functionName, arity, "public", clauses);
+
+      Interpreter.defineFunctionClauseHeads(
+        module,
+        functionName,
+        arity,
+        "public",
+        clauses,
+      );
+    };
+
+    const call = (functionName, args) =>
+      Interpreter.callNamedFunction(
+        Type.alias(module),
+        Type.atom(functionName),
+        Type.list(args),
+        contextFixture(),
+      );
+
+    it("args don't match the pattern", () => {
+      // def my_public_fun(x, 2), do: x + 2
+      defineFunction("my_public_fun", 2, [
+        {
+          params: (_context) => [Type.variablePattern("x"), Type.integer(2)],
+          guards: [],
+          body: (context) => Erlang["+/2"](context.vars.x, Type.integer(2)),
+          blame: {params: ["x", "2"], guards: []},
+        },
+      ]);
+
+      const args = [Type.integer(1), Type.integer(3)];
+
+      assertBoxedError(
+        () => call("my_public_fun", args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(`${module}.my_public_fun/2`, args) +
+          "\nAttempted function clauses (showing 1 out of 1):\n\n    def my_public_fun(x, -2-)\n",
+      );
+    });
+
+    it("guard raises", () => {
+      // def my_guarded_fun(x) when hd(x) === 1, do: :first
+      defineFunction("my_guarded_fun", 1, [
+        {
+          params: (_context) => [Type.variablePattern("x")],
+          // In compiled code a guard that raises only fails its clause.
+          guards: [(_context) => Type.boolean(false)],
+          body: (_context) => Type.atom("first"),
+          blame: {
+            params: ["x"],
+            guards: [
+              {
+                source: "hd(x) === 1",
+                test: (context) =>
+                  Erlang["=:=/2"](
+                    Erlang["hd/1"](context.vars.x),
+                    Type.integer(1),
+                  ),
+              },
+            ],
+          },
+        },
+      ]);
+
+      const args = [Type.list()];
+
+      assertBoxedError(
+        () => call("my_guarded_fun", args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(`${module}.my_guarded_fun/1`, args) +
+          "\nAttempted function clauses (showing 1 out of 1):\n\n    def my_guarded_fun(x) when -hd(x) === 1-\n",
+      );
+    });
+
+    it("anonymous function", () => {
+      // fn
+      //   1 -> :expr_1
+      //   2 -> :expr_2
+      // end
+      const fun = clauseFunFixture(
+        1,
+        [1, 2].map((value) => ({
+          params: (_context) => [Type.integer(value)],
+          guards: [],
+          body: (_context) => Type.atom(`expr_${value}`),
+        })),
+        contextFixture({module}),
+        "-build_fun/0-fun-0-",
+      );
+
+      const args = [Type.integer(9)];
+
+      assertBoxedError(
+        () => Interpreter.callAnonymousFunction(fun, args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(
+          `anonymous fn/1 in ${module}.build_fun/0`,
+          args,
+        ),
       );
     });
   });

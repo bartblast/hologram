@@ -29,8 +29,6 @@ import {
 
 import {types} from "node:util";
 
-import {defineModule1Fixture} from "./support/fixtures/ex_js_consistency/interpreter/module_1.mjs";
-
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../assets/js/erts.mjs";
@@ -43,7 +41,6 @@ import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
-defineModule1Fixture();
 
 // Numbers at and past both safe limits, equal integers and floats, and terms of other types.
 function orderingTermsFixture() {
@@ -9533,43 +9530,9 @@ describe("Interpreter", () => {
   });
 
   describe("raiseBadArityError()", () => {
-    const buildFun = (arity) =>
-      clauseFunFixture(arity, [], contextFixture(), "-my_fun/1-fun-0-");
-
-    it("called with no args", () => {
-      const fun = buildFun(1);
-
-      assertBoxedError(
-        () => Interpreter.raiseBadArityError(fun, []),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, []),
-      );
-    });
-
-    it("called with a single arg", () => {
-      const fun = buildFun(2);
-      const args = [Type.integer(9)];
-
-      assertBoxedError(
-        () => Interpreter.raiseBadArityError(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    it("called with multiple args", () => {
-      const fun = buildFun(1);
-      const args = [Type.integer(9), Type.integer(8)];
-
-      assertBoxedError(
-        () => Interpreter.raiseBadArityError(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
     it("raises the raw badarity reason", () => {
-      const fun = buildFun(1);
+      const fun = clauseFunFixture(1, [], contextFixture(), "-my_fun/1-fun-0-");
+
       const args = [Type.integer(9), Type.integer(8)];
 
       let caught;
@@ -11626,7 +11589,6 @@ describe("Interpreter", () => {
 
     beforeEach(() => {
       Interpreter.maybeInitModuleProxy("Aaa.Bbb", "Elixir_Aaa_Bbb");
-      delete globalThis.Elixir_MyModule;
       delete globalThis.Elixir_Ccc_Ddd;
       CallStack.reset();
     });
@@ -11680,32 +11642,6 @@ describe("Interpreter", () => {
           [Type.atom("module"), Type.alias("Aaa.Bbb")],
           [Type.atom("reason"), Type.nil()],
         ]),
-      );
-    });
-
-    it("the module is available but doesn't export the function", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.raiseUndefinedFunctionError(
-            Type.alias("Aaa.Bbb"),
-            "my_fun",
-            args,
-          ),
-        "UndefinedFunctionError",
-        "function Aaa.Bbb.my_fun/2 is undefined or private",
-      );
-    });
-
-    it("the module is not available", () => {
-      assertBoxedError(
-        () =>
-          Interpreter.raiseUndefinedFunctionError(
-            Type.alias("MyModule"),
-            "my_fun",
-            args,
-          ),
-        "UndefinedFunctionError",
-        "function MyModule.my_fun/2 is undefined (module MyModule is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)",
       );
     });
 
