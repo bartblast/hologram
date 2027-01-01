@@ -72,6 +72,8 @@ describe("Navigation", () => {
     BackForward.pageUrl = null;
 
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
   });
 
   // A page a test shows is never mounted, so what its mount would have taken in is dropped here,
@@ -84,6 +86,7 @@ describe("Navigation", () => {
     LiveReload.requestedPageDigests = new Map();
     MountData.drop();
     PageCode.chunkDigests.clear();
+    PageCode.pageBuild = null;
 
     document.body.replaceChildren();
   });
@@ -725,6 +728,24 @@ describe("Navigation", () => {
         assert.isNull(snapshot.pageDigest);
         assert.equal(snapshot.runtimeDigest, "abc");
         assert.equal(snapshot.dataModelBundleDigest, "def");
+        assert.equal(snapshot.chunksDigest, "ghi");
+      });
+
+      // The page being left came with a navigation from another build than the document's.
+      it("is stamped with the document's chunks digest after a navigation from another build", async () => {
+        const originalChunksDigest = globalThis.Hologram.chunksDigest;
+        globalThis.Hologram.chunksDigest = "ghi";
+
+        PageCode.takePageBuild({buildDigest: "jkl", chunksDigest: "mno"});
+
+        try {
+          await Navigation.loadNewPage("/target", payloadFor("new"));
+        } finally {
+          globalThis.Hologram.chunksDigest = originalChunksDigest;
+        }
+
+        const snapshot = serializeStub.firstCall.args[0];
+
         assert.equal(snapshot.chunksDigest, "ghi");
       });
 

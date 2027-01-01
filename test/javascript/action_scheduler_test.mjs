@@ -14,6 +14,7 @@ import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
+import BackForward from "../../assets/js/back_forward.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
@@ -21,6 +22,7 @@ import JsError from "../../assets/js/errors/js_error.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
+import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
@@ -243,7 +245,7 @@ describe("ActionScheduler", () => {
           action: action1,
           epoch: 0,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: null,
         },
       ]);
@@ -297,7 +299,7 @@ describe("ActionScheduler", () => {
           action: action,
           epoch: 3,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: null,
         },
       ]);
@@ -319,6 +321,225 @@ describe("ActionScheduler", () => {
     });
   });
 
+  describe("dispatchFromProcess()", () => {
+    const actionNamed = (name) =>
+      Type.actionStruct({
+        name: Type.atom(name),
+        params: Type.map(),
+        target: cid1,
+      });
+
+    const action1 = actionNamed("action_1");
+    const action2 = actionNamed("action_2");
+    const action3 = actionNamed("action_3");
+
+    const ranActions = () =>
+      executeActionStub.getCalls().map((call) => call.args);
+
+    const leavePage = () => {
+      PageEpochs.domEpoch = 1;
+      PageEpochs.registryEpoch = 1;
+    };
+
+    let clock,
+      executeActionStub,
+      origin,
+      restorableSnapshotsStub,
+      storeStub,
+      warnStub;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({now: 1_000_000});
+      ActionQueue.entries = [];
+      origin = {epoch: 0, actorKeyChanges: 0};
+
+      executeActionStub = sinon.stub(ActionRunner, "execute");
+
+      restorableSnapshotsStub = sinon
+        .stub(BackForward, "restorableSnapshots")
+        .returns([]);
+
+      storeStub = sinon.stub(ActionScheduler, "storeLeftPageAgain");
+      warnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      ActionQueue.entries = [];
+      PageEpochs.domEpoch = 0;
+      PageEpochs.registryEpoch = 0;
+      clock.restore();
+      sinon.restore();
+    });
+
+    it("runs the action in a timer, not during the call, when the page is there", () => {
+      ActionScheduler.dispatchFromProcess(action1, origin);
+
+      sinon.assert.notCalled(executeActionStub);
+      assert.deepStrictEqual(ActionQueue.entries, []);
+
+      assert.deepStrictEqual(PendingActions.list(0), [
+        {
+          action: action1,
+          actorKeyChanges: 0,
+          dueAt: 1_000_000,
+          needsExactCount: true,
+          origin,
+        },
+      ]);
+
+      clock.next();
+
+      assert.deepStrictEqual(ranActions(), [[action1, 0, 0]]);
+      assert.deepStrictEqual(PendingActions.list(0), []);
+      sinon.assert.notCalled(restorableSnapshotsStub);
+      sinon.assert.notCalled(storeStub);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("runs two actions in the order of the calls, each in a timer of its own", () => {
+      ActionScheduler.dispatchFromProcess(action1, origin);
+      ActionScheduler.dispatchFromProcess(action2, origin);
+      assert.equal(clock.countTimers(), 2);
+
+      clock.next();
+      assert.deepStrictEqual(ranActions(), [[action1, 0, 0]]);
+
+      clock.next();
+
+      assert.deepStrictEqual(ranActions(), [
+        [action1, 0, 0],
+        [action2, 0, 0],
+      ]);
+
+      assert.equal(clock.countTimers(), 0);
+    });
+
+    it("keeps the order of the calls when the timers fire out of order", () => {
+      const callbacks = [];
+      const setTimeoutOfClock = globalThis.setTimeout;
+      globalThis.setTimeout = (callback) => callbacks.push(callback);
+
+      try {
+        ActionScheduler.dispatchFromProcess(action1, origin);
+        ActionScheduler.dispatchFromProcess(action2, origin);
+      } finally {
+        globalThis.setTimeout = setTimeoutOfClock;
+      }
+
+      callbacks[1]();
+      callbacks[0]();
+
+      assert.deepStrictEqual(ranActions(), [
+        [action1, 0, 0],
+        [action2, 0, 0],
+      ]);
+    });
+
+    it("leaves the action on the list of a left page that can be restored, and stores the page again", () => {
+      leavePage();
+      restorableSnapshotsStub.returns([{}]);
+
+      ActionScheduler.dispatchFromProcess(action1, origin);
+
+      assert.deepStrictEqual(
+        PendingActions.list(0).map((entry) => entry.action),
+        [action1],
+      );
+
+      sinon.assert.calledOnceWithExactly(restorableSnapshotsStub, 0);
+      sinon.assert.calledOnceWithExactly(storeStub, 0);
+      assert.equal(clock.countTimers(), 0);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("drops the actions with one warning when the left page can't be restored", () => {
+      leavePage();
+
+      ActionScheduler.dispatchFromProcess(action1, origin);
+      ActionScheduler.dispatchFromProcess(action2, origin);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action from a process whose page has been left, and won't report its later ones:",
+        ":action_1",
+      );
+
+      assert.deepStrictEqual(PendingActions.list(0), []);
+      assert.equal(clock.countTimers(), 0);
+      sinon.assert.notCalled(storeStub);
+
+      // The page can become restorable again.
+      restorableSnapshotsStub.returns([{}]);
+      ActionScheduler.dispatchFromProcess(action3, origin);
+
+      assert.deepStrictEqual(
+        PendingActions.list(0).map((entry) => entry.action),
+        [action3],
+      );
+    });
+
+    it("runs the action on the restored page", () => {
+      PageEpochs.domEpoch = 2;
+      PageEpochs.registryEpoch = 2;
+      PendingActions.restore(2, PendingActions.list(0));
+
+      ActionScheduler.dispatchFromProcess(action1, origin);
+      clock.next();
+
+      assert.deepStrictEqual(ranActions(), [[action1, 2, 0]]);
+      sinon.assert.notCalled(restorableSnapshotsStub);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("leaves the action for the restore when the page is left before the timer fires", () => {
+      sinon.stub(PageSnapshots, "holding").returns([{}]);
+      ActionScheduler.dispatchFromProcess(action1, origin);
+      leavePage();
+
+      clock.next();
+
+      assert.deepStrictEqual(
+        PendingActions.list(0).map((entry) => entry.action),
+        [action1],
+      );
+
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      sinon.assert.notCalled(executeActionStub);
+      sinon.assert.notCalled(warnStub);
+    });
+
+    it("drops the action when the page is left before the timer fires and no snapshot holds the list", () => {
+      ActionScheduler.dispatchFromProcess(action1, origin);
+      leavePage();
+
+      clock.next();
+
+      assert.deepStrictEqual(PendingActions.list(0), []);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action from a process whose page has been left, and won't report its later ones:",
+        ":action_1",
+      );
+    });
+
+    it("drops the actions with one warning when the logged-in user changed", () => {
+      sinon.stub(PageUser, "actorKeyChanges").returns(1);
+
+      ActionScheduler.dispatchFromProcess(action1, origin);
+      ActionScheduler.dispatchFromProcess(action2, origin);
+
+      sinon.assert.calledOnceWithExactly(
+        warnStub,
+        "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:",
+        ":action_1",
+      );
+
+      assert.deepStrictEqual(PendingActions.list(0), []);
+      assert.equal(clock.countTimers(), 0);
+    });
+  });
+
   describe("queuePendingActions()", () => {
     let clock, executeActionStub, warnStub;
 
@@ -334,8 +555,8 @@ describe("ActionScheduler", () => {
     const action2 = actionNamed("action_2", 200);
 
     // Added to the list alone, with no timer of its own, as in a document that took over the list.
-    const addEntry = (action, delay, isPushed = false) =>
-      PendingActions.add(0, action, 0, delay, isPushed);
+    const addEntry = (action, delay, needsExactCount = false) =>
+      PendingActions.add(0, action, 0, delay, needsExactCount);
 
     beforeEach(() => {
       clock = sinon.useFakeTimers({now: 1_000_000});
@@ -364,14 +585,14 @@ describe("ActionScheduler", () => {
           action: action1,
           epoch: 0,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: entry1,
         },
         {
           action: action2,
           epoch: 0,
           actorKeyChanges: 0,
-          isPushed: true,
+          needsExactCount: true,
           pendingEntry: entry2,
         },
       ]);
@@ -389,7 +610,7 @@ describe("ActionScheduler", () => {
           action: action1,
           epoch: 0,
           actorKeyChanges: null,
-          isPushed: true,
+          needsExactCount: true,
           pendingEntry: entry,
         },
       ]);
@@ -437,6 +658,35 @@ describe("ActionScheduler", () => {
         "Hologram: dropped an action that was waiting to run when the logged-in user changed:",
         ":action_1",
       );
+    });
+
+    it("sets a timer for each action from a process, also one dispatched before they fire", () => {
+      const origin = {epoch: 0, actorKeyChanges: 0};
+
+      const addProcessEntry = (action) =>
+        PendingActions.add(0, action, 0, 0, true, null, origin);
+
+      const action3 = actionNamed("action_3", 0);
+      addProcessEntry(action1);
+      addProcessEntry(action2);
+      ActionScheduler.queuePendingActions(0);
+      ActionScheduler.dispatchFromProcess(action3, origin);
+
+      assert.deepStrictEqual(ActionQueue.entries, []);
+      assert.equal(clock.countTimers(), 3);
+
+      const ranAfterTimers = [1, 2, 3].map(() => {
+        clock.next();
+        return executeActionStub.getCalls().map((call) => call.args[0]);
+      });
+
+      assert.deepStrictEqual(ranAfterTimers, [
+        [action1],
+        [action1, action2],
+        [action1, action2, action3],
+      ]);
+
+      assert.equal(clock.countTimers(), 0);
     });
 
     it("gives an awaiting action of another count of changes of the user one no user has", () => {
@@ -490,7 +740,7 @@ describe("ActionScheduler", () => {
           }),
           epoch: 3,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: null,
         },
         {
@@ -501,7 +751,7 @@ describe("ActionScheduler", () => {
           }),
           epoch: 3,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: null,
         },
       ]);
@@ -581,14 +831,14 @@ describe("ActionScheduler", () => {
           action: action1,
           epoch: PageEpochs.registryEpoch,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: null,
         },
         {
           action: action2,
           epoch: PageEpochs.registryEpoch,
           actorKeyChanges: 0,
-          isPushed: false,
+          needsExactCount: false,
           pendingEntry: null,
         },
       ]);
@@ -619,7 +869,7 @@ describe("ActionScheduler", () => {
             action: action1,
             epoch: PageEpochs.registryEpoch,
             actorKeyChanges: 0,
-            isPushed: false,
+            needsExactCount: false,
             pendingEntry: null,
           },
         ]);
@@ -877,7 +1127,7 @@ describe("ActionScheduler", () => {
         action: null,
         epoch: 5,
         actorKeyChanges: 2,
-        isPushed: false,
+        needsExactCount: false,
         pendingEntry: null,
         initResult: {
           target: cid,
@@ -939,7 +1189,7 @@ describe("ActionScheduler", () => {
             action: action1,
             epoch: 5,
             actorKeyChanges: 2,
-            isPushed: false,
+            needsExactCount: false,
             pendingEntry: null,
           },
         ]);
@@ -1322,6 +1572,8 @@ describe("ActionScheduler", () => {
 
       chunkScripts().forEach((script) => script.remove());
       ScriptRegistry.paths.clear();
+      ScriptRegistry.reportedLoads.clear();
+      ScriptRegistry.unsettledRequests.clear();
       ScriptRegistry.statuses.clear();
       ScriptRegistry.waiters = [];
       delete globalThis.Hologram.pendingScripts;

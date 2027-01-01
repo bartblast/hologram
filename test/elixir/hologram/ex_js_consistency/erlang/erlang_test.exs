@@ -241,6 +241,43 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # Evaluates the quoted code on a fresh node, where it can use two functions as the variables
+  # spawn_setter and end_process. The first one spawns a process that sets the given flag and waits, and
+  # returns {pid, result}, with what the flag's call gave. The second one ends such a process.
+  defp eval_on_flag_setters_peer(quoted) do
+    eval_on_peer(
+      quote do
+        parent = self()
+
+        spawn_setter = fn flag, value ->
+          pid =
+            spawn(fn ->
+              send(parent, {self(), :erlang.system_flag(flag, value)})
+
+              receive do
+                :end -> :ok
+              end
+            end)
+
+          receive do
+            {^pid, result} -> {pid, result}
+          end
+        end
+
+        end_process = fn pid ->
+          ref = Process.monitor(pid)
+          send(pid, :end)
+
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _reason} -> :ok
+          end
+        end
+
+        unquote(quoted)
+      end
+    )
+  end
+
   # Sets the given backtrace depths one after another on a fresh node, and returns what each call
   # gave. The depth holds for the whole node, so on this one it would cut the stacktraces of the tests
   # that run at the same time.
@@ -254,6 +291,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     after
       :peer.stop(peer)
     end
+  end
+
+  # Sets the flags of the {flag, value, ...} tuples one after another, and returns what each call gives.
+  defp set_flags_on_peer(cases) do
+    calls = Enum.map(cases, &{elem(&1, 0), elem(&1, 1)})
+
+    eval_on_peer(
+      quote do
+        for {flag, value} <- unquote(Macro.escape(calls)) do
+          :erlang.system_flag(flag, value)
+        end
+      end
+    )
   end
 
   # The texts are UTF-8 bytes, cut at 99 even in the middle of a character.
@@ -20473,6 +20523,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end)
     end
 
+    @tag timeout: 120_000
+    test "takes the smallest sizes and the missing max_heap_size options from the system flags" do
+      result =
+        eval_on_peer(
+          quote do
+            parent = self()
+
+            flags = [
+              max_heap_size: %{size: 5_000_000, kill: true},
+              min_bin_vheap_size: 0,
+              min_heap_size: 0
+            ]
+
+            # Runs before the system flags change, so its own flags still have the BEAM's defaults.
+            pid =
+              spawn(fn ->
+                receive do
+                  :go ->
+                    values =
+                      for {flag, value} <- flags do
+                        before = :erlang.process_flag(flag, value)
+                        {flag, before, :erlang.process_flag(flag, value)}
+                      end
+
+                    send(parent, {:values, values})
+                end
+              end)
+
+            :erlang.system_flag(:min_heap_size, 1_000)
+            :erlang.system_flag(:min_bin_vheap_size, 50_000)
+            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
+            send(pid, :go)
+
+            receive do
+              {:values, values} -> values
+            end
+          end
+        )
+
+      assert result == [
+               {:max_heap_size, max_heap_size(0),
+                %{max_heap_size(5_000_000) | error_logger: false}},
+               {:min_bin_vheap_size, 46_422, 75_113},
+               {:min_heap_size, 233, 1_598}
+             ]
+    end
+
     test "counts how many times monitor_nodes was turned on" do
       run_in_new_process(fn ->
         counts =
@@ -20644,6 +20741,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # "current_stacktrace: leaves out the frame of process_info/2 itself"
     # "current_stacktrace: the root process while another process runs"
     # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "status: the root process while it's suspended"
     # "status: the root process while another process runs"
     # "throws the error of a function that isn't ported for the other valid items"
     # "when the build doesn't ship the scheduler", with all its tests
@@ -20908,6 +21006,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       Process.unlink(pid)
       Process.exit(pid, :kill)
+    end
+
+    test "status: a suspended process, waiting or ready to run" do
+      waiting = spawn_waiting_process()
+
+      busy =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      for pid <- [waiting, busy] do
+        :erlang.suspend_process(pid)
+        assert_info(pid, :status, :suspended)
+
+        :erlang.resume_process(pid)
+        assert {:status, status} = :erlang.process_info(pid, :status)
+        assert status != :suspended
+
+        end_process(pid)
+      end
     end
 
     test "trap_exit: the process itself" do
@@ -21844,6 +21964,107 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :rem, [5, 0], @erts_info}
+    end
+  end
+
+  describe "resume_process/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, after checking the argument"
+
+    @not_suspended_msg "process is not suspended or is not alive"
+
+    defp spawn_idle_process, do: spawn_link(fn -> Process.sleep(:infinity) end)
+
+    test "resumes a process that the caller suspends" do
+      pid = spawn_idle_process()
+      :erlang.suspend_process(pid)
+
+      assert :erlang.resume_process(pid) == true
+      refute Process.info(pid, :status) == {:status, :suspended}
+    end
+
+    test "takes one suspend away on each call" do
+      pid = spawn_idle_process()
+      :erlang.suspend_process(pid)
+      :erlang.suspend_process(pid)
+
+      assert :erlang.resume_process(pid) == true
+      assert Process.info(pid, :status) == {:status, :suspended}
+
+      assert :erlang.resume_process(pid) == true
+      refute Process.info(pid, :status) == {:status, :suspended}
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the process is not suspended" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [spawn_idle_process()]}
+    end
+
+    test "raises ArgumentError if only another process suspends the process" do
+      test_pid = self()
+      pid = spawn_idle_process()
+
+      spawn_link(fn ->
+        :erlang.suspend_process(pid)
+        send(test_pid, :suspended)
+        Process.sleep(:infinity)
+      end)
+
+      assert_receive :suspended
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+
+      assert Process.info(pid, :status) == {:status, :suspended}
+    end
+
+    test "raises ArgumentError if the PID is of the caller" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [self()]}
+
+      fn ->
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, @not_suspended_msg),
+                     {:erlang, :resume_process, [self()]}
+      end
+      |> Task.async()
+      |> Task.await()
+    end
+
+    test "raises ArgumentError if the process has ended" do
+      pid = spawn_idle_process()
+      end_process(pid)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the PID is of the client's node from another creation" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, @not_suspended_msg),
+                   {:erlang, :resume_process, [pid]}
+    end
+
+    test "raises ArgumentError if the PID is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local pid"),
+                   {:erlang, :resume_process, [remote_pid()]}
+    end
+
+    test "raises ArgumentError if the argument is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :resume_process, [:a]}
     end
   end
 
@@ -23224,8 +23445,87 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert child_flag(:priority, options) == :high
     end
 
+    @tag timeout: 120_000
+    test "the new process's flags are at least the sizes of the system flags, which also fill the missing max_heap_size options" do
+      no_limit = %{max_heap_size(0) | error_logger: false, kill: false}
+
+      cases = [
+        {:fullsweep_after, [], 7},
+        {:fullsweep_after, [priority: :low], 7},
+        {:fullsweep_after, [fullsweep_after: 3], 3},
+        {:max_heap_size, [], no_limit},
+        {:max_heap_size, [max_heap_size: 5_000_000], %{no_limit | size: 5_000_000}},
+        {:min_heap_size, [], 1_598},
+        {:min_heap_size, [min_heap_size: 300], 1_598},
+        {:min_heap_size, [min_heap_size: 2_000], 2_586},
+        {:min_bin_vheap_size, [min_bin_vheap_size: 90_000], 75_113},
+        {:min_bin_vheap_size, [priority: :low, min_bin_vheap_size: 100], 75_113}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:fullsweep_after, 7)
+            :erlang.system_flag(:min_heap_size, 1_000)
+            :erlang.system_flag(:min_bin_vheap_size, 50_000)
+            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
+
+            parent = self()
+
+            for {flag, options, _expected} <- unquote(Macro.escape(cases)) do
+              read = fn -> send(parent, {:value, :erlang.process_flag(flag, 0)}) end
+              :erlang.spawn_opt(:erlang, :apply, [read, []], options)
+
+              receive do
+                {:value, value} -> value
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, _options, expected} <- cases, do: expected)
+    end
+
     test "the new process's flags have the defaults without options, whatever the parent's flags are" do
       assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
+    end
+
+    @tag timeout: 120_000
+    test "compares the system flags' sizes too" do
+      result =
+        eval_on_peer(
+          quote do
+            spawn_with = fn options ->
+              try do
+                is_pid(:erlang.spawn_opt(:erlang, :is_atom, [:a], options))
+              rescue
+                error in ArgumentError -> error.message
+              end
+            end
+
+            :erlang.system_flag(:max_heap_size, 5_000_000)
+
+            fitting_defaults =
+              Enum.map(
+                [[], [min_heap_size: 5_000_000], [min_heap_size: 5_000_000, max_heap_size: 0]],
+                spawn_with
+              )
+
+            # The system flags alone don't fit together now.
+            :erlang.system_flag(:min_heap_size, 5_000_000)
+
+            unfitting_defaults =
+              Enum.map([[], [:link], [min_heap_size: 0], [max_heap_size: 0]], spawn_with)
+
+            # Without a list of options nothing is compared.
+            {fitting_defaults, unfitting_defaults,
+             is_pid(:erlang.spawn_link(:erlang, :is_atom, [:a]))}
+          end
+        )
+
+      message = build_argument_error_msg(4, "invalid spawn option")
+
+      assert result == {[true, message, true], [message, message, message, true], true}
     end
 
     test "compares max_heap_size with the last min_heap_size, rounded up to a heap size" do
@@ -23645,7 +23945,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_flag/2" do
-    # The tests of backtrace_depth boot a node, which on a busy machine can take most of the default 60
+    # The client-only tests have no counterpart here, like "raises ArgumentError on a heap size that
+    # doesn't fit in a signed 32-bit integer", since the BEAM keeps a wrapped number there.
+
+    # The tests that change a flag boot a node, which on a busy machine can take most of the default 60
     # seconds a test has.
     @tag timeout: 120_000
     test "returns the previous backtrace_depth and sets the given one" do
@@ -23673,6 +23976,378 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       count = :erlang.system_info(:schedulers_online)
 
       assert :erlang.system_flag(:schedulers_online, count) == count
+    end
+
+    @tag timeout: 120_000
+    test "returns the previous heap defaults and sets the given ones" do
+      cases = [
+        {:fullsweep_after, 65_535, 10},
+        {:max_heap_size, max_heap_size(0), max_heap_size(5_000_000)},
+        {:min_bin_vheap_size, 46_422, 75_113},
+        {:min_heap_size, 233, 376}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, default, value} <- unquote(Macro.escape(cases)) do
+              for new_value <- [value, default, default] do
+                :erlang.system_flag(flag, new_value)
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, default, value} <- cases, do: [default, value, default])
+    end
+
+    @tag timeout: 120_000
+    test "keeps some heap defaults in another form" do
+      cases = [
+        {:fullsweep_after, 0, 0},
+        {:fullsweep_after, 65_536, 65_535},
+        {:fullsweep_after, 70_000, 65_535},
+        {:fullsweep_after, 2 ** 59 - 1, 65_535},
+        {:min_bin_vheap_size, 0, 12},
+        {:min_bin_vheap_size, 100, 142},
+        {:min_bin_vheap_size, 50_000, 75_113},
+        {:min_heap_size, 0, 12},
+        {:min_heap_size, 12, 12},
+        {:min_heap_size, 13, 38},
+        {:min_heap_size, 1_000, 1_598},
+        {:min_heap_size, 6_000, 6_772},
+        # The largest heap size that fits in a signed 32-bit integer. The min_heap_size is the last
+        # case, since a process spawned after it would ask for 17 GB.
+        {:min_bin_vheap_size, 2_115_685_508, 2_115_685_508},
+        {:min_heap_size, 2_115_685_508, 2_115_685_508}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, value, _expected} <- unquote(Macro.escape(cases)) do
+              :erlang.system_flag(flag, value)
+              :erlang.system_info(flag)
+            end
+          end
+        )
+
+      assert result == for({flag, _value, expected} <- cases, do: {flag, expected})
+    end
+
+    @tag timeout: 120_000
+    test "fills the options missing from a max_heap_size with the current ones" do
+      result =
+        eval_on_peer(
+          quote do
+            for value <- [%{size: 0, kill: false, a: 1}, 5_000_000] do
+              :erlang.system_flag(:max_heap_size, value)
+              :erlang.system_info(:max_heap_size)
+            end
+          end
+        )
+
+      assert result == [
+               %{max_heap_size(0) | kill: false},
+               %{max_heap_size(5_000_000) | kill: false}
+             ]
+    end
+
+    @tag timeout: 120_000
+    test "takes a max_heap_size from the current min_heap_size up, or 0" do
+      result =
+        eval_on_peer(
+          quote do
+            # Rounded up to 5_157_867
+            :erlang.system_flag(:min_heap_size, 5_000_000)
+
+            message =
+              try do
+                :erlang.system_flag(:max_heap_size, 5_157_866)
+              rescue
+                error in ArgumentError -> error.message
+              end
+
+            :erlang.system_flag(:max_heap_size, 5_157_867)
+
+            # min_heap_size can go above the limit
+            :erlang.system_flag(:min_heap_size, 5_157_868)
+
+            {message, :erlang.system_flag(:max_heap_size, 0)}
+          end
+        )
+
+      assert result ==
+               {build_argument_error_msg(2, "invalid value for this system flag"),
+                max_heap_size(5_157_867)}
+    end
+
+    @tag timeout: 120_000
+    test "changes the heap defaults of the processes spawned after it" do
+      cases = [
+        {:fullsweep_after, 65_535, 10},
+        {:max_heap_size, max_heap_size(0), max_heap_size(5_000_000)},
+        {:min_bin_vheap_size, 46_422, 75_113},
+        {:min_heap_size, 233, 376}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            parent = self()
+
+            # Spawns a process that sets the flag to its default once it's told to, and sends the old
+            # value it had.
+            spawn_reader = fn flag, default ->
+              spawn(fn ->
+                receive do
+                  :go -> send(parent, {self(), :erlang.process_flag(flag, default)})
+                end
+              end)
+            end
+
+            for {flag, default, value} <- unquote(Macro.escape(cases)) do
+              older = spawn_reader.(flag, default)
+              :erlang.system_flag(flag, value)
+              newer = spawn_reader.(flag, default)
+
+              for pid <- [older, newer] do
+                send(pid, :go)
+
+                receive do
+                  {^pid, old_value} -> old_value
+                end
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, default, value} <- cases, do: [default, value])
+    end
+
+    # Note: JS test is named "returns 1 for a dirty_cpu_schedulers_online of 1"
+    # The BEAM's number depends on the machine, while the client has one.
+    test "returns the previous dirty_cpu_schedulers_online" do
+      count = :erlang.system_info(:dirty_cpu_schedulers_online)
+
+      assert :erlang.system_flag(:dirty_cpu_schedulers_online, count) == count
+    end
+
+    @tag timeout: 120_000
+    test "returns the previous plain values and sets the given ones" do
+      cases = [
+        {:microstate_accounting, true, false},
+        {:microstate_accounting, true, true},
+        {:microstate_accounting, :reset, true},
+        {:microstate_accounting, false, true},
+        {:microstate_accounting, :reset, false},
+        {:microstate_accounting, false, false},
+        {:outstanding_system_requests_limit, 134_217_727, 1},
+        {:outstanding_system_requests_limit, 2, 134_217_727},
+        {:trace_control_word, 4_294_967_295, 0},
+        {:trace_control_word, 0, 4_294_967_295}
+      ]
+
+      # The BEAM's default limit depends on the machine, so it's changed first.
+      assert [default_limit | old_values] =
+               set_flags_on_peer([{:outstanding_system_requests_limit, 1} | cases])
+
+      assert is_integer(default_limit)
+      assert old_values == Enum.map(cases, &elem(&1, 2))
+    end
+
+    @tag timeout: 120_000
+    test "changes the system info of the plain values" do
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, value} <- [outstanding_system_requests_limit: 5, trace_control_word: 7] do
+              :erlang.system_flag(flag, value)
+              :erlang.system_info(flag)
+            end
+          end
+        )
+
+      assert result == [5, 7]
+    end
+
+    @tag timeout: 120_000
+    test "gives fixed answers for the flags that keep nothing" do
+      cases = [
+        {:debug_flags, :abc, true},
+        {:reset_seq_trace, :abc, true},
+        {:scheduler_bind_type, :unbound, :unbound},
+        {:scheduling_statistics, :enable, true},
+        {:scheduling_statistics, :disable, true},
+        {:scheduling_statistics, :clear, true},
+        {:time_offset, :finalize, :volatile}
+      ]
+
+      # A BEAM that can bind schedulers takes a scheduler_bind_type only when it has a CPU topology,
+      # which some Linux machines hide. The old topology isn't checked, since it depends on the machine.
+      topology = [{:cpu, -1, 0, -1, 0, 0, 0}]
+
+      assert [_detected | old_values] =
+               set_flags_on_peer([{:internal_cpu_topology, topology} | cases])
+
+      assert old_values == Enum.map(cases, &elem(&1, 2))
+    end
+
+    test "returns that an unknown erts_alloc setting isn't supported" do
+      for {allocator, value} <- [
+            binary_alloc: 1,
+            driver_alloc: 1,
+            eheap_alloc: 1,
+            ets_alloc: 1,
+            fix_alloc: 1,
+            literal_alloc: 1,
+            ll_alloc: 1,
+            sl_alloc: 1,
+            std_alloc: 1,
+            sys_alloc: -1,
+            temp_alloc: 2 ** 70,
+            test_alloc: 1
+          ] do
+        assert :erlang.system_flag(:erts_alloc, {allocator, :abc, value}) == :notsup
+      end
+    end
+
+    # The first old value isn't checked, since the BEAM detects the topology on some platforms.
+    @tag timeout: 120_000
+    test "returns the previous internal_cpu_topology and sets the given one" do
+      topology_1 = [{:cpu, -1, 0, -1, 0, 0, 0}]
+      topology_2 = [{:cpu, -1, 0, -1, 0, 0, 65_535}]
+
+      assert [_detected, ^topology_1, ^topology_2] =
+               set_flags_on_peer([
+                 {:internal_cpu_topology, topology_1},
+                 {:internal_cpu_topology, topology_2},
+                 {:internal_cpu_topology, :undefined}
+               ])
+    end
+
+    @tag timeout: 120_000
+    test "keeps an internal_cpu_topology sorted" do
+      cases = [
+        # By processor, core and thread
+        {[
+           {:cpu, -1, 1, -1, 0, 0, 0},
+           {:cpu, -1, 0, -1, 1, 0, 1},
+           {:cpu, -1, 0, -1, 0, 1, 2},
+           {:cpu, -1, 0, -1, 0, 0, 3}
+         ], [3, 2, 1, 0]},
+        # By processor before node
+        {[{:cpu, 0, 1, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}], [1, 0]},
+        # By the node in the processor
+        {[{:cpu, -1, 0, 1, 0, 0, 0}, {:cpu, -1, 0, 0, 0, 0, 1}], [1, 0]},
+        # A processor in a node, and one with a node in it
+        {[{:cpu, -1, 1, 1, 0, 0, 0}, {:cpu, 0, 0, -1, 0, 0, 1}], [1, 0]},
+        {[{:cpu, 1, 0, 1, 0, 0, 0}], [0]},
+        {[{:cpu, -1, 0, -1, 0, 0, -1}], [-1]}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {topology, _expected} <- unquote(Macro.escape(cases)) do
+              :erlang.system_flag(:internal_cpu_topology, topology)
+
+              :internal_cpu_topology
+              |> :erlang.system_flag(:undefined)
+              |> Enum.map(&elem(&1, 6))
+            end
+          end
+        )
+
+      assert result == Enum.map(cases, &elem(&1, 1))
+    end
+
+    @tag timeout: 120_000
+    test "raises ArgumentError on an invalid internal_cpu_topology" do
+      cpu = {:cpu, -1, 0, -1, 0, 0, 0}
+      kept = [{:cpu, -1, 0, -1, 0, 0, 9}]
+
+      values = [
+        :a,
+        [],
+        [1],
+        [{:cpu, 1}],
+        [{:a, -1, 0, -1, 0, 0, 0}],
+        [cpu | :a],
+        [{:cpu, -2, 0, -1, 0, 0, 0}],
+        [{:cpu, -1, 0, -1, 0, 0, 65_536}],
+        # The same logical id
+        [cpu, {:cpu, -1, 0, -1, 1, 0, 0}],
+        # The same place
+        [cpu, {:cpu, -1, 0, -1, 0, 0, 1}],
+        # A node only for some processors
+        [cpu, {:cpu, 0, 1, -1, 0, 0, 1}],
+        [cpu, {:cpu, -1, 1, 0, 0, 0, 1}],
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, -1, 0, 0, 1}],
+        # A processor in two nodes
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}],
+        # A processor in a node, with a node in it
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, 1, 0, 0, 1}]
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:internal_cpu_topology, unquote(Macro.escape(kept)))
+
+            messages =
+              for value <- unquote(Macro.escape(values)) do
+                try do
+                  :erlang.system_flag(:internal_cpu_topology, value)
+                rescue
+                  error in ArgumentError -> error.message
+                end
+              end
+
+            {messages, :erlang.system_flag(:internal_cpu_topology, :undefined)}
+          end
+        )
+
+      message = build_argument_error_msg(2, "invalid value for this system flag")
+
+      assert result == {List.duplicate(message, length(values)), kept}
+    end
+
+    test "raises ArgumentError on an invalid plain value" do
+      limit = :erlang.system_info(:outstanding_system_requests_limit)
+
+      for {flag, value} <- [
+            {:dirty_cpu_schedulers_online, 0},
+            {:dirty_cpu_schedulers_online, :a},
+            {:dirty_cpu_schedulers_online, 1.0},
+            {:erts_alloc, :a},
+            {:erts_alloc, {:sys_alloc, :a}},
+            {:erts_alloc, {:sys_alloc, :a, :b}},
+            {:erts_alloc, {:sys_alloc, 1, 1}},
+            {:erts_alloc, {1, :a, 1}},
+            {:erts_alloc, {:alloc_util, :a, 1}},
+            {:erts_alloc, {:mseg_alloc, :a, 1}},
+            {:microstate_accounting, :a},
+            {:microstate_accounting, 1},
+            {:outstanding_system_requests_limit, 0},
+            {:outstanding_system_requests_limit, 134_217_728},
+            {:outstanding_system_requests_limit, -1},
+            {:outstanding_system_requests_limit, :a},
+            {:outstanding_system_requests_limit, 1.0},
+            {:scheduling_statistics, :a},
+            {:scheduling_statistics, true},
+            {:trace_control_word, -1},
+            {:trace_control_word, 4_294_967_296},
+            {:trace_control_word, :a},
+            {:trace_control_word, 1.0}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this system flag"),
+                     {:erlang, :system_flag, [flag, value]}
+      end
+
+      assert :erlang.system_info(:outstanding_system_requests_limit) == limit
+      assert :erlang.system_info(:trace_control_word) == 0
     end
 
     test "raises ArgumentError on a negative backtrace_depth" do
@@ -23711,6 +24386,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :system_flag, [:schedulers_online, :abc]}
     end
 
+    test "raises ArgumentError on an invalid heap default" do
+      for {flag, value} <- [
+            {:fullsweep_after, :a},
+            {:fullsweep_after, 1.0},
+            {:fullsweep_after, -1},
+            {:fullsweep_after, 2 ** 59},
+            {:max_heap_size, :a},
+            {:max_heap_size, -1},
+            {:max_heap_size, 2 ** 59},
+            {:max_heap_size, 232},
+            {:max_heap_size, %{}},
+            {:max_heap_size, %{size: 0, kill: 1}},
+            {:min_bin_vheap_size, :a},
+            {:min_bin_vheap_size, -1},
+            {:min_bin_vheap_size, 2 ** 59},
+            {:min_heap_size, :a},
+            {:min_heap_size, -1},
+            {:min_heap_size, 2 ** 59}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this system flag"),
+                     {:erlang, :system_flag, [flag, value]}
+      end
+    end
+
     test "raises ArgumentError on an unknown flag" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system flag"),
@@ -23727,6 +24427,253 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system flag"),
                    {:erlang, :system_flag, [:time_offset, :abc]}
+    end
+
+    @tag timeout: 120_000
+    test "counts the multi_scheduling blocks of a process" do
+      cases = [
+        {:multi_scheduling, :unblock, :enabled},
+        {:multi_scheduling, :unblock_normal, :enabled},
+        {:multi_scheduling, :block, :blocked},
+        {:multi_scheduling, :block, :blocked},
+        {:multi_scheduling, :unblock, :blocked},
+        {:multi_scheduling, :block_normal, :blocked},
+        {:multi_scheduling, :unblock, :blocked_normal},
+        {:multi_scheduling, :unblock_normal, :enabled},
+        {:multi_scheduling, :unblock_normal, :enabled}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {flag, value, _state} <- unquote(Macro.escape(cases)) do
+              {:erlang.system_flag(flag, value), :erlang.system_info(flag)}
+            end
+          end
+        )
+
+      assert result == for({_flag, _value, state} <- cases, do: {state, state})
+    end
+
+    @tag timeout: 120_000
+    test "keeps the multi_scheduling blocks of each process until it ends" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid_1, result_1} = spawn_setter.(:multi_scheduling, :block)
+            {pid_2, result_2} = spawn_setter.(:multi_scheduling, :block_normal)
+
+            # This process has no block of its own to take off.
+            result_3 = :erlang.system_flag(:multi_scheduling, :unblock)
+
+            end_process.(pid_1)
+            state_1 = :erlang.system_info(:multi_scheduling)
+
+            end_process.(pid_2)
+            state_2 = :erlang.system_info(:multi_scheduling)
+
+            {result_1, result_2, result_3, state_1, state_2}
+          end
+        )
+
+      assert result == {:blocked, :blocked, :blocked, :blocked_normal, :enabled}
+    end
+
+    @tag timeout: 120_000
+    test "counts the scheduler_wall_time calls of a process" do
+      cases = [
+        {:scheduler_wall_time, false, false},
+        {:scheduler_wall_time, true, false},
+        {:scheduler_wall_time, true, true},
+        {:scheduler_wall_time, false, true},
+        {:scheduler_wall_time, false, true},
+        {:scheduler_wall_time, false, false}
+      ]
+
+      assert set_flags_on_peer(cases) == Enum.map(cases, &elem(&1, 2))
+    end
+
+    @tag timeout: 120_000
+    test "keeps scheduler_wall_time on until each process that has it on ends" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, result} = spawn_setter.(:scheduler_wall_time, true)
+
+            # The first call has none of its own to take off.
+            results =
+              for value <- [false, true, false] do
+                :erlang.system_flag(:scheduler_wall_time, value)
+              end
+
+            end_process.(pid)
+
+            # The process that counts can get its message about the end later than this one, so this waits
+            # until the ended process is off its list, for up to 10 seconds.
+            released? =
+              Enum.any?(1..1_000, fn _attempt ->
+                gone? = not is_map_key(:sys.get_state(:kernel_refc).scheduler_wall_time, pid)
+                gone? || Process.sleep(10)
+
+                gone?
+              end)
+
+            {result, results, released?, :erlang.system_flag(:scheduler_wall_time, false)}
+          end
+        )
+
+      assert result == {false, [true, true, true], true, false}
+    end
+
+    @tag timeout: 120_000
+    test "returns the previous sequential_tracer and sets the given one" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+
+            for {value, expected} <- [
+                  {pid, false},
+                  {self(), pid},
+                  {false, self()},
+                  {false, false}
+                ] do
+              old_value = :erlang.system_flag(:sequential_tracer, value)
+
+              {old_value == expected,
+               :erlang.system_info(:sequential_tracer) == {:sequential_tracer, value}}
+            end
+          end
+        )
+
+      assert result == List.duplicate({true, true}, 4)
+    end
+
+    @tag timeout: 120_000
+    test "has no sequential_tracer once it has ended" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            :erlang.system_flag(:sequential_tracer, pid)
+            end_process.(pid)
+
+            {:erlang.system_info(:sequential_tracer),
+             :erlang.system_flag(:sequential_tracer, false)}
+          end
+        )
+
+      assert result == {{:sequential_tracer, false}, false}
+    end
+
+    @tag timeout: 120_000
+    test "returns a previous sequential_tracer that has ended when its item wasn't read since" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            :erlang.system_flag(:sequential_tracer, pid)
+            end_process.(pid)
+
+            {:erlang.system_flag(:sequential_tracer, false) == pid,
+             :erlang.system_flag(:sequential_tracer, false)}
+          end
+        )
+
+      assert result == {true, false}
+    end
+
+    @tag timeout: 120_000
+    test "takes a sequential_tracer given with its tracer module" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+
+            {:erlang.system_flag(:sequential_tracer, {:erl_tracer, pid}),
+             :erlang.system_info(:sequential_tracer) == {:sequential_tracer, pid},
+             :erlang.system_flag(:sequential_tracer, false) == pid}
+          end
+        )
+
+      assert result == {false, true, true}
+    end
+
+    # The kernel application sets it to a process at the start of the node, so it's put to logger first.
+    @tag timeout: 120_000
+    test "returns the previous system_logger and sets the given one" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            :erlang.system_flag(:system_logger, :logger)
+
+            for {value, expected} <- [
+                  {pid, :logger},
+                  {:undefined, pid},
+                  {:logger, :undefined},
+                  {:logger, :logger}
+                ] do
+              old_value = :erlang.system_flag(:system_logger, value)
+
+              {old_value == expected, :erlang.system_info(:system_logger) == value}
+            end
+          end
+        )
+
+      assert result == List.duplicate({true, true}, 4)
+    end
+
+    @tag timeout: 120_000
+    test "takes a process that has ended as the system_logger" do
+      result =
+        eval_on_flag_setters_peer(
+          quote do
+            {pid, _result} = spawn_setter.(:scheduler_wall_time, false)
+            end_process.(pid)
+            :erlang.system_flag(:system_logger, :logger)
+
+            {:erlang.system_flag(:system_logger, pid), :erlang.system_info(:system_logger) == pid}
+          end
+        )
+
+      assert result == {:logger, true}
+    end
+
+    # Note: JS test is named "raises ArgumentError on an invalid value", in the group of these flags
+    test "raises ArgumentError on an invalid value of a flag tied to processes" do
+      ended_pid = spawn(fn -> :ok end)
+      ref = Process.monitor(ended_pid)
+      assert_receive {:DOWN, ^ref, :process, ^ended_pid, _reason}
+
+      external_pid = remote_pid()
+
+      for {flag, value} <- [
+            {:multi_scheduling, :a},
+            {:multi_scheduling, 1},
+            {:multi_scheduling, true},
+            {:sequential_tracer, []},
+            {:sequential_tracer, true},
+            {:sequential_tracer, :a},
+            {:sequential_tracer, 1},
+            {:sequential_tracer, ended_pid},
+            {:sequential_tracer, external_pid},
+            {:sequential_tracer, {:erl_tracer, ended_pid}},
+            {:sequential_tracer, {:erl_tracer, false}},
+            {:sequential_tracer, {:erl_tracer, self(), 1}},
+            {:sequential_tracer, {:a, self()}},
+            {:system_logger, false},
+            {:system_logger, :a},
+            {:system_logger, 1},
+            {:system_logger, []},
+            {:system_logger, external_pid},
+            {:scheduler_wall_time, :a},
+            {:scheduler_wall_time, 1}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this system flag"),
+                     {:erlang, :system_flag, [flag, value]}
+      end
     end
 
     test "error frame carries args and error_info" do
@@ -23758,6 +24705,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:context_reductions) == 4000
     end
 
+    # Note: JS test is named "returns no CPU topology when none was set"
+    # The BEAM detects the topology on some platforms, while the client can't.
+    test "returns the CPU topology" do
+      for item <- [:cpu_topology, {:cpu_topology, :detected}, {:cpu_topology, :used}] do
+        result = :erlang.system_info(item)
+
+        assert result == :undefined or match?([{_tag, _value} | _rest], result)
+      end
+
+      assert :erlang.system_info({:cpu_topology, :defined}) == :undefined
+    end
+
     # Note: JS test is named "returns the creation of the client's own identifiers"
     # The BEAM gives 0 while it has no distribution, and the client a creation of its page load.
     test "returns the creation" do
@@ -23765,6 +24724,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert is_integer(result)
       assert result >= 0
+    end
+
+    # Note: JS test is named "returns one online dirty CPU scheduler"
+    # The BEAM's number depends on the machine, while the client has one.
+    test "returns the number of online dirty CPU schedulers" do
+      result = :erlang.system_info(:dirty_cpu_schedulers_online)
+
+      assert is_integer(result)
+      assert result >= 1
     end
 
     test "returns the emulator type" do
@@ -23785,8 +24753,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert [_detail | _rest] = :erlang.system_info(:ethread_info)
     end
 
+    test "returns the default fullsweep_after" do
+      assert :erlang.system_info(:fullsweep_after) == {:fullsweep_after, 65_535}
+    end
+
+    @tag timeout: 120_000
+    test "returns the garbage collection defaults" do
+      result =
+        eval_on_peer(
+          quote do
+            before = :erlang.system_info(:garbage_collection)
+            :erlang.system_flag(:max_heap_size, 5_000_000)
+            :erlang.system_flag(:min_heap_size, 1_000)
+
+            {before, :erlang.system_info(:garbage_collection)}
+          end
+        )
+
+      assert result ==
+               {[
+                  max_heap_size: 0,
+                  min_bin_vheap_size: 46_422,
+                  min_heap_size: 233,
+                  fullsweep_after: 65_535
+                ],
+                [
+                  max_heap_size: 5_000_000,
+                  min_bin_vheap_size: 46_422,
+                  min_heap_size: 1_598,
+                  fullsweep_after: 65_535
+                ]}
+    end
+
+    test "returns the heap sizes" do
+      sizes = :erlang.system_info(:heap_sizes)
+
+      assert length(sizes) == 137
+      assert Enum.at(sizes, 0) == 12
+      assert Enum.at(sizes, 22) == 833_026
+      assert Enum.at(sizes, 23) == 999_631
+      assert Enum.at(sizes, 136) == 885_767_171_276_247
+    end
+
     test "returns the heap type" do
       assert :erlang.system_info(:heap_type) == :private
+    end
+
+    test "returns the default max_heap_size" do
+      assert :erlang.system_info(:max_heap_size) == max_heap_size(0)
     end
 
     test "returns the max integer" do
@@ -23800,6 +24814,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert equal?
     end
 
+    test "returns the default message_queue_data" do
+      assert :erlang.system_info(:message_queue_data) == :on_heap
+    end
+
+    test "returns the default min_bin_vheap_size" do
+      assert :erlang.system_info(:min_bin_vheap_size) == {:min_bin_vheap_size, 46_422}
+    end
+
+    test "returns the default min_heap_size" do
+      assert :erlang.system_info(:min_heap_size) == {:min_heap_size, 233}
+    end
+
     # Note: JS test is named "returns the emulated OTP release"
     # The client port hardcodes the newest emulated OTP release, so this test
     # fails when the server runtime gets ahead of it - bump the release in the
@@ -23810,6 +24836,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert is_list(result)
       assert Enum.all?(result, &(&1 in ?0..?9))
       assert List.to_integer(result) <= 29
+    end
+
+    test "returns that multi-scheduling is enabled" do
+      assert :erlang.system_info(:multi_scheduling) == :enabled
+    end
+
+    # Note: JS test is named "returns no multi-scheduling blockers, also while blocked"
+    # A BEAM with more schedulers lists the processes that block, while one with one scheduler, like the
+    # client, never does.
+    test "returns the multi-scheduling blockers" do
+      assert :erlang.system_info(:multi_scheduling_blockers) == []
+      assert :erlang.system_info(:normal_multi_scheduling_blockers) == []
+    end
+
+    # The BEAM's number depends on the machine, while the client has the one of a BEAM with one scheduler.
+    test "returns the default outstanding_system_requests_limit" do
+      result = :erlang.system_info(:outstanding_system_requests_limit)
+
+      assert is_integer(result)
+      assert result >= 2
+    end
+
+    test "returns that schedulers aren't bound to CPUs" do
+      assert :erlang.system_info(:scheduler_bind_type) == :unbound
+
+      # One element per scheduler
+      bindings = :erlang.system_info(:scheduler_bindings)
+
+      assert bindings == Tuple.duplicate(:unbound, tuple_size(bindings))
     end
 
     # Note: JS test is named "returns one scheduler"
@@ -23830,12 +24885,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 1
     end
 
+    test "returns no sequential tracer when none was set" do
+      assert :erlang.system_info(:sequential_tracer) == {:sequential_tracer, false}
+    end
+
     test "returns that SMP is supported" do
       assert :erlang.system_info(:smp_support) == true
     end
 
+    # Note: JS test is named "returns the default system logger"
+    # The kernel application sets it to a process at the start of the node, which the client doesn't have.
+    test "returns the system logger" do
+      result = :erlang.system_info(:system_logger)
+
+      assert result == :logger or is_pid(result)
+    end
+
     test "returns the time warp mode" do
       assert :erlang.system_info(:time_warp_mode) == :multi_time_warp
+    end
+
+    test "returns the default trace_control_word" do
+      assert :erlang.system_info(:trace_control_word) == 0
     end
 
     test "returns the word size" do
@@ -23854,6 +24925,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),
                    {:erlang, :system_info, [123]}
+    end
+
+    test "raises ArgumentError on an invalid cpu_topology tuple" do
+      for item <- [{:cpu_topology}, {:cpu_topology, :a}, {:cpu_topology, :used, :a}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid system info item"),
+                     {:erlang, :system_info, [item]}
+      end
     end
 
     test "raises ArgumentError on unknown word size kind" do

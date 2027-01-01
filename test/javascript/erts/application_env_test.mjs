@@ -12,6 +12,63 @@ describe("ApplicationEnv", () => {
     ApplicationEnv.clear();
   });
 
+  describe("changeHook", () => {
+    const app = Type.atom("my_app");
+    const key = Type.atom("my_key");
+    const otherKey = Type.atom("my_other_key");
+    const [a, b, c] = [1, 2, 3].map((value) => Type.integer(value));
+
+    afterEach(() => {
+      ApplicationEnv.changeHook = null;
+    });
+
+    it("is called only by put(), putAll() and delete(), before the changes", () => {
+      const calls = [];
+
+      ApplicationEnv.changeHook = (changes) =>
+        calls.push([changes, ApplicationEnv.get(app, key, null)]);
+
+      ApplicationEnv.put(app, key, a);
+      ApplicationEnv.putLocal(app, key, b);
+      ApplicationEnv.delete(app, key);
+      ApplicationEnv.putLocal(app, key, c);
+      ApplicationEnv.deleteLocal(app, key);
+
+      assert.isNull(ApplicationEnv.get(app, key, null));
+
+      const entries = [
+        [app, key, a],
+        [app, otherKey, b],
+      ];
+
+      ApplicationEnv.putAll(entries);
+
+      assert.deepStrictEqual(calls, [
+        [[[app, key, a]], null],
+        [[[app, key, null]], b],
+        [entries, null],
+      ]);
+    });
+
+    it("stops all the changes when it raises", () => {
+      ApplicationEnv.put(app, key, a);
+
+      ApplicationEnv.changeHook = () => {
+        throw new Error("my_error");
+      };
+
+      const entries = [
+        [app, otherKey, b],
+        [app, key, c],
+      ];
+
+      assert.throws(() => ApplicationEnv.put(app, key, b), "my_error");
+      assert.throws(() => ApplicationEnv.putAll(entries), "my_error");
+      assert.strictEqual(ApplicationEnv.get(app, key, null), a);
+      assert.isNull(ApplicationEnv.get(app, otherKey, null));
+    });
+  });
+
   describe("clear()", () => {
     it("removes the values that were put", () => {
       ApplicationEnv.put(

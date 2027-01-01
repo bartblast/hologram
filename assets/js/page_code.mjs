@@ -14,11 +14,36 @@ import scriptDeps from "./script_deps.mjs";
 // each is fetched from, which build it is of, and how what it announces is defined.
 export default class PageCode {
   // The digests of the chunks this document was told of: the ones the document the server sent
-  // carries and the ones requested since. A snapshot saves the loaded ones.
+  // carries and the ones requested since. A snapshot saves the loaded ones, but for the code of
+  // other pages (see snapshotChunkDigests).
   static chunkDigests = new Set();
+
+  // Made public to make tests easier
+  // For each page mounted so far, by its module's name, the digests of the chunks it was mounted
+  // with, over all its mounts: a page whose code the tab holds keeps that code when it is mounted
+  // again.
+  static mountedChunkDigests = new Map();
+
+  // Made public to make tests easier
+  // The build of the last page the server described to the tab with a navigation's payload, as
+  // {buildDigest, chunksDigest}, each null when the payload names none, which a server of an earlier
+  // release sends. Null until a navigation: the build is the document's then.
+  //
+  // It is one value for the whole tab, since the tab holds each function once. A page whose code the
+  // tab holds keeps that code when it is mounted again, so its own code can be of an earlier build.
+  // A restore from a snapshot brings no payload and leaves the build as it is.
+  static pageBuild = null;
 
   // The modules of the pages mounted so far, whose code the tab holds.
   static #registeredPageModules = new Set();
+
+  // The digest of all the bundles of the build that the last page the server described is of (see
+  // pageBuild), or null when the server named none.
+  static buildDigest() {
+    return $.pageBuild === null
+      ? (globalThis.Hologram.buildDigest ?? null)
+      : $.pageBuild.buildDigest;
+  }
 
   // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1
   static chunkBundlePath(chunkDigest) {
@@ -26,6 +51,9 @@ export default class PageCode {
   }
 
   // The digest of the chunk files of the build the document was served from, sent in the boot data.
+  // Navigations don't move it, unlike pageChunksDigest: page snapshots are stamped with it and
+  // compared with it, so if it moved, Back and Forward would refuse the snapshots taken before a
+  // navigation to a page of another build.
   static chunksDigest() {
     return globalThis.Hologram.chunksDigest ?? null;
   }
@@ -115,13 +143,13 @@ export default class PageCode {
 
     delete globalThis.Hologram.pendingDataModel;
 
-    define(scriptDeps());
+    Type.ignoringNewAtoms(() => define(scriptDeps()));
   }
 
   // Defines the functions of the scripts that announced themselves (see ScriptRegistry), and nothing
   // else: a worker, which has no page to mount, calls it directly.
   static definePendingScripts() {
-    ScriptRegistry.defineLoaded(scriptDeps());
+    Type.ignoringNewAtoms(() => ScriptRegistry.defineLoaded(scriptDeps()));
   }
 
   // A page bundle or a chunk failed, one the document carried from the start or one requested
@@ -148,16 +176,18 @@ export default class PageCode {
     return $.#registeredPageModules.has(Type.atomToString(pageModule));
   }
 
-  // The digests of the chunks this document was told of that have loaded.
-  static loadedChunkDigests() {
-    return Array.from($.chunkDigests).filter((digest) =>
-      ScriptRegistry.isLoaded([digest]),
-    );
-  }
-
   // Adds the given digests to the chunks this document was told of (see chunkDigests).
   static noteChunks(digests) {
     digests.forEach((digest) => $.chunkDigests.add(digest));
+  }
+
+  // Adds the given digests to the chunks the given page was mounted with (see mountedChunkDigests).
+  static noteMountedChunks(pageModule, digests) {
+    const pageName = Type.atomToString(pageModule);
+    const mountedDigests = $.mountedChunkDigests.get(pageName) ?? new Set();
+
+    digests.forEach((digest) => mountedDigests.add(digest));
+    $.mountedChunkDigests.set(pageName, mountedDigests);
   }
 
   // Mirrors Hologram.Router.Helpers.page_bundle_path/2
@@ -165,15 +195,22 @@ export default class PageCode {
     return `/hologram/page-${Interpreter.moduleExName(pageModule)}-${pageDigest}.js`;
   }
 
+  // The digest of the chunk files of the build that the last page the server described is of (see
+  // pageBuild), or null when the server named none.
+  static pageChunksDigest() {
+    return $.pageBuild === null ? $.chunksDigest() : $.pageBuild.chunksDigest;
+  }
+
   static registerPageModule(pageModule) {
     $.#registeredPageModules.add(Type.atomToString(pageModule));
   }
 
   // Fetches the chunks with the given digests, unless the document has them (see ScriptRegistry).
-  // A chunk holds code of struct types that no bundle carries: their struct functions and their
-  // protocol implementations, or the exception/1 or blame/2 of an exception type. The server names
-  // the chunks a value on its way to the browser needs: those of the types whose struct or module it
-  // holds, with their blame/2, and those of exception/1 only for a type whose module it holds.
+  // A chunk holds code that pages share, or code of struct types that no bundle carries: their struct
+  // functions and their protocol implementations, or the exception/1 or blame/2 of an exception type.
+  // The server names the chunks with shared code that a page uses, and the chunks a value on its way
+  // to the browser needs: those of the types whose struct or module it holds, with their blame/2, and
+  // those of exception/1 only for a type whose module it holds.
   static requestChunks(digests) {
     $.noteChunks(digests);
 
@@ -199,6 +236,34 @@ export default class PageCode {
   // the boot data block holds for it.
   static runtimeDigest() {
     return $.#bundleDigest("hologram/runtime.js");
+  }
+
+  // The digests of the chunks a snapshot of the given page saves: the loaded chunks this document
+  // was told of, without the code that only other pages share (see ScriptRegistry.isSharedPageCode).
+  // Which of the struct types' chunks the page's state needs is not known here, so they are all in,
+  // and a chunk too many costs a restore one cached fetch. The code a page shares with others is
+  // known, though: it is among the chunks the page was mounted with. The rest would have a restore
+  // fetch and wait for the code of every page visited in the tab.
+  static snapshotChunkDigests(pageModule) {
+    const mountedDigests = $.mountedChunkDigests.get(
+      Type.atomToString(pageModule),
+    );
+
+    return Array.from($.chunkDigests).filter(
+      (digest) =>
+        ScriptRegistry.isLoaded([digest]) &&
+        (!ScriptRegistry.isSharedPageCode(digest) ||
+          mountedDigests?.has(digest) === true),
+    );
+  }
+
+  // Takes the build of the page the given navigation payload describes (see pageBuild). The digests
+  // have no order, so a payload of an older build moves the tab back to it.
+  static takePageBuild(payload) {
+    $.pageBuild = {
+      buildDigest: payload.buildDigest ?? null,
+      chunksDigest: payload.chunksDigest ?? null,
+    };
   }
 
   // The digest of the bundle the document's asset manifest names under the given static path, or

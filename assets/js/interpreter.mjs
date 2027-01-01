@@ -340,12 +340,17 @@ export default class Interpreter {
     );
   }
 
-  // All the frames an error carries, boxed, for the reports a developer reads.
+  // All the frames an error carries, boxed, for the reports a developer reads,
+  // without a nameless one, which would read as nil.nil/0 (see CallStack).
   // Code gets the ones of boxStacktrace() instead.
   static boxFullStacktrace(error) {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
-      : Type.list(error.stacktrace.map(CallStack.boxFrame));
+      : Type.list(
+          error.stacktrace
+            .filter((frame) => !CallStack.isNameless(frame))
+            .map(CallStack.boxFrame),
+        );
   }
 
   // The stacktrace an error carries, boxed, as code gets it on the BEAM, which
@@ -822,6 +827,11 @@ export default class Interpreter {
     return Type.nativeRecord(definition, recordValues);
   }
 
+  // The text of the place withNoWaitPlace() was given, or null when the running code is in none.
+  static currentNoWaitPlace() {
+    return noWaitPlace === null ? null : noWaitPlace();
+  }
+
   // The undefinedFunctionCall() of a process without an error handler of its own: the module's
   // $handle_undefined_function/2, unless the module exports the function, here or only on the server,
   // or the handler isn't here. A private function counts as missing, as on the BEAM. It asks for own
@@ -1254,6 +1264,35 @@ export default class Interpreter {
     globalThis[moduleJsName].__serverExports__ = new Set(exports);
   }
 
+  // Registers a port that waits: a JS function that takes terms and returns a promise of a term. The
+  // module is given by its atom text, also an Elixir one. A process that calls the port waits for the
+  // promise, while the other processes go on, and an error the promise is rejected with is thrown
+  // where the process waits. In code that can't wait, and in a build without pausable execution, a
+  // call raises before the port runs.
+  //
+  // What the port does before its first await runs as a part of the calling process. After it,
+  // another process can be the running one, so the port has to read what it needs of its process, and
+  // raise errors that need a stacktrace, before that.
+  static defineWaitingPort(moduleExName, functionName, arity, port) {
+    if (ERTS.scheduler === null) {
+      // Without the scheduler all the code runs in the root process.
+      return Interpreter.defineErlangFunction(
+        moduleExName,
+        functionName,
+        arity,
+        () =>
+          Interpreter.raisePortCantWaitError(moduleExName, functionName, arity),
+      );
+    }
+
+    return Interpreter.definePausableFunction(
+      moduleExName,
+      functionName,
+      arity,
+      ERTS.scheduler.portEntry(moduleExName, functionName, arity, port),
+    );
+  }
+
   // Deps: [:maps.get/2]
   static dotOperator(left, right) {
     // if left argument is a module, treat the operator as a remote function call
@@ -1453,7 +1492,7 @@ export default class Interpreter {
   }
 
   static isMatched(left, right, context) {
-    return Interpreter.matchOperator(right, left, context, false) !== false;
+    return Interpreter.matchOperator(right, left, context) !== false;
   }
 
   // Whether fun is a compiled fun that can be called with the args (a term), but whose code the page
@@ -1565,32 +1604,24 @@ export default class Interpreter {
   // are being pattern matched to different values
   // and to update the var values after pattern matching is finished.
   //
+  // Returns the right term, or false when it doesn't match.
+  //
   // right param is before left param, because we need the right arg evaluated before left arg.
-  static matchOperator(right, left, context, raiseMatchError = true) {
+  static matchOperator(right, left, context) {
     if (!context.vars.__matched__) {
       context.vars.__matched__ = {};
     }
 
     if (Type.isMatchPattern(left)) {
       // The term has to hold against both sides, so a side that doesn't hold
-      // fails the whole match, even where failing is answered rather than raised.
-      const result = Interpreter.matchOperator(
-        right,
-        left.right,
-        context,
-        raiseMatchError,
-      );
+      // fails the whole match.
+      const result = Interpreter.matchOperator(right, left.right, context);
 
       if (result === false) {
         return false;
       }
 
-      return Interpreter.matchOperator(
-        right,
-        left.left,
-        context,
-        raiseMatchError,
-      );
+      return Interpreter.matchOperator(right, left.left, context);
     }
 
     if (Type.isMatchPlaceholder(left)) {
@@ -1598,51 +1629,31 @@ export default class Interpreter {
     }
 
     if (Type.isVariablePattern(left)) {
-      return Interpreter.#matchVariablePattern(
-        right,
-        left,
-        context,
-        raiseMatchError,
-      );
+      return Interpreter.#matchVariablePattern(right, left, context);
     }
 
     if (Type.isConsPattern(left)) {
-      return Interpreter.#matchConsPattern(
-        right,
-        left,
-        context,
-        raiseMatchError,
-      );
+      return Interpreter.#matchConsPattern(right, left, context);
     }
 
     if (Type.isBitstringPattern(left)) {
-      return Interpreter.#matchBitstringPattern(
-        right,
-        left,
-        context,
-        raiseMatchError,
-      );
+      return Interpreter.#matchBitstringPattern(right, left, context);
     }
 
     if (Type.typeOf(left) !== Type.typeOf(right)) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     if (Type.isList(left) || Type.isTuple(left)) {
-      return Interpreter.#matchListOrTuple(
-        right,
-        left,
-        context,
-        raiseMatchError,
-      );
+      return Interpreter.#matchListOrTuple(right, left, context);
     }
 
     if (Type.isMap(left)) {
-      return Interpreter.#matchMap(right, left, context, raiseMatchError);
+      return Interpreter.#matchMap(right, left, context);
     }
 
     if (!Interpreter.isStrictlyEqual(left, right)) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     return right;
@@ -1975,10 +1986,12 @@ export default class Interpreter {
   // there. Unlike raiseCantWaitError(), it's raised where the wait is, so there's no promise to give up.
   // Names the place when it's known, see withNoWaitPlace().
   static raiseCantWaitHereError(action) {
+    const place = Interpreter.currentNoWaitPlace();
+
     const problem =
-      noWaitPlace === null
+      place === null
         ? "here, because it was called from code that can't wait"
-        : `in ${noWaitPlace()}, because code there can't wait`;
+        : `in ${place}, because code there can't wait`;
 
     Interpreter.raiseMisuseError(
       `can't ${action} ${problem}. Do it in an action instead, outside any callback passed to ` +
@@ -1986,10 +1999,20 @@ export default class Interpreter {
     );
   }
 
+  // Raises for a call of a port that waits (see defineWaitingPort()) in code that can't wait. It names
+  // the port, since in a build without client stacktraces nothing else tells which call it was.
+  static raisePortCantWaitError(moduleExName, functionName, arity) {
+    const module = Interpreter.inspect(Type.atom(moduleExName));
+    const name = Interpreter.inspectAtomAs("remote_call", functionName);
+
+    Interpreter.raiseCantWaitHereError(`wait for ${module}.${name}/${arity}`);
+  }
+
+  // This and raiseMatchError() raise the BEAM's raw reasons, which catch clauses match, and which
+  // normalize to CaseClauseError and MatchError for rescue.
+  // Deps: [:erlang.error/1]
   static raiseCaseClauseError(term) {
-    Interpreter.#raiseFieldBearingError("CaseClauseError", [
-      [Type.atom("term"), term],
-    ]);
+    Erlang["error/1"](Type.tuple([Type.atom("case_clause"), term]));
   }
 
   // Deps: [:erlang.error/1]
@@ -2119,21 +2142,25 @@ export default class Interpreter {
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
   }
 
+  // Raises a raw reason, see raiseCaseClauseError().
+  // Deps: [:erlang.error/1]
   static raiseMatchError(term) {
-    Interpreter.#raiseFieldBearingError("MatchError", [
-      [Type.atom("term"), term],
-    ]);
+    Erlang["error/1"](Type.tuple([Type.atom("badmatch"), term]));
   }
 
   // Raises UndefinedFunctionError with the message, for a function whose absence needs explaining.
+  // Deps: [:erlang.error/1]
   static raiseMissingFunctionError(module, functionName, arity, message) {
-    Interpreter.#raiseFieldBearingError("UndefinedFunctionError", [
+    const struct = Type.struct("UndefinedFunctionError", [
+      [Type.atom("__exception__"), Type.boolean(true)],
       [Type.atom("arity"), Type.integer(arity)],
       [Type.atom("function"), Type.atom(functionName)],
       [Type.atom("message"), Type.bitstring(message)],
       [Type.atom("module"), module],
       [Type.atom("reason"), Type.atom("function not exported")],
     ]);
+
+    Erlang["error/1"](struct);
   }
 
   static raiseMisuseError(message) {
@@ -3122,7 +3149,11 @@ export default class Interpreter {
         // error is raised there.
         if (popsFrameOnExit && result instanceof Promise) {
           popsFrameOnExit = false;
-          return result.finally(() => CallStack.pop());
+
+          // A process that waits is switched out by then, so CallStack has the
+          // frames of another one. The frame is popped from its own process's.
+          const frames = CallStack.frames();
+          return result.finally(() => frames.pop());
         }
 
         return result;
@@ -3677,14 +3708,6 @@ export default class Interpreter {
     }
   }
 
-  static #handleMatchFail(right, raiseMatchError) {
-    if (raiseMatchError) {
-      $.raiseMatchError(right);
-    }
-
-    return false;
-  }
-
   // Groups entries whose first item is a key by the key's type, lowest type
   // first, since keys of different types order by type alone.
   static #groupByKeyTypeOrder(entries) {
@@ -3825,9 +3848,9 @@ export default class Interpreter {
     return newUniq === null ? `o${oldUniq}` : Bitstring.encodeMapKey(newUniq);
   }
 
-  static #matchBitstringPattern(right, left, context, raiseMatchError) {
+  static #matchBitstringPattern(right, left, context) {
     if (!Type.isBitstring(right)) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     let chunkOffset = 0;
@@ -3837,7 +3860,7 @@ export default class Interpreter {
       const segment = $.#resolveComputedSize(left.segments[i], context);
 
       if (segment === null) {
-        return $.#handleMatchFail(right, raiseMatchError);
+        return false;
       }
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
@@ -3863,7 +3886,7 @@ export default class Interpreter {
         codePoint = $.#matchCodePoint(matchContext, segment);
 
         if (codePoint === null) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
 
         chunkBitCount = matchContext.offset - chunkOffset;
@@ -3878,13 +3901,13 @@ export default class Interpreter {
 
         // The rest has to be a whole number of units, like whole bytes for a binary.
         if (chunkBitCount % Bitstring.resolveSegmentUnit(segment) !== 0) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       } else {
         chunkBitCount = Bitstring.calculateSegmentBitCount(segment);
 
         if (chunkBitCount === null) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       }
 
@@ -3895,12 +3918,12 @@ export default class Interpreter {
         chunkBitCount !== 32 &&
         chunkBitCount !== 64
       ) {
-        return $.#handleMatchFail(right, raiseMatchError);
+        return false;
       }
 
       // A negative size, like a pinned -1, never matches, as on the BEAM.
       if (chunkBitCount < 0 || chunkOffset + chunkBitCount > rightBitCount) {
-        return $.#handleMatchFail(right, raiseMatchError);
+        return false;
       }
 
       const chunk = Bitstring.takeChunk(right, chunkOffset, chunkBitCount);
@@ -3913,7 +3936,7 @@ export default class Interpreter {
         decodedFloat = Bitstring.decodeSegmentChunk(segment, chunk);
 
         if (decodedFloat === null) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       }
 
@@ -3925,7 +3948,7 @@ export default class Interpreter {
 
         // An integer too big for the BEAM fails the match.
         if (decodedChunk === null) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
 
         // A variable already bound in this pattern fails the match when the
@@ -3934,11 +3957,10 @@ export default class Interpreter {
           decodedChunk,
           segmentValue,
           context,
-          raiseMatchError,
         );
 
         if (result === false) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
@@ -3949,7 +3971,7 @@ export default class Interpreter {
           segmentType === "integer" &&
           Bitstring.decodeSegmentChunk(segment, chunk) === null
         ) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       } else if (segmentType === "float") {
         // The BEAM decodes the chunk and compares the float with =:=, so a
@@ -3957,7 +3979,7 @@ export default class Interpreter {
         // doesn't match 0.0. The compiler turns integer literals into floats,
         // so an integer here is a pinned one, which never matches a float.
         if (!Type.isFloat(segmentValue)) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
 
         if (
@@ -3966,7 +3988,7 @@ export default class Interpreter {
             Type.floatToNumber(segmentValue),
           )
         ) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       } else if (segmentType === "integer" || codePoint !== null) {
         // The BEAM decodes the chunk and compares the integer with =:=, so a literal that doesn't
@@ -3979,19 +4001,19 @@ export default class Interpreter {
           decodedInteger === null ||
           !Interpreter.isStrictlyEqual(decodedInteger, segmentValue)
         ) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       } else {
         // A pinned value the BEAM can't build into the segment, like an atom in a binary segment,
         // fails the match on the BEAM instead of raising.
         if (Bitstring.findSegmentFailure(segment) !== null) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
 
         const segmentBitstring = Bitstring.fromSegments([segment]);
 
         if (!Interpreter.isStrictlyEqual(segmentBitstring, chunk)) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       }
 
@@ -3999,7 +4021,7 @@ export default class Interpreter {
     }
 
     if (chunkOffset !== rightBitCount) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     return right;
@@ -4024,16 +4046,16 @@ export default class Interpreter {
   }
 
   // Deps: [:erlang.hd/1, :erlang.tl/1]
-  static #matchConsPattern(right, left, context, raiseMatchError) {
+  static #matchConsPattern(right, left, context) {
     if (!Type.isList(right) || Type.isEmptyList(right)) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     if (
       Type.isList(left.tail) &&
       Type.isProperList(left.tail) !== Type.isProperList(right)
     ) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     const rightHead = Erlang["hd/1"](right);
@@ -4043,19 +4065,19 @@ export default class Interpreter {
       !Interpreter.isMatched(left.head, rightHead, context) ||
       !Interpreter.isMatched(left.tail, rightTail, context)
     ) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     return right;
   }
 
   // Left and right are both lists or both tuples (matchOperator compared their types).
-  static #matchListOrTuple(right, left, context, raiseMatchError) {
+  static #matchListOrTuple(right, left, context) {
     if (Type.isTuple(left)) {
       const size = Type.tupleSize(left);
 
       if (size !== Type.tupleSize(right)) {
-        return $.#handleMatchFail(right, raiseMatchError);
+        return false;
       }
 
       for (let i = 0; i < size; ++i) {
@@ -4066,7 +4088,7 @@ export default class Interpreter {
             context,
           )
         ) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          return false;
         }
       }
 
@@ -4080,7 +4102,7 @@ export default class Interpreter {
       count !== Type.listLength(right) ||
       Type.isProperList(left) !== Type.isProperList(right)
     ) {
-      return $.#handleMatchFail(right, raiseMatchError);
+      return false;
     }
 
     const leftItems = Type.listItems(left);
@@ -4094,14 +4116,14 @@ export default class Interpreter {
           context,
         )
       ) {
-        return $.#handleMatchFail(right, raiseMatchError);
+        return false;
       }
     }
 
     return right;
   }
 
-  static #matchMap(right, left, context, raiseMatchError) {
+  static #matchMap(right, left, context) {
     for (const [key, valuePattern] of Type.mapEntries(left)) {
       const rightValue = Type.mapGet(right, key);
 
@@ -4109,19 +4131,19 @@ export default class Interpreter {
         rightValue === undefined ||
         !Interpreter.isMatched(valuePattern, rightValue, context)
       ) {
-        return $.#handleMatchFail(right, raiseMatchError);
+        return false;
       }
     }
 
     return right;
   }
 
-  static #matchVariablePattern(right, left, context, raiseMatchError) {
+  static #matchVariablePattern(right, left, context) {
     if (Object.hasOwn(context.vars.__matched__, left.name)) {
       if (
         !Interpreter.isStrictlyEqual(context.vars.__matched__[left.name], right)
       ) {
-        return $.#handleMatchFail(right, raiseMatchError);
+        return false;
       }
     } else {
       context.vars.__matched__[left.name] = right;
@@ -4185,19 +4207,6 @@ export default class Interpreter {
     }
 
     scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
-  }
-
-  // Raises an exception struct carrying semantic fields and no :message -
-  // the message text derives at format time through the exception module's
-  // transpiled message/1 callback, the same code the server runs.
-  // Deps: [:erlang.error/1]
-  static #raiseFieldBearingError(aliasStr, fields) {
-    const struct = Type.struct(aliasStr, [
-      [Type.atom("__exception__"), Type.boolean(true)],
-      ...fields,
-    ]);
-
-    Erlang["error/1"](struct);
   }
 
   // Raises the reason from the function running, with a copy of its frame on top of the error's

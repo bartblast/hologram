@@ -14,7 +14,9 @@ defmodule Hologram.Conformance.OTP.SupervisorSuiteTest do
         :supervisor_SUITE,
         :supervisor_deadlock
       ],
-      case_timeout: 15_000,
+      # The limit the suite sets for its own cases. scale_start_stop_many_children starts and stops
+      # 101,000 children, which takes about 15 seconds on CI.
+      case_timeout: 60_000,
       failing: [
         {"ask process_info/2 for the current function of a process, which the client doesn't know " <>
            "(#2312)", [:auto_hibernate, :child_adm, :child_adm_simple]},

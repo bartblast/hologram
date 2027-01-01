@@ -57,10 +57,8 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            [:spawn_opt_max_heap_size, :trap_exit_badarg]},
           {"counts the reductions a process uses, which the client doesn't do yet (#2311)",
            [:bump_reductions]},
-          {"blocks all but one of the BEAM's schedulers with system_flag/2, which the " <>
-             "client can\'t do yet (#3199)", [:low_prio]},
           {"traces processes, which the client can't do yet (#2329)", [:yield2]},
-          {"asks for system info that the client doesn't have yet (#3199)",
+          {"asks for system info that the client doesn't have yet (#3234)",
            [:processes_iter, :processes_this_tab, :system_task_failed_enqueue, :yield]},
           {"looks at the BEAM's internal state, which the client doesn't have",
            [
@@ -74,29 +72,21 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :spawn_request_link_parent_exit_compound_reason
            ]},
           {"sends the BEAM's system tasks made only for its tests, which the client doesn't have",
-           [:otp_16642]},
-          {"suspends a process, which the client can't do yet (#3197)",
-           [:suspend_process_pausing_proc_timer]}
+           [:otp_16642]}
         ] ++
           from_otp("28.5.0.6", [
             {"starts another node, which the client can't do", [:monitor_time_offset_alias]}
-          ]) ++
-          from_otp(29, [
-            {"suspends a process, which the client can't do yet (#3197)",
-             [
-               :suspend_process_bif_timer_on_suspended,
-               :suspend_process_pausing_bif_timer,
-               :suspend_process_pausing_bif_timer_mass,
-               :suspend_process_pausing_bif_timer_multi_suspend,
-               :suspend_process_pausing_proc_timer_multi_suspend
-             ]}
           ]),
       not_run: [
+        # TODO: in #2311, take these cases off this list, so that they run again. low_prio also needs
+        # the scheduler to give low priority processes about 1/8 of the turns of normal ones. If it
+        # doesn't by then, move low_prio to :failing with that as the reason.
         {"keeps a process running without a pause, which blocks the page until the client " <>
            "can interrupt one (#2311)",
          [
            :exit_twice,
            :garb_other_running,
+           :low_prio,
            :no_priority_inversion,
            :no_priority_inversion2,
            :otp_6237,
@@ -108,8 +98,6 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
          [:spawn_against_old_node]},
         {"waits for the BEAM's system tasks made only for its tests, which the client " <>
            "doesn't have", [:system_task_blast]},
-        {"waits for a process that it can't suspend on the client yet (#3197)",
-         [:system_task_on_suspended]},
         {"spawns processes without a pause for 3 minutes, to use up the BEAM's PIDs, " <>
            "which crashes the tab", [:no_pid_wrap]}
       ],

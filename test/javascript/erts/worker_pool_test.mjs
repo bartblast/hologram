@@ -14,12 +14,14 @@ import AssetPathRegistry from "../../../assets/js/asset_path_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
-import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
-import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
+import SharedState from "../../../assets/js/erts/shared_state.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import TrustedTypes from "../../../assets/js/trusted_types.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WorkerLostError from "../../../assets/js/errors/worker_lost_error.mjs";
@@ -49,34 +51,51 @@ describe("WorkerPool", () => {
   // Statics and globals that the pool, the worker's side or a test sets, all of them shared with the other test files.
   const SAVED = [
     [AssetPathRegistry, ["entries", "manifest"]],
-    [ERTS, ["clockOffset", "keptTimeOffset", "localTermHashSeed", "scheduler"]],
+    [
+      ERTS,
+      [
+        "clockFloor",
+        "clockOffset",
+        "keptTimeOffset",
+        "lastNowMicroseconds",
+        "localTermHashSeed",
+        "scheduler",
+        "threads",
+        "workerPool",
+      ],
+    ],
     [NodeTable, ["clientCreation"]],
-    [ScriptRegistry, ["paths", "statuses"]],
+    [Threads, ["handlers"]],
     [TrustedTypes, ["cachedPolicy"]],
     [
       WorkerPool,
       [
+        "calls",
         "failures",
+        "heldPorts",
         "maxSize",
         "nextCallId",
-        "nextId",
         "releasedDigests",
         "scripts",
         "workers",
       ],
     ],
-    [WorkerRuntime, ["dataLayer", "hasFailed", "startedCalls"]],
-    [globalThis, ["Worker", "importScripts", "navigator", "postMessage"]],
-    [globalThis.Hologram, ["assetManifest", "pendingScripts", "sync"]],
+    [globalThis, ["Worker", "navigator", "postMessage"]],
+    [globalThis.Hologram, ["assetManifest", "sync"]],
   ];
 
   // The workers created, in order.
   let created, restoreSaved;
 
+  // Copies what it's sent and moves the ports, as a browser does.
   class FakeWorker {
     isTerminated = false;
     listeners = {};
+    ports = new Map();
     posted = [];
+
+    // The envelopes that came to the worker's ports, by the peer slot.
+    received = new Map();
 
     constructor(url) {
       this.url = url;
@@ -87,9 +106,18 @@ describe("WorkerPool", () => {
       this.listeners[type] = listener;
     }
 
-    // Copies the message, as a browser does, so a later change of what was posted doesn't show here.
-    postMessage(message) {
-      this.posted.push(structuredClone(message));
+    postMessage(message, transfer = []) {
+      const copy = structuredClone(message, {transfer: transfer});
+      this.posted.push(copy);
+
+      if (copy.type === "connect") {
+        copy.ports.forEach(([peerSlot, port]) => {
+          const envelopes = [];
+          this.ports.set(peerSlot, port);
+          this.received.set(peerSlot, envelopes);
+          port.onmessage = ({data}) => envelopes.push(data);
+        });
+      }
     }
 
     terminate() {
@@ -98,17 +126,26 @@ describe("WorkerPool", () => {
 
     // What the worker does, called by the tests.
 
-    fail(digests = [], startedCalls = []) {
-      this.send({
-        type: "failed",
-        digests: digests,
-        reason: "my_reason",
-        startedCalls: startedCalls,
-      });
+    fail(digests = []) {
+      this.send({type: "failed", digests: digests, reason: "my_reason"});
+    }
+
+    getReady() {
+      this.send({type: "ready"});
     }
 
     raiseError(message = "my_message") {
       this.listeners.error({message: message});
+    }
+
+    // Sends the body over the channel to the peer slot.
+    post(peerSlot, body) {
+      this.ports.get(peerSlot).postMessage({
+        body: body,
+        clock: 0,
+        knows: {entries: [], spawns: []},
+        now: 0,
+      });
     }
 
     send(message) {
@@ -116,8 +153,44 @@ describe("WorkerPool", () => {
     }
   }
 
-  // The messages the worker was sent after its start.
-  const postedAfterStart = (worker) => worker.posted.slice(1);
+  const waitUntil = async (condition) => {
+    while (!condition()) {
+      await waitForEventLoop();
+    }
+  };
+
+  // Returns the bodies that the worker got from the peer slot, once there are that many.
+  const receive = async (worker, count, peerSlot = 0) => {
+    const envelopes = worker.received.get(peerSlot);
+    await waitUntil(() => envelopes.length >= count);
+
+    return envelopes.map(({body}) => body);
+  };
+
+  // The same without the numbers of the entries, and without the entries about the slots' states.
+  const receiveWork = async (worker, count) => {
+    const isWork = ({body}) => body.kind !== "slot";
+    const envelopes = worker.received.get(0);
+    await waitUntil(() => envelopes.filter(isWork).length >= count);
+
+    return envelopes
+      .filter(isWork)
+      .map(({body: {number: _number, origin: _origin, ...fields}}) => fields);
+  };
+
+  // Resolves with the bodies of a type that reach the page, once there are that many. Each comes with
+  // the slot it was sent to and the one it came from.
+  const collectOnPage = (type) => {
+    const handled = [];
+
+    Threads.handlers[type] = (body, peerSlot) =>
+      handled.push([Threads.actingSlot, peerSlot, body.name]);
+
+    return async (count) => {
+      await waitUntil(() => handled.length >= count);
+      return handled;
+    };
+  };
 
   const startWorkers = (count) => {
     for (let i = 0; i < count; i++) {
@@ -127,7 +200,16 @@ describe("WorkerPool", () => {
     return created;
   };
 
-  const call = (id = 0) => WorkerPool.call(id, module, fun, args);
+  const startReadyWorkers = (count) => {
+    const workers = startWorkers(count);
+    workers.forEach((worker) => worker.getReady());
+
+    return workers;
+  };
+
+  const slotStates = () => Object.fromEntries(Threads.slotStates);
+
+  const call = (slot = 1) => WorkerPool.call(slot, module, fun, args);
 
   const result = (id, term) => ({
     type: "result",
@@ -165,11 +247,7 @@ describe("WorkerPool", () => {
 
   const START_ERROR = `${RUNTIME_PATH} couldn't be fetched, was blocked by the Content Security Policy or threw an error`;
 
-  const assertLost = (id) => {
-    assert.isTrue(created[id].isTerminated);
-    assert.isFalse(WorkerPool.workers.has(id));
-    assert.lengthOf(WorkerPool.failures, 1);
-  };
+  const STAND_IN_REASON = "the page stands in for it, as it couldn't start";
 
   beforeEach(() => {
     const saved = SAVED.flatMap(([owner, names]) =>
@@ -195,10 +273,20 @@ describe("WorkerPool", () => {
     AssetPathRegistry.manifest = null;
     TrustedTypes.cachedPolicy = null;
 
+    Scheduler.reset();
+    Threads.reset();
+    Threads.handlers = {};
+    ERTS.clockFloor = 0;
+    ERTS.clockOffset = 0;
+    ERTS.scheduler = Scheduler;
+    ERTS.threads = Threads;
+    ERTS.workerPool = WorkerPool;
+
+    WorkerPool.calls = new Map();
     WorkerPool.failures = [];
+    WorkerPool.heldPorts = new Map();
     WorkerPool.maxSize = 3;
     WorkerPool.nextCallId = 0;
-    WorkerPool.nextId = 0;
     WorkerPool.releasedDigests = new Set();
     WorkerPool.scripts = [];
     WorkerPool.workers = new Map();
@@ -211,6 +299,17 @@ describe("WorkerPool", () => {
 
   afterEach(() => {
     sinon.restore();
+    SharedState.reset();
+    OsEnv.clear();
+
+    WorkerPool.heldPorts.forEach((ports) =>
+      ports.forEach((port) => port.close()),
+    );
+
+    created.forEach(({ports}) => ports.forEach((port) => port.close()));
+
+    Scheduler.reset();
+    Threads.reset();
     restoreSaved();
   });
 
@@ -219,59 +318,60 @@ describe("WorkerPool", () => {
   });
 
   describe("addScript()", () => {
-    it("loads the script in every worker, also in a starting one", () => {
+    it("loads the script in every worker, also in a starting one", async () => {
       const workers = startWorkers(2);
-      workers[0].send({type: "ready"});
+      workers[0].getReady();
 
       WorkerPool.addScript(scriptA);
       WorkerPool.addScript(scriptB);
+      workers[1].getReady();
 
       for (const worker of workers) {
-        assert.deepStrictEqual(postedAfterStart(worker), [
-          {type: "load", script: scriptA},
-          {type: "load", script: scriptB},
+        assert.deepStrictEqual(await receiveWork(worker, 2), [
+          {type: "entry", kind: "load", script: scriptA},
+          {type: "entry", kind: "load", script: scriptB},
         ]);
       }
     });
 
-    it("ignores a script that was released before it was defined", () => {
-      const [worker] = startWorkers(1);
+    it("ignores a script that was released before it was defined", async () => {
+      const [worker] = startReadyWorkers(1);
 
       WorkerPool.releaseScripts([scriptA.digest]);
       WorkerPool.addScript(scriptA);
+      WorkerPool.addScript(scriptB);
 
-      assert.deepStrictEqual(WorkerPool.scripts, []);
+      assert.deepStrictEqual(WorkerPool.scripts, [scriptB]);
 
-      assert.deepStrictEqual(postedAfterStart(worker), [
-        {type: "release", digests: [scriptA.digest]},
+      assert.deepStrictEqual(await receiveWork(worker, 2), [
+        {type: "entry", kind: "release", digests: [scriptA.digest]},
+        {type: "entry", kind: "load", script: scriptB},
       ]);
     });
   });
 
   describe("call()", () => {
     it("posts the call and resolves with the result", async () => {
-      const [worker] = startWorkers(1);
-      worker.send({type: "ready"});
-
+      const [worker] = startReadyWorkers(1);
       const promise = call();
-      const [message] = postedAfterStart(worker);
 
-      assert.deepStrictEqual(message, {
-        type: "call",
-        id: 0,
-        call: Serializer.serialize(Type.tuple([module, fun, args]), "client"),
-      });
+      assert.deepStrictEqual(await receiveWork(worker, 1), [
+        {
+          type: "call",
+          id: 0,
+          call: Serializer.serialize(Type.tuple([module, fun, args]), "client"),
+        },
+      ]);
 
       worker.send(result(0, Type.tuple([a, b])));
 
       assert.deepStrictEqual(await promise, Type.tuple([a, b]));
-      assert.equal(WorkerPool.workers.get(0).calls.size, 0);
-      assert.isFalse(worker.isTerminated);
+      assert.equal(WorkerPool.calls.size, 0);
     });
 
     it("gives each answer to its own call", async () => {
-      const workers = startWorkers(2);
-      const promises = [call(0), call(0), call(1)];
+      const workers = startReadyWorkers(2);
+      const promises = [call(1), call(1), call(2)];
 
       workers[1].send(result(2, Type.integer(2)));
       workers[0].send(result(1, Type.integer(1)));
@@ -283,15 +383,16 @@ describe("WorkerPool", () => {
       );
     });
 
-    it("posts to a starting worker at once, after its start and scripts", () => {
+    it("comes after the scripts added before it", async () => {
       const [worker] = startWorkers(1);
 
       WorkerPool.addScript(scriptA);
       call();
+      worker.getReady();
 
       assert.deepStrictEqual(
-        worker.posted.map(({type}) => type),
-        ["start", "load", "call"],
+        (await receiveWork(worker, 2)).map(({kind, type}) => kind ?? type),
+        ["load", "call"],
       );
     });
 
@@ -301,7 +402,7 @@ describe("WorkerPool", () => {
       ["throw", a],
     ]) {
       it(`rejects with a boxed error of kind ${kind}`, async () => {
-        const [worker] = startWorkers(1);
+        const [worker] = startReadyWorkers(1);
         const promise = call();
 
         worker.send({
@@ -322,7 +423,7 @@ describe("WorkerPool", () => {
     }
 
     it("rejects with the name and message of any other error", async () => {
-      const [worker] = startWorkers(1);
+      const [worker] = startReadyWorkers(1);
       const promise = call();
 
       worker.send({
@@ -339,20 +440,20 @@ describe("WorkerPool", () => {
     });
 
     it("rejects when the answer can't be read", async () => {
-      const [worker] = startWorkers(1);
+      const [worker] = startReadyWorkers(1);
       const promise = call();
 
       worker.send({type: "result", id: 0, result: "["});
 
       assert.instanceOf(await rejection(promise), SyntaxError);
-      assert.equal(WorkerPool.workers.get(0).calls.size, 0);
+      assert.equal(WorkerPool.calls.size, 0);
     });
 
     it("rejects, posting nothing, when an argument can't be serialized", async () => {
-      const [worker] = startWorkers(1);
+      const [worker] = startReadyWorkers(1);
 
       const error = await rejection(
-        WorkerPool.call(0, module, fun, Type.list([Symbol("my_symbol")])),
+        WorkerPool.call(1, module, fun, Type.list([Symbol("my_symbol")])),
       );
 
       assert.instanceOf(error, HologramRuntimeError);
@@ -362,202 +463,51 @@ describe("WorkerPool", () => {
         'type "symbol" is not supported by the serializer',
       );
 
-      assert.deepStrictEqual(postedAfterStart(worker), []);
-      assert.equal(WorkerPool.workers.get(0).calls.size, 0);
+      assert.equal(WorkerPool.calls.size, 0);
+
+      // Comes first, so there was nothing before it.
+      WorkerPool.addScript(scriptA);
+      const [first] = await receiveWork(worker, 1);
+      assert.equal(first.kind, "load");
     });
 
-    it("rejects when there's no such worker, or no more", async () => {
-      await assertNeverRan(call(7), "worker 7 isn't running");
+    it("rejects when the slot isn't started", async () => {
+      await assertNeverRan(call(2), "worker 2 isn't running");
+    });
 
-      const [worker] = startWorkers(1);
+    it("rejects when the worker answers that it takes no calls any more", async () => {
+      const [worker] = startReadyWorkers(1);
       worker.fail();
 
-      await assertNeverRan(call(0), "worker 0 isn't running");
-      assert.deepStrictEqual(postedAfterStart(worker), []);
+      const promise = call();
+      assert.equal((await receiveWork(worker, 1))[0].type, "call");
+      worker.send({type: "lost", id: 0, reason: "my_reason"});
+
+      await assertNeverRan(promise, "my_reason");
     });
 
-    it("rejects the calls of a worker lost while starting", async () => {
+    it("rejects the calls to an adopted slot, made before and after", async () => {
       const [worker] = startWorkers(1);
       const promises = [call(), call()];
 
       worker.raiseError();
+      promises.push(call());
 
       for (const promise of promises) {
-        await assertNeverRan(promise, `${START_ERROR}: my_message`);
+        await assertNeverRan(promise, STAND_IN_REASON);
       }
 
-      assert.isTrue(worker.isTerminated);
-    });
-
-    it("rejects all the calls of a failed worker that had started none", async () => {
-      const [worker] = startWorkers(1);
-      const promises = [call(), call()];
-
-      worker.fail();
-
-      for (const promise of promises) {
-        await assertNeverRan(promise, "my_reason");
-      }
-
-      assert.isTrue(worker.isTerminated);
-    });
-
-    it("lets a failed worker finish the calls it had started", async () => {
-      const [worker] = startWorkers(1);
-      worker.send({type: "ready"});
-
-      const promises = [call(), call(), call()];
-      worker.fail([], [0, 2]);
-
-      await assertNeverRan(promises[1], "my_reason");
-      assert.isFalse(WorkerPool.workers.has(0));
-      assert.isFalse(worker.isTerminated);
-
-      worker.send(result(2, b));
-      assert.deepStrictEqual(await promises[2], b);
-      assert.isFalse(worker.isTerminated);
-
-      worker.send({
-        type: "errored",
-        id: 0,
-        name: "TypeError",
-        message: "my_message",
-      });
-
-      assert.instanceOf(await rejection(promises[0]), HologramRuntimeError);
-      assert.isTrue(worker.isTerminated);
+      assert.equal(WorkerPool.calls.size, 0);
     });
 
     it("leaves the calls of the other workers alone", async () => {
-      const workers = startWorkers(2);
-      const promise = call(1);
+      const workers = startReadyWorkers(2);
+      const promise = call(2);
 
       workers[0].fail();
       workers[1].send(result(0, a));
 
       assert.deepStrictEqual(await promise, a);
-    });
-  });
-
-  // Both sides run here, in one realm. What they post is copied, and delivered later and in order, as
-  // a browser does.
-  describe("call() with the worker's side", () => {
-    class JoinedWorker extends FakeWorker {
-      constructor(url) {
-        super(url);
-
-        globalThis.postMessage = (message) => {
-          const copy = structuredClone(message);
-          queueMicrotask(() => this.send(copy));
-        };
-      }
-
-      postMessage(message) {
-        super.postMessage(message);
-
-        const copy = structuredClone(message);
-        queueMicrotask(() => WorkerRuntime.handleMessage({data: copy}));
-      }
-    }
-
-    const define = (name, arity, jsFunction) =>
-      Interpreter.defineErlangFunction(
-        "worker_pool_test",
-        name,
-        arity,
-        jsFunction,
-      );
-
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-
-      ScriptRegistry.paths = new Map();
-      ScriptRegistry.statuses = new Map();
-
-      WorkerRuntime.dataLayer = null;
-      WorkerRuntime.hasFailed = false;
-      WorkerRuntime.startedCalls = new Set();
-
-      globalThis.Hologram.pendingScripts = [];
-      globalThis.Hologram.sync = null;
-      globalThis.Worker = JoinedWorker;
-
-      sinon.stub(PortedFunctions, "define");
-
-      // Any other function of the module is missing, not the whole module.
-      define("pair", 2, (left, right) => Type.tuple([left, right]));
-
-      WorkerPool.startWorker();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      delete globalThis.Erlang_Worker_Pool_Test;
-    });
-
-    it("returns", async () => {
-      const promise = WorkerPool.call(0, module, Type.atom("pair"), args);
-
-      assert.deepStrictEqual(await promise, Type.tuple([a, b]));
-      assert.equal(WorkerPool.workers.get(0).state, "ready");
-    });
-
-    it("raises", async () => {
-      const struct = Type.errorStruct("ArgumentError", "my_message");
-
-      define("my_fun", 2, () => {
-        throw new HologramBoxedError(struct);
-      });
-
-      const error = await rejection(call());
-
-      assert.instanceOf(error, HologramBoxedError);
-      assert.deepStrictEqual(error.struct, struct);
-      assert.include(error.message, "** (ArgumentError) my_message");
-    });
-
-    it("tells which function is missing", async () => {
-      const error = await rejection(call());
-
-      assert.instanceOf(error, HologramBoxedError);
-      assert.isTrue(Type.isStruct(error.struct, "UndefinedFunctionError"));
-
-      assert.include(error.text, ":worker_pool_test.my_fun/2 is undefined");
-    });
-
-    it("finds a function of a script added just before", async () => {
-      globalThis.importScripts = sinon.spy(() =>
-        globalThis.Hologram.pendingScripts.push({
-          define: () => define("my_fun", 2, (_left, right) => right),
-          digest: undefined,
-        }),
-      );
-
-      WorkerPool.addScript(scriptA);
-
-      assert.deepStrictEqual(await call(), b);
-      sinon.assert.calledOnceWithExactly(
-        globalThis.importScripts,
-        scriptA.path,
-      );
-    });
-
-    it("never runs behind a script that can't be loaded", async () => {
-      const spy = sinon.spy(() => a);
-      define("my_fun", 2, spy);
-
-      globalThis.importScripts = () => {
-        throw new Error("my_error");
-      };
-
-      WorkerPool.addScript(scriptA);
-
-      await assertNeverRan(call(), "Error: my_error");
-      await waitForEventLoop();
-
-      sinon.assert.notCalled(spy);
-      assertLost(0);
     });
   });
 
@@ -567,20 +517,17 @@ describe("WorkerPool", () => {
     });
 
     it("is true with a starting or a ready worker", () => {
+      WorkerPool.maxSize = 1;
+
       const [worker] = startWorkers(1);
       assert.isTrue(WorkerPool.isAvailable());
 
-      worker.send({type: "ready"});
-      assert.isTrue(WorkerPool.isAvailable());
-    });
-
-    it("is true when the pool is full", () => {
-      startWorkers(3);
+      worker.getReady();
       assert.isTrue(WorkerPool.isAvailable());
     });
 
     it("is true as long as one worker is left after a failure", () => {
-      const workers = startWorkers(2);
+      const workers = startReadyWorkers(2);
 
       workers[0].fail();
       assert.isTrue(WorkerPool.isAvailable());
@@ -593,6 +540,17 @@ describe("WorkerPool", () => {
       globalThis.Worker = sinon.stub().throws(new TypeError("my_message"));
       WorkerPool.startWorker();
 
+      assert.isFalse(WorkerPool.isAvailable());
+    });
+
+    it("is false when no slot is left, also after the failure is cleared", () => {
+      WorkerPool.maxSize = 1;
+      WorkerPool.addScript(scriptA);
+      startWorkers(1)[0].fail([scriptA.digest]);
+
+      WorkerPool.releaseScripts([scriptA.digest]);
+
+      assert.deepStrictEqual(WorkerPool.failures, []);
       assert.isFalse(WorkerPool.isAvailable());
     });
   });
@@ -623,20 +581,30 @@ describe("WorkerPool", () => {
 
       assert.equal(module.default.maxSize, 1);
     });
+
+    it("is at most 255, the highest slot", async () => {
+      setNavigator({hardwareConcurrency: 256});
+
+      const module =
+        await import("../../../assets/js/erts/worker_pool.mjs?with-many-processors");
+
+      assert.equal(module.default.maxSize, 255);
+    });
   });
 
   describe("releaseScripts()", () => {
-    it("tells every worker, and a later one doesn't load the scripts", () => {
-      const workers = startWorkers(2);
+    it("tells every worker, and a later one doesn't load the scripts", async () => {
+      const workers = startReadyWorkers(2);
       WorkerPool.addScript(scriptA);
       WorkerPool.addScript(scriptB);
 
       // LiveReload keeps the digests in a set.
       WorkerPool.releaseScripts(new Set([scriptA.digest]));
 
-      for (const worker of workers) {
-        assert.deepStrictEqual(postedAfterStart(worker).at(-1), {
-          type: "release",
+      for (const worker of [...workers]) {
+        assert.deepStrictEqual((await receiveWork(worker, 3)).at(-1), {
+          type: "entry",
+          kind: "release",
           digests: [scriptA.digest],
         });
       }
@@ -644,6 +612,106 @@ describe("WorkerPool", () => {
       WorkerPool.startWorker();
       assert.deepStrictEqual(created[2].posted[0].scripts, [scriptB]);
     });
+  });
+
+  it("shareRules() gives each worker a frame either in its snapshot or as an entry", async () => {
+    const frame1 = {policy_digest: "1", rules: {}};
+    const frame2 = {policy_digest: "2", rules: {}};
+    const [worker1] = startReadyWorkers(1);
+
+    WorkerPool.shareRules(frame1);
+    const [, worker2] = startWorkers(1);
+    WorkerPool.shareRules(frame2);
+    worker2.getReady();
+
+    const [entry1, entry2] = [frame1, frame2].map((frame) => ({
+      type: "entry",
+      kind: "rules",
+      frame: frame,
+    }));
+
+    assert.deepStrictEqual(worker1.posted[0].sharedState.rules, []);
+    assert.deepStrictEqual(await receiveWork(worker1, 2), [entry1, entry2]);
+
+    assert.deepStrictEqual(worker2.posted[0].sharedState.rules, [frame1]);
+    assert.deepStrictEqual(await receiveWork(worker2, 1), [entry2]);
+  });
+
+  describe("shareState()", () => {
+    beforeEach(() => WorkerPool.shareState());
+
+    const entries = (bodies) =>
+      bodies.map(({kind, key, names, number}) => [number, kind, key ?? names]);
+
+    // The page has an atom that isn't posted yet when the worker starts, which mustn't be posted only to
+    // the workers before it.
+    it("gives a new worker each change either in its snapshot or as an entry", async () => {
+      const [worker1] = startReadyWorkers(1);
+
+      OsEnv.put("NAME_1", "a");
+      Type.atom("worker_pool_test_new_atom");
+      const [, worker2] = startWorkers(1);
+      OsEnv.put("NAME_2", "b");
+      worker2.getReady();
+
+      const {sharedState, threads} = worker2.posted[0];
+      const {entryCounts} = threads;
+
+      assert.deepStrictEqual(sharedState.atoms, ["worker_pool_test_new_atom"]);
+      assert.deepStrictEqual(
+        sharedState.changes.map(([kind, {key, value}]) => [kind, key, value]),
+        [["env", "NAME_1", "a"]],
+      );
+
+      // The two states of slot 1 and the first change.
+      assert.deepStrictEqual(entryCounts, new Map([[0, 3]]));
+
+      const expected = [
+        [4, "atoms", ["worker_pool_test_new_atom"]],
+        [5, "slot", undefined],
+        [6, "env", "NAME_2"],
+        [7, "slot", undefined],
+      ];
+
+      assert.deepStrictEqual(entries(await receive(worker2, 4)), expected);
+      assert.deepStrictEqual(
+        entries(await receive(worker1, 7)).slice(3),
+        expected,
+      );
+    });
+
+    it("tells the workers of no atoms in a call's answer, which come from the worker", async () => {
+      const [worker] = startReadyWorkers(1);
+      const promise = call();
+      const hook = sinon.spy(Type, "newAtomHook");
+
+      worker.send({
+        ...result(0, a),
+        result: Serializer.serialize(a, "client").replace(
+          /a(?=[^a]*$)/,
+          "worker_pool_test_answer",
+        ),
+      });
+
+      assert.equal((await promise).value, "worker_pool_test_answer");
+      sinon.assert.notCalled(hook);
+    });
+  });
+
+  it("the page applies the entries of a worker", async () => {
+    const [worker] = startReadyWorkers(1);
+
+    worker.post(0, {
+      type: "entry",
+      kind: "env",
+      key: "NAME",
+      value: "a",
+      clock: 1,
+      origin: 1,
+      number: 1,
+    });
+
+    await waitUntil(() => OsEnv.get("NAME") === "a");
   });
 
   describe("startWorker()", () => {
@@ -655,7 +723,7 @@ describe("WorkerPool", () => {
       sinon.stub(Date, "now").returns(50_000);
       sinon.stub(performance, "now").returns(200);
 
-      assert.equal(WorkerPool.startWorker(), 0);
+      assert.equal(WorkerPool.startWorker(), 1);
 
       const [worker] = created;
       assert.equal(worker.url, RUNTIME_PATH);
@@ -669,10 +737,61 @@ describe("WorkerPool", () => {
           clientCreation: NodeTable.clientCreation,
           clockOrigin: 49_800,
           localTermHashSeed: ERTS.localTermHashSeed,
+          maxSize: 3,
           scripts: [scriptA, scriptB],
+          sharedState: {atoms: [], changes: [], rules: []},
+          slot: 1,
+          threads: {
+            clock: 0,
+            entryCounts: new Map([[0, 2]]),
+            slotStates: new Map(),
+            spawnCounts: new Map(),
+          },
           timeOffset: ERTS.keptTimeOffset,
         },
       ]);
+    });
+
+    it("sends a clock origin that goes by the page's own clock, not by what other threads have sent", () => {
+      sinon.stub(Date, "now").returns(50_000);
+      sinon.stub(performance, "now").returns(200);
+      ERTS.clockFloor = 230;
+
+      WorkerPool.startWorker();
+
+      assert.equal(created[0].posted[0].clockOrigin, 49_800);
+    });
+
+    it("sends the page's times with the ports, and nothing that goes by the OS clock", () => {
+      const now = sinon.stub(performance, "now").returns(200);
+      WorkerPool.startWorker();
+
+      now.returns(300);
+      ERTS.clockFloor = 330.5;
+      ERTS.lastNowMicroseconds = 500n;
+      created[0].getReady();
+
+      const connect = created[0].posted[1];
+
+      assert.equal(connect.type, "connect");
+      assert.notProperty(connect, "clockOrigin");
+
+      assert.deepStrictEqual(connect.times, {
+        lastNow: 500n,
+        now: 330.5,
+        pageNow: 300,
+      });
+    });
+
+    it("sends a clock origin that leaves the worker behind, not ahead, after a pause between reading the clocks", () => {
+      // Each reading takes 10 ms.
+      let elapsed = 0;
+      sinon.stub(Date, "now").callsFake(() => 50_000 + (elapsed += 10));
+      sinon.stub(performance, "now").callsFake(() => 200 + (elapsed += 10));
+
+      WorkerPool.startWorker();
+
+      assert.equal(created[0].posted[0].clockOrigin, 49_810);
     });
 
     it("sends an up-to-date time offset", () => {
@@ -704,8 +823,6 @@ describe("WorkerPool", () => {
       sinon.stub(PortedFunctions, "define");
       globalThis.Hologram.sync = null;
       globalThis.postMessage = sinon.spy();
-      WorkerRuntime.hasFailed = false;
-
       WorkerRuntime.handleMessage({data: created[0].posted[0]});
 
       sinon.assert.calledOnceWithExactly(globalThis.postMessage, {
@@ -741,7 +858,7 @@ describe("WorkerPool", () => {
     it("starts no more workers than the maximum", () => {
       const ids = [1, 2, 3, 4].map(() => WorkerPool.startWorker());
 
-      assert.deepStrictEqual(ids, [0, 1, 2, null]);
+      assert.deepStrictEqual(ids, [1, 2, 3, null]);
       assert.lengthOf(created, 3);
       assert.deepStrictEqual(WorkerPool.failures, []);
     });
@@ -755,7 +872,7 @@ describe("WorkerPool", () => {
       assert.isNull(WorkerPool.startWorker());
 
       sinon.assert.calledOnce(constructor);
-      assert.deepStrictEqual([...WorkerPool.workers.keys()], [0]);
+      assert.deepStrictEqual(slotStates(), {1: "starting", 2: "adopted"});
       assert.isFalse(worker.isTerminated);
 
       assertWarned(
@@ -764,190 +881,413 @@ describe("WorkerPool", () => {
     });
   });
 
+  describe("startSlot()", () => {
+    it("starts nothing when the slot is started already", () => {
+      WorkerPool.startSlot(2);
+      WorkerPool.startSlot(2);
+
+      assert.lengthOf(created, 1);
+      assert.deepStrictEqual(slotStates(), {2: "starting"});
+    });
+
+    it("is what a worker asks for with a start request", async () => {
+      const [worker] = startReadyWorkers(1);
+
+      worker.post(0, {type: "start", slot: 3});
+      worker.post(0, {type: "start", slot: 3});
+      worker.post(0, {type: "start", slot: 2});
+      await waitUntil(() => created.length === 3);
+
+      assert.deepStrictEqual(slotStates(), {
+        1: "ready",
+        2: "starting",
+        3: "starting",
+      });
+    });
+
+    it("adopts the slot at once after a failure", () => {
+      startReadyWorkers(1)[0].fail();
+      WorkerPool.startSlot(2);
+
+      assert.lengthOf(created, 1);
+      assert.deepStrictEqual(slotStates(), {1: "retired", 2: "adopted"});
+      assertWarned(LOST_WARNING);
+    });
+  });
+
+  describe("channels", () => {
+    it("go from a ready worker to every other slot, also to an unstarted one", () => {
+      const [worker] = startReadyWorkers(1);
+
+      assert.deepStrictEqual(
+        [...worker.ports.keys()].sort((left, right) => left - right),
+        [0, 2, 3],
+      );
+    });
+
+    it("keep what was sent to a slow worker, in order", async () => {
+      const [worker] = startWorkers(1);
+      const spawn = (name) => ({type: "spawn", name: name});
+
+      Threads.post(1, spawn("a"));
+      Threads.post(1, spawn("b"));
+      await waitForEventLoop();
+
+      worker.getReady();
+      Threads.post(1, spawn("c"));
+
+      const work = await receiveWork(worker, 3);
+
+      assert.deepStrictEqual(
+        work.map(({name}) => name),
+        ["a", "b", "c"],
+      );
+    });
+
+    it("keep what a worker sent to an unstarted slot until that one is ready", async () => {
+      const [worker1] = startReadyWorkers(1);
+      worker1.post(2, {type: "message", name: "a"});
+      await waitForEventLoop();
+
+      const [, worker2] = startWorkers(1);
+      await waitForEventLoop();
+      worker2.getReady();
+
+      assert.deepStrictEqual(await receive(worker2, 1, 1), [
+        {type: "message", name: "a"},
+      ]);
+    });
+
+    it("join two slots that start at the same time, whichever is ready first", async () => {
+      const [worker1, worker2] = startWorkers(2);
+
+      worker2.getReady();
+      worker2.post(1, {type: "message", name: "a"});
+      await waitForEventLoop();
+
+      worker1.getReady();
+      worker1.post(2, {type: "message", name: "b"});
+
+      assert.deepStrictEqual(await receive(worker1, 1, 2), [
+        {type: "message", name: "a"},
+      ]);
+
+      assert.deepStrictEqual(await receive(worker2, 1, 1), [
+        {type: "message", name: "b"},
+      ]);
+    });
+
+    it("are made once for each pair of slots", () => {
+      const connect = sinon.spy(Threads, "connect");
+      const channelCount = sinon.spy(globalThis, "MessageChannel");
+
+      const [worker1, worker2, worker3] = startWorkers(3);
+      worker2.getReady();
+      worker1.raiseError();
+      worker3.getReady();
+
+      // Of the slots 0 to 3.
+      sinon.assert.callCount(channelCount, 6);
+
+      const pagePairs = connect.args.map(([slot, peerSlot]) =>
+        ProcessNumber.slotPair(peerSlot, slot),
+      );
+
+      // Slot 0 has 3 peers, and so has the adopted slot 1.
+      assert.lengthOf(pagePairs, 6);
+      assert.equal(new Set(pagePairs).size, 6);
+      assert.equal(WorkerPool.heldPorts.size, 0);
+    });
+
+    it("tell the workers about each new state of a slot, after what their snapshot has", async () => {
+      const [worker1] = startReadyWorkers(1);
+      const [, worker2] = startWorkers(1);
+      worker2.getReady();
+      worker1.fail();
+
+      const states = (bodies) => bodies.map(({slot, state}) => [slot, state]);
+
+      assert.deepStrictEqual(states(await receive(worker1, 5)), [
+        [1, "starting"],
+        [1, "ready"],
+        [2, "starting"],
+        [2, "ready"],
+        [1, "retired"],
+      ]);
+
+      const {entryCounts, slotStates} = worker2.posted[0].threads;
+      const entries = await receive(worker2, 3);
+
+      assert.deepStrictEqual(entryCounts, new Map([[0, 2]]));
+      assert.deepStrictEqual(slotStates, new Map([[1, "ready"]]));
+
+      assert.deepStrictEqual(
+        entries.map(({number}) => number),
+        [3, 4, 5],
+      );
+
+      assert.deepStrictEqual(states(entries), [
+        [2, "starting"],
+        [2, "ready"],
+        [1, "retired"],
+      ]);
+    });
+  });
+
   describe("updateAssetPaths()", () => {
-    it("sends the registry's manifest to every worker", () => {
-      const workers = startWorkers(2);
+    it("sends the registry's manifest to every worker", async () => {
+      const workers = startReadyWorkers(2);
       const newManifest = {"assets/app.css": "/assets/b.css"};
       AssetPathRegistry.populate(newManifest);
 
       WorkerPool.updateAssetPaths();
 
       for (const worker of workers) {
-        assert.deepStrictEqual(postedAfterStart(worker), [
-          {type: "assets", assetManifest: newManifest},
+        assert.deepStrictEqual(await receiveWork(worker, 1), [
+          {type: "entry", kind: "assets", assetManifest: newManifest},
         ]);
       }
     });
   });
 
-  describe("workers", () => {
-    it("are starting until they say they're ready", () => {
+  describe("a slot", () => {
+    it("is starting until its worker says it's ready", () => {
       const [worker] = startWorkers(1);
-      assert.equal(WorkerPool.workers.get(0).state, "starting");
+      assert.deepStrictEqual(slotStates(), {1: "starting"});
 
-      worker.send({type: "ready"});
-      assert.equal(WorkerPool.workers.get(0).state, "ready");
+      worker.getReady();
+      assert.deepStrictEqual(slotStates(), {1: "ready"});
     });
 
-    it("are lost on an error while starting", () => {
+    describe("is adopted, with nothing lost", () => {
+      // Each makes the start of slot 2 fail, and returns the lines in the console.
+      const failures = {
+        "after an error of the starting worker": () => {
+          WorkerPool.startSlot(2);
+          created[1].raiseError();
+
+          return [
+            `Hologram: lost a web worker, the app goes on without it: ${START_ERROR}: my_message`,
+          ];
+        },
+
+        "after an error without a message, like for a blocked script": () => {
+          WorkerPool.startSlot(2);
+          created[1].raiseError("");
+
+          return [
+            `Hologram: lost a web worker, the app goes on without it: ${START_ERROR}`,
+          ];
+        },
+
+        "when the starting worker can't load a script": () => {
+          WorkerPool.startSlot(2);
+          created[1].fail();
+
+          return [LOST_WARNING];
+        },
+
+        "when the worker can't be created": () => {
+          globalThis.Worker = sinon.stub().throws(new TypeError("my_message"));
+          WorkerPool.startSlot(2);
+
+          return [
+            "Hologram: can't create a web worker, the app goes on without it: TypeError: my_message",
+          ];
+        },
+
+        "when another worker has failed before": () => {
+          WorkerPool.failures.push([]);
+          WorkerPool.startSlot(2);
+
+          return [];
+        },
+      };
+
+      for (const [name, fail] of Object.entries(failures)) {
+        it(name, async () => {
+          const [worker1] = startReadyWorkers(1);
+          const spawnsOnPage = collectOnPage("spawn");
+          const spawn = (name) => ({type: "spawn", name: name});
+
+          worker1.post(2, spawn("a"));
+          worker1.post(2, spawn("b"));
+          await waitForEventLoop();
+
+          const warnings = fail();
+          worker1.post(2, spawn("c"));
+
+          assert.deepStrictEqual(await spawnsOnPage(3), [
+            [2, 1, "a"],
+            [2, 1, "b"],
+            [2, 1, "c"],
+          ]);
+
+          Threads.post(2, spawn("d"));
+          assert.deepStrictEqual((await spawnsOnPage(4))[3], [2, 0, "d"]);
+
+          assert.deepStrictEqual(slotStates(), {1: "ready", 2: "adopted"});
+          assert.lengthOf(WorkerPool.failures, 1);
+          assert.isTrue(created[1]?.isTerminated ?? true);
+          assert.isFalse(WorkerPool.workers.has(2));
+          assertWarned(...warnings);
+        });
+      }
+    });
+
+    it("gets what the page sent while its worker was starting when it's adopted", async () => {
+      const [worker] = startWorkers(1);
+      const spawnsOnPage = collectOnPage("spawn");
+
+      WorkerPool.addScript(scriptA);
+      Threads.post(1, {type: "spawn", name: "a"});
+      worker.raiseError();
+
+      assert.deepStrictEqual(await spawnsOnPage(1), [[1, 0, "a"]]);
+    });
+
+    it("has a channel to a slot that starts after it was adopted", async () => {
+      WorkerPool.addScript(scriptA);
+      startWorkers(1)[0].fail([scriptA.digest]);
+      WorkerPool.releaseScripts([scriptA.digest]);
+
+      const messagesOnPage = collectOnPage("message");
+      WorkerPool.startSlot(2);
+      created[1].getReady();
+      created[1].post(1, {type: "message", name: "a"});
+
+      assert.deepStrictEqual(await messagesOnPage(1), [[1, 2, "a"]]);
+    });
+
+    it("talks to another adopted slot over their channel", async () => {
+      startWorkers(1)[0].raiseError();
+      WorkerPool.startSlot(2);
+
+      const messagesOnPage = collectOnPage("message");
+
+      Threads.handlers.spawn = () =>
+        Threads.post(2, {type: "message", name: "a"});
+
+      Threads.post(1, {type: "spawn"});
+
+      assert.deepStrictEqual(await messagesOnPage(1), [[2, 1, "a"]]);
+    });
+
+    it("ignores what its terminated worker had sent", () => {
       const [worker] = startWorkers(1);
       worker.raiseError();
 
-      assertLost(0);
+      worker.raiseError();
+      worker.getReady();
+      worker.fail();
 
-      assertWarned(
-        `Hologram: lost a web worker, the app goes on without it: ${START_ERROR}: my_message`,
-      );
+      assert.deepStrictEqual(slotStates(), {1: "adopted"});
+      assert.lengthOf(WorkerPool.failures, 1);
+      assert.lengthOf(console.warn.args, 1);
     });
 
-    it("are lost on an error without a message, like for a blocked script", () => {
-      const [worker] = startWorkers(1);
-      worker.raiseError("");
-
-      assertLost(0);
-
-      assertWarned(
-        `Hologram: lost a web worker, the app goes on without it: ${START_ERROR}`,
-      );
-    });
-
-    it("stay on an error when ready", () => {
-      const [worker] = startWorkers(1);
-      worker.send({type: "ready"});
+    it("stays ready on an error of its worker", () => {
+      const [worker] = startReadyWorkers(1);
       worker.raiseError();
 
+      assert.deepStrictEqual(slotStates(), {1: "ready"});
       assert.isFalse(worker.isTerminated);
-      assert.isTrue(WorkerPool.workers.has(0));
       assert.deepStrictEqual(WorkerPool.failures, []);
       assertWarned();
     });
 
-    for (const state of ["starting", "ready"]) {
-      it(`are lost when they fail while ${state}`, () => {
-        const [worker] = startWorkers(1);
+    it("is retired when its ready worker can't load a script, and keeps its worker", async () => {
+      const [worker] = startReadyWorkers(1);
+      worker.fail([scriptA.digest]);
 
-        if (state === "ready") {
-          worker.send({type: "ready"});
-        }
+      assert.deepStrictEqual(slotStates(), {1: "retired"});
+      assert.isFalse(worker.isTerminated);
+      assert.deepStrictEqual(WorkerPool.failures, [[scriptA.digest]]);
+      assertWarned(LOST_WARNING);
 
-        worker.fail();
+      WorkerPool.addScript(scriptB);
 
-        assertLost(0);
-        assertWarned(LOST_WARNING);
-      });
-    }
+      assert.deepStrictEqual(await receiveWork(worker, 1), [
+        {type: "entry", kind: "load", script: scriptB},
+      ]);
 
-    it("get nothing after they're lost, while the others go on", () => {
-      const workers = startWorkers(2);
-      workers[0].fail();
+      worker.fail([scriptB.digest]);
 
+      assert.deepStrictEqual(slotStates(), {1: "retired"});
+      assert.lengthOf(WorkerPool.failures, 2);
+    });
+  });
+
+  describe("after a failure over a script, the unstarted slots", () => {
+    beforeEach(() => {
       WorkerPool.addScript(scriptA);
-      WorkerPool.releaseScripts([scriptA.digest]);
-      WorkerPool.updateAssetPaths();
-
-      assert.deepStrictEqual(postedAfterStart(workers[0]), []);
-
-      assert.deepStrictEqual(
-        postedAfterStart(workers[1]).map(({type}) => type),
-        ["load", "release", "assets"],
-      );
-
-      assert.isFalse(workers[1].isTerminated);
+      WorkerPool.addScript(scriptB);
     });
 
-    it("aren't replaced after one is lost", () => {
+    const assertStartsAgain = () => {
+      assert.isTrue(WorkerPool.isAvailable());
+      assert.equal(WorkerPool.startWorker(), 2);
+      assert.deepStrictEqual(created[1].posted[0].scripts, [scriptB]);
+    };
+
+    const assertStartsNoMore = () => {
+      assert.isFalse(WorkerPool.isAvailable());
+      assert.isNull(WorkerPool.startWorker());
+    };
+
+    it("can start once the script is released", () => {
+      startWorkers(1)[0].fail([scriptA.digest, scriptB.digest]);
+      assertStartsNoMore();
+
+      WorkerPool.releaseScripts([scriptA.digest]);
+      assertStartsAgain();
+    });
+
+    it("can start when the script was released before the failure", () => {
+      const [worker] = startWorkers(1);
+      WorkerPool.releaseScripts([scriptA.digest]);
+      worker.fail([scriptA.digest, scriptB.digest]);
+
+      assert.isTrue(worker.isTerminated);
+      assertWarned();
+      assertStartsAgain();
+    });
+
+    it("can't start when another script is released, before or after", () => {
+      const [worker] = startWorkers(1);
+
+      WorkerPool.releaseScripts(["CCCCCCCC"]);
+      worker.fail([scriptA.digest]);
+      assertStartsNoMore();
+
+      WorkerPool.releaseScripts([scriptB.digest]);
+      assertStartsNoMore();
+    });
+
+    it("can't start while another worker's failure still counts", () => {
+      const workers = startWorkers(2);
+      workers[0].fail([scriptA.digest]);
+      workers[1].fail([scriptB.digest]);
+
+      WorkerPool.releaseScripts([scriptA.digest]);
+      assertStartsNoMore();
+
+      WorkerPool.releaseScripts([scriptB.digest]);
+      assert.equal(WorkerPool.startWorker(), 3);
+    });
+
+    it("can't start after a failure without digests", () => {
       startWorkers(1)[0].fail();
 
-      assert.isNull(WorkerPool.startWorker());
-      assert.lengthOf(created, 1);
+      WorkerPool.releaseScripts([scriptA.digest, scriptB.digest]);
+      assertStartsNoMore();
     });
 
-    describe("lost over a script", () => {
-      beforeEach(() => {
-        WorkerPool.addScript(scriptA);
-        WorkerPool.addScript(scriptB);
-      });
+    it("can't start after an error of a starting worker", () => {
+      startWorkers(1)[0].raiseError();
 
-      const assertStartsAgain = () => {
-        assert.isTrue(WorkerPool.isAvailable());
-        assert.equal(WorkerPool.startWorker(), 1);
-        assert.deepStrictEqual(created[1].posted[0].scripts, [scriptB]);
-      };
-
-      const assertStartsNoMore = () => {
-        assert.isFalse(WorkerPool.isAvailable());
-        assert.isNull(WorkerPool.startWorker());
-      };
-
-      it("are replaced once the script is released", () => {
-        startWorkers(1)[0].fail([scriptA.digest, scriptB.digest]);
-        assertStartsNoMore();
-
-        WorkerPool.releaseScripts([scriptA.digest]);
-        assertStartsAgain();
-      });
-
-      it("are replaced when the script was released before they failed", () => {
-        const [worker] = startWorkers(1);
-        WorkerPool.releaseScripts([scriptA.digest]);
-        worker.fail([scriptA.digest, scriptB.digest]);
-
-        assert.isTrue(worker.isTerminated);
-        assertWarned();
-        assertStartsAgain();
-      });
-
-      it("aren't replaced when another script is released, before or after", () => {
-        const [worker] = startWorkers(1);
-
-        WorkerPool.releaseScripts(["CCCCCCCC"]);
-        worker.fail([scriptA.digest]);
-        assertStartsNoMore();
-
-        WorkerPool.releaseScripts([scriptB.digest]);
-        assertStartsNoMore();
-      });
-
-      it("aren't replaced while another worker's failure still counts", () => {
-        const workers = startWorkers(2);
-        workers[0].fail([scriptA.digest]);
-        workers[1].fail([scriptB.digest]);
-
-        WorkerPool.releaseScripts([scriptA.digest]);
-        assertStartsNoMore();
-
-        WorkerPool.releaseScripts([scriptB.digest]);
-        assert.equal(WorkerPool.startWorker(), 2);
-      });
-
-      it("aren't replaced after a failure without digests", () => {
-        startWorkers(1)[0].fail();
-
-        WorkerPool.releaseScripts([scriptA.digest, scriptB.digest]);
-        assertStartsNoMore();
-      });
-
-      it("aren't replaced after an error while starting", () => {
-        startWorkers(1)[0].raiseError();
-
-        WorkerPool.releaseScripts([scriptA.digest, scriptB.digest]);
-        assertStartsNoMore();
-      });
-    });
-
-    it("are ignored after they're lost", async () => {
-      const [worker] = startWorkers(1);
-      const promise = call();
-      worker.fail();
-
-      worker.raiseError();
-      worker.send({type: "ready"});
-      worker.send(result(0, a));
-      worker.fail();
-
-      assert.equal(WorkerPool.workers.size, 0);
-      assertWarned(LOST_WARNING);
-      await assertNeverRan(promise, "my_reason");
+      WorkerPool.releaseScripts([scriptA.digest, scriptB.digest]);
+      assertStartsNoMore();
     });
   });
 });

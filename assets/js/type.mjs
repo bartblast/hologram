@@ -103,6 +103,10 @@ class ListItemsIterator {
 }
 
 export default class Type {
+  // Called with the name of each atom that atom() adds to the table. Null in an app without web workers.
+  // See SharedState.
+  static newAtomHook = null;
+
   static actionStruct(data = {}) {
     let {name, params, target, delay} = data;
 
@@ -141,6 +145,7 @@ export default class Type {
     if (atom === undefined) {
       atom = Object.freeze({type: "atom", value: value});
       ATOMS.set(value, atom);
+      Type.newAtomHook?.(value);
     }
 
     return atom;
@@ -477,6 +482,30 @@ export default class Type {
       oldIndex: null,
       oldUniq: null,
     };
+  }
+
+  // Calls the function without telling newAtomHook of the atoms it adds, and returns its result. For atoms
+  // that the other threads get in another way. When the function raises, the hook is told of the atoms
+  // after all, since the other threads may not get them: a script that raises isn't loaded in the web
+  // workers. The function must not be async.
+  static ignoringNewAtoms(fun) {
+    const hook = Type.newAtomHook;
+
+    if (hook === null) {
+      return fun();
+    }
+
+    const names = [];
+    Type.newAtomHook = (name) => names.push(name);
+
+    try {
+      return fun();
+    } catch (error) {
+      names.forEach((name) => hook(name));
+      throw error;
+    } finally {
+      Type.newAtomHook = hook;
+    }
   }
 
   static improperList(data) {

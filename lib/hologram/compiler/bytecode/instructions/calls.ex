@@ -139,7 +139,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   def encode({:call_only, _arity, mfa}, context) do
     if split?(context, mfa),
-      do: entry_tail_call(mfa, local_entry(context, mfa)),
+      do: split_tail_call(context, mfa, local_entry(context, mfa)),
       else: direct_tail_call(context, mfa)
   end
 
@@ -175,29 +175,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when arity in [2, 3],
       do: encode_tail_apply(context, erlang_apply(context, arity))
 
-  # The BEAM keeps the caller's frame for a function it implements in C, so the frame is dropped only
-  # for the others.
   def encode(
         {:call_ext_only, _arity, {:extfunc, module, name, arity}},
         %Context{mode: :pausable} = context
       )
       when is_map_key(@scheduler_blocks, {module, name, arity}) do
     mfa = {module, name, arity}
-    {entry_js, entry_context} = entry = scheduler_entry(context, mfa)
-
-    if Context.c_function?(module, name, arity) do
-      {args_js, new_context} = pass_args(entry_context, mfa)
-      {[Context.location_js(context), args_js, "return #{entry_js};"], new_context}
-    else
-      entry_tail_call(mfa, entry)
-    end
+    split_tail_call(context, mfa, scheduler_entry(context, mfa))
   end
 
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
     mfa = {module, name, arity}
 
     if split_external?(context, mfa) do
-      entry_tail_call(mfa, external_entry(context, mfa))
+      split_tail_call(context, mfa, external_entry(context, mfa))
     else
       {target, new_context} = external_target(context, module, name, arity)
 
@@ -298,16 +289,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when is_tuple(instruction) and elem(instruction, 0) in @no_ops,
       do: {[], context}
 
-  # Pausable code enters a function of the pausable set through the scheduler loop, and calls any
-  # other function directly. The pausable set can hold a server-only function, since it's worked out
-  # from the BEAM files, but no bundle has its entry: a call to one raises in place.
+  # Pausable code enters a function of the pausable set, or a hand port that waits for a promise,
+  # through the scheduler loop, and calls any other function directly. The pausable set can hold a
+  # server-only function, since it's worked out from the BEAM files, but no bundle has its entry: a
+  # call to one raises in place.
   defp split?(%Context{mode: :pausable} = context, mfa),
-    do: not Context.server_only?(context, mfa) and Context.pausable?(context, mfa)
+    do:
+      not Context.server_only?(context, mfa) and
+        (Context.pausable?(context, mfa) or Context.waiting_port?(context, mfa))
 
   defp split?(_context, _mfa), do: false
 
   defp split_external?(%Context{mode: :pausable} = context, mfa),
-    do: not Context.server_only?(context, mfa) and Context.pausable_external_call?(context, mfa)
+    do:
+      not Context.server_only?(context, mfa) and
+        (Context.pausable_external_call?(context, mfa) or Context.waiting_port?(context, mfa))
 
   defp split_external?(_context, _mfa), do: false
 
@@ -342,6 +338,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp entry_tail_call(mfa, {entry_js, entry_context}) do
     {args_js, new_context} = pass_args(entry_context, mfa)
     {[args_js, Blocks.tail_call_js(entry_js)], new_context}
+  end
+
+  # A tail call through the scheduler loop. The BEAM keeps the caller's frame for a function it
+  # implements in C, so the frame is dropped only for the others.
+  defp split_tail_call(context, {module, name, arity} = mfa, {entry_js, entry_context} = entry) do
+    if Context.c_function?(module, name, arity) do
+      {args_js, new_context} = pass_args(entry_context, mfa)
+      {[Context.location_js(context), args_js, "return #{entry_js};"], new_context}
+    else
+      entry_tail_call(mfa, entry)
+    end
   end
 
   defp pass_args(context, {_module, _name, arity}) do

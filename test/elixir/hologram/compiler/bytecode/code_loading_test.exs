@@ -4,6 +4,15 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
 
   @moduletag :tmp_dir
 
+  # The gzipped binary with a changed byte in the middle, and cut there.
+  defp damaged_gzip(binary) do
+    gzipped = :zlib.gzip(binary)
+    middle = div(byte_size(gzipped), 2)
+    <<start::binary-size(^middle), byte, rest::binary>> = gzipped
+
+    [<<start::binary, Bitwise.bxor(byte, 0xFF), rest::binary>>, start]
+  end
+
   test "the functions that tell which modules are loaded run like on the BEAM", %{
     tmp_dir: tmp_dir
   } do
@@ -177,11 +186,9 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
 
     non_binaries = [:abc, 1, [main], <<main::binary, 1::1>>]
 
-    # Starts like a gzip file, but is too short for one.
-    cut_gzip = binary_part(:zlib.gzip(main), 0, 19)
-
-    garbage = ["garbage that isn't a BEAM file", cut_gzip]
-    binaries = [main <> "abc" | files ++ truncated ++ garbage]
+    gzipped = [:zlib.gzip(main), :zlib.gzip(lists), :zlib.gzip("garbage")]
+    garbage = ["garbage that isn't a BEAM file" | damaged_gzip(main)]
+    binaries = [main <> "abc" | files ++ truncated ++ gzipped ++ garbage]
     names = [~c"AtU8", ~c"Code", ~c"Dbgi", ~c"Type", ~c"Nope"]
 
     calls =
@@ -198,21 +205,15 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
           function <- [:chunk, :get_chunk],
           do: {function, [term, ~c"Code"]}
         ) ++
-        for(data <- ["", ["ab", 1], :abc, [256] | garbage], do: {:gunzip, [data]}) ++
+        for(
+          data <- ["", ["ab", 1], :abc, [256], gzipped | gzipped ++ garbage],
+          do: {:gunzip, [data]}
+        ) ++
         for name <- [:Code, "Code", ~c"Cod", ~c"Codes", [67, 111, 100, 256], [67, 111, 100 | 101]],
             function <- [:chunk, :get_chunk],
             do: {function, [main, name]}
 
     assert_runs_like_beam(source, calls ++ error_calls, tmp_dir, other_modules: [code])
-
-    # Client-only: the BEAM unpacks the file. code catches what gunzip/1 raises, but not this error.
-    gzipped = :zlib.gzip(main)
-    gzip_calls = [get_chunk: [gzipped, ~c"Code"], module_md5: [gzipped]]
-
-    for result <- run_js(main, gzip_calls, tmp_dir, other_modules: [code]) do
-      assert {:crash, message} = result
-      assert message =~ "Function :zlib.gunzip/1 is not yet ported for gzip data."
-    end
   end
 
   test "purging old code and checking processes for it run like on the BEAM", %{tmp_dir: tmp_dir} do
@@ -465,7 +466,16 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
         sticky: [@new, first]
       ]
 
-      assert_loads_like_beam(source, calls, files, tmp_dir)
+      gzip_calls =
+        for binary <- [:zlib.gzip(first), :zlib.gzip("garbage") | damaged_gzip(first)],
+            call <- [
+              binary: [@new, ~c"new.beam", binary],
+              module: [@new, binary],
+              prepares: [@new, binary]
+            ],
+            do: call
+
+      assert_loads_like_beam(source, calls ++ gzip_calls, files, tmp_dir)
     end
 
     test "a second version while a process runs the first one", %{tmp_dir: tmp_dir} do

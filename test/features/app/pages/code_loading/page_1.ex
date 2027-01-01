@@ -13,10 +13,13 @@ defmodule HologramFeatureTests.CodeLoading.Page1 do
   layout HologramFeatureTests.Components.DefaultLayout
 
   state :beam, :any
+  state :gzipped_beam, :any
   state :result, :any
 
   def init(_params, component, _server) do
-    put_state(component, beam: compile_replacement(), result: nil)
+    beam = compile_replacement()
+
+    put_state(component, beam: beam, gzipped_beam: :zlib.gzip(beam), result: nil)
   end
 
   def template do
@@ -26,6 +29,7 @@ defmodule HologramFeatureTests.CodeLoading.Page1 do
       <button $click="delete_page_module"> Delete page module </button>
       <button $click="load_beam_file"> Load BEAM file </button>
       <button $click="load_damaged_file"> Load damaged file </button>
+      <button $click="load_gzipped_file"> Load gzipped file </button>
       <button $click="delete_replacement"> Delete replacement </button>
     </p>
     <p>
@@ -61,6 +65,10 @@ defmodule HologramFeatureTests.CodeLoading.Page1 do
 
   def action(:load_damaged_file, _params, component) do
     put_state(component, :result, load("damaged"))
+  end
+
+  def action(:load_gzipped_file, _params, component) do
+    put_state(component, :result, load(component.state.gzipped_beam))
   end
 
   def action(:read_loaded_modules, _params, component) do

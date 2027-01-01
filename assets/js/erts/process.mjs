@@ -16,7 +16,10 @@ import Mailbox from "./mailbox.mjs";
 // - x: the values to load into the registers when it next runs (the spawn args or the resume
 //   values). Null once loaded.
 // - status: "runnable", "running", "waiting", or how it ended: "done" when its first function
-//   returned, "failed" when something thrown ended it, "exited" when an exit signal did.
+//   returned, "failed" when something thrown ended it, "exited" when an exit signal did. A suspend
+//   doesn't change it (see suspendedBy).
+// - isQueued: whether it's in the scheduler's queue. Stays true when Scheduler.reset() empties the
+//   queue, since nothing runs the process after that.
 // - result: the value it ended with when done. Null until then.
 // - error: the value thrown when it failed. Null until then.
 // - exitReason: the reason term it ended with, as on the BEAM: normal when done, the reason
@@ -24,9 +27,11 @@ import Mailbox from "./mailbox.mjs";
 //   exited. Null until then, and always for the root process, which never ends.
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
 // - flags: the other process flags it was spawned with, set itself or got from another process (only
-//   save_calls), as a map of their boxed values by the flag's name. Null while it has never had any,
-//   and once it has ended. A flag that isn't there has its default value. The monitor_nodes flag
-//   has a counter for each set of options, under a name of its own (see :erlang.process_flag/2).
+//   save_calls), as a map of their boxed values by the flag's name. A default that a system flag had
+//   changed before the process was spawned is there too (see erts/system_flags.mjs). Null while it has
+//   never had any, and once it has ended. A flag that isn't there has the BEAM's own default. The
+//   monitor_nodes flag has a counter for each set of options, under a name of its own (see
+//   :erlang.process_flag/2).
 // - links: the processes it's linked to, as a map of {pid, priority} entries by the PID's map key,
 //   with priority whether this process's side of the link has the priority option. The other process
 //   has this one in its links too. Null until the first link, and once it has ended.
@@ -36,6 +41,10 @@ import Mailbox from "./mailbox.mjs";
 //   owner's monitors too. Null until the first one, and once it has ended.
 // - aliases: the set of the map keys of its aliases' references. The aliases themselves are the
 //   scheduler's entries. Null until the first one, and once it has ended.
+// - suspending: the processes it suspends, as a map from each Process to how many times it does. Each
+//   has this one in its suspendedBy too. Null until the first suspend, and once it has ended.
+// - suspendedBy: the set of the processes that suspend it, so it's suspended when this isn't null. Null
+//   when there are none, and once it has ended.
 // - mailbox: the messages sent to it, with the cursor of its receive (erts/mailbox.mjs). Null once it
 //   has ended.
 // - waitingForMessage: whether it waits in a receive for a new message.
@@ -50,6 +59,10 @@ import Mailbox from "./mailbox.mjs";
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
 // - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
 //   of a process that has ended.
+// - origin: the page and the user it works for, inherited from the process that spawned it, as
+//   {epoch, actorKeyChanges} (see PageUser.originOf()), which is never changed. Null for a process that
+//   works for no page. For the root process it's undefined, but while it runs a callback JavaScript
+//   calls (see Scheduler.withOrigin()).
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs and once
 //   it has ended. The root process's is here only while another process is switched in, since it's the
 //   one installed outside the scheduler loop.
@@ -72,6 +85,7 @@ export default class Process {
     this.next = entry;
     this.x = args.slice();
     this.status = "runnable";
+    this.isQueued = false;
     this.result = null;
     this.error = null;
     this.exitReason = null;
@@ -81,6 +95,8 @@ export default class Process {
     this.monitors = null;
     this.monitoredBy = null;
     this.aliases = null;
+    this.suspending = null;
+    this.suspendedBy = null;
     this.mailbox = new Mailbox();
     this.waitingForMessage = false;
     this.awaiting = null;
@@ -89,6 +105,7 @@ export default class Process {
     this.timers = null;
     this.registeredName = null;
     this.groupLeader = null;
+    this.origin = null;
     this.frames = [];
     this.dictionary = null;
     this.handler = null;

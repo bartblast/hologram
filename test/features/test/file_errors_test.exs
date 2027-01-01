@@ -12,7 +12,7 @@ defmodule HologramFeatureTests.FileErrorsTest do
   # the code that calls it names it too.
   defp has_formatter?(page_module) do
     page_module
-    |> read_page_bundle()
+    |> read_page_code()
     |> String.contains?(~s/"io_lib.erl"/)
   end
 
@@ -34,14 +34,12 @@ defmodule HologramFeatureTests.FileErrorsTest do
     end
   end
 
-  # The client has no working directory (#1532).
-  feature "expanding a relative path raises a file error with its text", %{session: session} do
-    error = %File.Error{action: "get current working directory", reason: :enoent}
-
+  # The client's working directory is the one of the app's files.
+  feature "expanding a relative path", %{session: session} do
     session
     |> visit(FileErrorsPage)
     |> click(button("Expand path"))
-    |> assert_text(css("#result"), "File.Error: " <> File.Error.message(error))
+    |> assert_text(css("#result"), "/$hologram/files/my_dir/my_file.txt")
   end
 
   test "a page that can raise a file error has no formatter" do

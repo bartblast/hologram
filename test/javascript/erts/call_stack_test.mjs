@@ -217,6 +217,42 @@ describe("CallStack", () => {
     });
   });
 
+  describe("dropNamelessEntries()", () => {
+    const entry = (...elems) => Type.tuple([...elems, Type.list()]);
+    const nameless = entry(Type.nil(), Type.nil(), Type.integer(0));
+
+    it("drops the entries with no module and function", () => {
+      const first = entry(Type.nil(), Type.atom("my_fun"), Type.integer(0));
+      const second = entry(Type.atom("lists"), Type.nil(), Type.integer(0));
+
+      assert.deepStrictEqual(
+        CallStack.dropNamelessEntries(
+          Type.list([nameless, first, nameless, second]),
+        ),
+        Type.list([first, second]),
+      );
+    });
+
+    it("keeps the entry of a fun and terms that aren't entries", () => {
+      const stacktrace = Type.list([
+        entry(Type.nil(), Type.nil()),
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        CallStack.dropNamelessEntries(stacktrace),
+        stacktrace,
+      );
+    });
+
+    it("gives an empty list when nothing is left", () => {
+      assert.deepStrictEqual(
+        CallStack.dropNamelessEntries(Type.list([nameless])),
+        Type.list(),
+      );
+    });
+  });
+
   describe("boxFrames()", () => {
     const functionNames = (stacktrace) =>
       Type.listToArray(stacktrace).map((entry) =>

@@ -1,4 +1,5 @@
 defmodule Hologram do
+  alias Hologram.Component.Action
   alias Hologram.Reflection
 
   @build_env_key {__MODULE__, :build_env}
@@ -69,6 +70,53 @@ defmodule Hologram do
   @spec client_stacktraces?() :: boolean
   def client_stacktraces? do
     Application.get_env(:hologram, :client_stacktraces, env() in [:dev, :test])
+  end
+
+  @doc """
+  Runs an action of the component with the given cid, from a process in the browser.
+
+  The cid can also be `"page"` or `"layout"`. The params are a keyword list or a map. Returns `:ok`
+  at once, without waiting for the action to run. Actions run in the order of the calls, and the
+  browser can paint between two of them:
+
+      def action(:import, _params, component) do
+        spawn(fn ->
+          for percent <- 1..100 do
+            Process.sleep(50)
+            Hologram.dispatch_action("page", :show_progress, percent: percent)
+          end
+        end)
+
+        component
+      end
+
+  The browser paints only once every process waits or has ended, so a process that reports its
+  progress has to wait between the steps, like with `Process.sleep/1`.
+
+  It works in an action, in a process and in a callback JavaScript calls. An action of a component
+  that still awaits a task in another action runs once that one ends. To run another action after
+  the current one, use `Hologram.Component.put_action/3`.
+
+  The action belongs to the page the process was started on. When that page has been left, the
+  action waits for the user to go back to it, and is dropped with a warning if the page can't be
+  restored. In an app that uses the data layer, it's also dropped when the logged-in user has
+  changed since the process started.
+
+  A cid no component of the page has had gives an uncaught error when the action would run. The
+  process goes on.
+
+  Raises `Hologram.MisuseError` in the browser when it's called in a template, a client-side
+  `init/2` or a derived field, or in a process of a server the whole app shares, like the one that
+  runs the function given to `:timer.apply_after/4`.
+
+  On the server it does nothing, as there is no page there. To run an action in the browser from
+  server code, use `Hologram.Realtime.broadcast_action/3`.
+
+  The JavaScript function `Hologram.dispatchAction` takes the action's name first and the cid second.
+  """
+  @spec dispatch_action(String.t(), atom, keyword | map) :: :ok
+  def dispatch_action(cid, name, params \\ %{}) when is_binary(cid) and is_atom(name) do
+    schedule_action(%Action{name: name, params: Map.new(params), target: cid})
   end
 
   @doc """
@@ -183,6 +231,12 @@ defmodule Hologram do
     Application.get_env(:hologram, :pausable_execution, true)
   end
 
+  # Does nothing on the server, where there is no page to run the action on. Implemented in JavaScript
+  # for the client.
+  @doc false
+  @spec schedule_action(Action.t()) :: :ok
+  def schedule_action(%Action{}), do: :ok
+
   @doc """
   Returns the secret key base.
 
@@ -194,6 +248,16 @@ defmodule Hologram do
   @spec secret_key_base() :: String.t()
   def secret_key_base do
     System.get_env("SECRET_KEY_BASE") || dev_test_secret_key_base()
+  end
+
+  # Whether code that several pages reach is built into files those pages share, instead of into each
+  # page's own bundle (see Hologram.Compiler.SharedPageCode). Off by default. Read when called, not at
+  # compile time, so that tests can change it.
+  # TODO: in #3252, turn it on.
+  @doc false
+  @spec share_page_code?() :: boolean
+  def share_page_code? do
+    Application.get_env(:hologram, :share_page_code, false)
   end
 
   # Whether the runtime bundle ships the pool of web workers (see assets/js/erts/worker_pool.mjs), which

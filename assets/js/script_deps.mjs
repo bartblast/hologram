@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
+import DroppedFileRegistry from "./dropped_file_registry.mjs";
 import ERTS from "./erts.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
@@ -12,12 +13,13 @@ import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
 // The runtime's classes that the code of every script besides the runtime is defined with (see
-// @script_deps in lib/hologram/compiler.ex), and Inspector, which only the regex engine's script
-// takes. It's a function because these classes import each other, so not all of them are set yet while
-// this module loads.
+// @script_deps in lib/hologram/compiler.ex), and the ones a single script takes: Inspector, for the
+// regex engine's, and DroppedFileRegistry, for the file system's. It's a function because these classes
+// import each other, so not all of them are set yet while this module loads.
 export default function scriptDeps() {
   return {
     Bitstring,
+    DroppedFileRegistry,
     ERTS,
     ElementRefRegistry,
     HologramBoxedError,

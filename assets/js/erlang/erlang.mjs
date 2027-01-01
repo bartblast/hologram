@@ -1012,6 +1012,28 @@ const Erlang = {
   // End _fun_identity/1
   // Deps: []
 
+  // Returns the BEAM's heap sizes in words, as an array of JS numbers, smallest first. They grow like
+  // Fibonacci numbers up to the 23rd, then by a fifth.
+  // Start _heap_sizes/0
+  "_heap_sizes/0": () => {
+    const largestHeapSize = 885767171276247;
+    const sizes = [12, 38];
+
+    while (sizes.at(-1) < largestHeapSize) {
+      const last = sizes.at(-1);
+
+      sizes.push(
+        sizes.length < 23
+          ? sizes.at(-2) + last + 1
+          : last + Math.floor(last / 5),
+      );
+    }
+
+    return sizes;
+  },
+  // End _heap_sizes/0
+  // Deps: []
+
   // Shared by the functions that take an iolist apart. Returns the bitstrings the given iolist is made
   // of, in order, as an array, or null when the term isn't an iolist. The bytes between two bitstrings
   // make one chunk, since a bitstring per byte is slow for a long list. isChunk tells which terms count
@@ -2121,37 +2143,15 @@ const Erlang = {
   // Deps: []
 
   // Returns the smallest heap size of the BEAM (erts_next_heap_size in erl_gc.c) that is at least the
-  // given size, both in words as JS numbers, or null past the largest one. The sizes grow like
-  // Fibonacci numbers up to the 23rd, then by a fifth.
+  // given size, both in words as JS numbers, or null past the largest one.
   // Start _next_heap_size/1
   "_next_heap_size/1": (size) => {
-    const largestHeapSize = 885767171276247;
-
-    if (size > largestHeapSize) {
-      return null;
-    }
-
-    let previous = 12;
-    let current = 38;
-
-    if (size <= previous) {
-      return previous;
-    }
-
-    for (let position = 2; current < size; ++position) {
-      const next =
-        position < 23
-          ? previous + current + 1
-          : current + Math.floor(current / 5);
-
-      previous = current;
-      current = next;
-    }
-
-    return current;
+    return (
+      Erlang["_heap_sizes/0"]().find((heapSize) => heapSize >= size) ?? null
+    );
   },
   // End _next_heap_size/1
-  // Deps: []
+  // Deps: [:erlang._heap_sizes/0]
 
   // Ports packet_get_length in OTP's packet_parser.c. Returns the length of the packet at the start of
   // the bytes, header included, 0 when more bytes are needed to tell it, or -1 when the packet is
@@ -2793,8 +2793,9 @@ const Erlang = {
   // Deps: []
 
   // Checks the value of a process flag, whose name is a JS string, and returns it as the BEAM keeps
-  // it: the heap sizes rounded up, fullsweep_after cut to its low 16 bits and max_heap_size as the
-  // full map. Returns null when the value is bad, or when the flag isn't one of these. It doesn't
+  // it: the heap sizes raised to the minimum the system flag gives and rounded up, fullsweep_after cut
+  // to its low 16 bits and max_heap_size as the full map, with the system flag's value for a missing
+  // option. Returns null when the value is bad, or when the flag isn't one of these. It doesn't
   // compare max_heap_size with min_heap_size, which the callers do.
   // Start _process_flag_value/2
   "_process_flag_value/2": (name, value) => {
@@ -2812,13 +2813,18 @@ const Erlang = {
     const isSize = (term) => isIntegerUpTo(term, 2n ** 59n - 1n);
 
     // The BEAM crashes on a size past its largest heap size, so that's a bad value here.
-    const heapSize = (min) => {
+    const heapSize = () => {
       if (!isSize(value)) {
         return null;
       }
 
+      const min = ERTS.systemFlags.processDefault(name);
+
       const size = Erlang["_next_heap_size/1"](
-        Math.max(Number(Type.integerToBigInt(value)), min),
+        Math.max(
+          Number(Type.integerToBigInt(value)),
+          Number(Type.integerToBigInt(min)),
+        ),
       );
 
       return size === null ? null : Type.integer(size);
@@ -2833,15 +2839,12 @@ const Erlang = {
       }
 
       const entries = [[Type.atom("size"), size]];
+      const defaults = ERTS.systemFlags.processDefault(name);
 
-      for (const [key, defaultValue] of [
-        ["error_logger", true],
-        ["include_shared_binaries", false],
-        ["kill", true],
-      ]) {
+      for (const key of ["error_logger", "include_shared_binaries", "kill"]) {
         const option =
           (isMap ? Type.mapGet(value, Type.atom(key)) : undefined) ??
-          Type.boolean(defaultValue);
+          Type.mapGet(defaults, Type.atom(key));
 
         if (!Type.isBoolean(option)) {
           return null;
@@ -2873,10 +2876,8 @@ const Erlang = {
         return atomIn(["off_heap", "on_heap"]);
 
       case "min_bin_vheap_size":
-        return heapSize(46422);
-
       case "min_heap_size":
-        return heapSize(233);
+        return heapSize();
 
       case "priority":
         return atomIn(["low", "normal", "high", "max"]);
@@ -3004,8 +3005,8 @@ const Erlang = {
 
   // Reads a boxed list of spawn_opt options and returns what it says, or null when the list isn't
   // proper. The whole list is always read, also past a bad option:
-  // - isValid: false when an option is bad, or when max_heap_size is below min_heap_size. Only reply
-  //   and replyTag can be relied on then.
+  // - isValid: false when an option is bad, or when max_heap_size is below min_heap_size, with the
+  //   system flag's value for the one that isn't given. Only reply and replyTag can be relied on then.
   // - isLink, isPriorityLink: whether to link, and whether the link has priority.
   // - monitorOptions: what _monitor_options/1 returns, {} for a plain monitor, null for no monitor.
   // - flags: a map from the names of the process flags to their values, or null when no flag is given.
@@ -3135,20 +3136,20 @@ const Erlang = {
       flags.delete("min_bin_vheap_size");
     }
 
-    // Compared once all the options are read, so their order doesn't matter. The BEAM's smallest heap,
-    // which is the default, is 233 words.
-    if (flags?.has("max_heap_size")) {
-      const maxSize = Type.integerToBigInt(
-        Type.mapGet(flags.get("max_heap_size"), Type.atom("size")),
-      );
+    const flagValue = (name) =>
+      flags?.get(name) ?? ERTS.systemFlags.processDefault(name);
 
-      const minSize = Type.integerToBigInt(
-        flags.get("min_heap_size") ?? Type.integer(233),
-      );
+    // Compared once all the options are read, so their order doesn't matter. The system flags alone can
+    // fail this too, since min_heap_size can be set above max_heap_size.
+    const maxSize = Type.integerToBigInt(
+      Type.mapGet(flagValue("max_heap_size"), Type.atom("size")),
+    );
 
-      if (maxSize !== 0n && maxSize < minSize) {
-        isValid = false;
-      }
+    if (
+      maxSize !== 0n &&
+      maxSize < Type.integerToBigInt(flagValue("min_heap_size"))
+    ) {
+      isValid = false;
     }
 
     return {
@@ -3276,7 +3277,8 @@ const Erlang = {
 
     // The milliseconds between the start_time and the end_time of the BEAM's clock, which is just
     // under 2^63 ns. The client's clock starts at 0. An absolute time is Erlang monotonic time, which
-    // is performance.now() plus ERTS.clockOffset here.
+    // is performance.now() plus ERTS.clockOffset here. It can be ahead of that sum for a while, and the
+    // offset can go up later (see ERTS.monotonicTime()). The timer is late by that much then, never early.
     const endTime = 9_223_372_035_000;
 
     if (!Type.isInteger(time)) {
@@ -3323,8 +3325,8 @@ const Erlang = {
   // Starts a process that applies module:fun to args, and returns the process. options is what
   // _spawn_options/2 returns for valid options, and ref becomes the reference of the monitor, if they
   // ask for one. The link and the monitor are made before the new process runs. The other options
-  // become flags of the new process, which inherits none from its parent, and like those flags they
-  // change nothing else (see process_flag/2).
+  // become flags of the new process, over the defaults that the system flags give it. It inherits none
+  // from its parent, and like the flags the options change nothing else (see process_flag/2).
   // Start _start_with_options/5
   "_start_with_options/5": (module, fun, args, options, ref) => {
     const scheduler = Interpreter.scheduler();
@@ -3335,7 +3337,9 @@ const Erlang = {
       [module, fun, args],
     );
 
-    process.flags = options.flags;
+    if (options.flags !== null) {
+      process.flags = new Map([...(process.flags ?? []), ...options.flags]);
+    }
 
     if (options.isLink) {
       scheduler.link(current, process, options.isPriorityLink);
@@ -4195,19 +4199,14 @@ const Erlang = {
   // Deps: []
 
   // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
-  // big. The erts_internal port parses every integer that fits the size limit and returns big only
-  // past it, so the OTP code could only return system_limit too. Compiling it would add about 2 KB
-  // gzipped to every page that turns a text into an integer.
+  // big. Compiling the OTP code would add about 2 KB gzipped to every page that turns a text into an
+  // integer.
   // Start big_binary_to_int/2
   "big_binary_to_int/2": (binary, base) => {
-    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
-
-    return Type.isAtom(result) && Type.atomToString(result) === "big"
-      ? Type.atom("system_limit")
-      : result;
+    return Erlang_Erts_Internal["_parse_integer/2"](binary, base);
   },
   // End big_binary_to_int/2
-  // Deps: [:erts_internal.binary_to_integer/2]
+  // Deps: [:erts_internal._parse_integer/2]
 
   // Start binary_part/2
   "binary_part/2": (subject, range) => {
@@ -7923,8 +7922,14 @@ const Erlang = {
     }
 
     // The BEAM limits the first ID word of its own references to 18 bits, and the low 16 bits of the
-    // second one, a scheduler ID, to its scheduler count, which is 1 on the client.
-    if (isOwn && (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > 1)) {
+    // second one, a scheduler ID, to its scheduler count. On the client that's the highest slot a web
+    // worker can have, or 1 without the worker pool.
+    const schedulerCount = ERTS.workerPool?.maxSize ?? 1;
+
+    if (
+      isOwn &&
+      (idWords[0] > 0x3ffff || (idWords[1] & 0xffff) > schedulerCount)
+    ) {
       raiseBadarg();
     }
 
@@ -8607,7 +8612,7 @@ const Erlang = {
   // Start monotonic_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
   "monotonic_time/0": () => {
-    // performance.now() returns milliseconds with sub-ms precision.
+    // The time is in milliseconds with sub-ms precision.
     // We convert to nanoseconds (multiply by 1_000_000).
     //
     // MAX_SAFE_INTEGER == 9_007_199_254_740_991
@@ -8616,7 +8621,7 @@ const Erlang = {
     //
     // Fast path: direct multiplication when safely within bounds.
     // Safe path: split whole/fractional parts to avoid large float multiplication.
-    const ms = performance.now() + ERTS.clockOffset;
+    const ms = ERTS.monotonicTime();
 
     if (ms < 9_007_199_254) {
       return Type.integer(BigInt(Math.round(ms * 1_000_000)));
@@ -8742,11 +8747,24 @@ const Erlang = {
     const systemMicroseconds =
       Type.integerToBigInt(Erlang_Os["system_time/0"]()) / 1000n;
 
+    // With the worker pool on, each thread only gives values that leave its own slot when divided by the
+    // number of slots, so that no two threads give the same one.
+    const threads = ERTS.threads;
+    const step = threads === null ? 1n : BigInt(threads.SLOT_COUNT);
+    const slot = threads === null ? 0n : BigInt(threads.ownSlot);
+
+    const inStep = (value) => value - (value % step) + slot;
+
+    let microseconds = inStep(systemMicroseconds);
+
     // Each value must be above the one before, also when the clock stands still or goes back.
-    const microseconds =
-      systemMicroseconds > ERTS.lastNowMicroseconds
-        ? systemMicroseconds
-        : ERTS.lastNowMicroseconds + 1n;
+    if (microseconds <= ERTS.lastNowMicroseconds) {
+      microseconds = inStep(ERTS.lastNowMicroseconds);
+
+      if (microseconds <= ERTS.lastNowMicroseconds) {
+        microseconds += step;
+      }
+    }
 
     ERTS.lastNowMicroseconds = microseconds;
 
@@ -9130,20 +9148,15 @@ const Erlang = {
         case "error_handler":
           return Type.atom("error_handler");
 
+        // Not the system flag's value: a process gets that one when it's spawned.
         case "fullsweep_after":
-          return Type.integer(65535);
-
         case "max_heap_size":
-          return Erlang["_process_flag_value/2"](name, Type.integer(0));
+        case "min_bin_vheap_size":
+        case "min_heap_size":
+          return ERTS.systemFlags.builtInProcessDefault(name);
 
         case "message_queue_data":
           return Type.atom("on_heap");
-
-        case "min_bin_vheap_size":
-          return Type.integer(46422);
-
-        case "min_heap_size":
-          return Type.integer(233);
 
         case "priority":
           return Type.atom("normal");
@@ -9395,6 +9408,10 @@ const Erlang = {
       status: (process) => {
         if (isCurrent(process)) {
           return Type.atom("running");
+        }
+
+        if (process.suspendedBy !== null) {
+          return Type.atom("suspended");
         }
 
         return Type.atom(
@@ -9666,6 +9683,31 @@ const Erlang = {
     return Type.integerRem(integer1, integer2);
   },
   // End rem/2
+  // Deps: []
+
+  // Start resume_process/1
+  "resume_process/1": (pid) => {
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "resume_process", [pid]);
+
+    if (
+      !Type.isPid(pid) ||
+      !ERTS.nodeTable.isLocal(pid.node, pid.segments[2])
+    ) {
+      raiseBadarg();
+    }
+
+    const scheduler = Interpreter.scheduler();
+    const target = scheduler.lookup(pid);
+
+    // The caller never suspends itself, so its own PID is an error too.
+    if (target === null || !scheduler.unsuspend(scheduler.current(), target)) {
+      raiseBadarg();
+    }
+
+    return Type.boolean(true);
+  },
+  // End resume_process/1
   // Deps: []
 
   // Start round/1
@@ -9973,36 +10015,12 @@ const Erlang = {
   // Deps: [:erlang._start_timer/5]
 
   // Start system_flag/2
-  // TODO: support the remaining system flags.
   "system_flag/2": (flag, value) => {
     // The highest backtrace_depth. The BEAM takes a higher one, but sets this one.
     const MAX_BACKTRACE_DEPTH = 64n;
 
     // The largest small integer on a 64-bit BEAM
     const MAX_SMALL = 2n ** 59n - 1n;
-
-    // The flags the BEAM has and the client doesn't
-    const UNPORTED_FLAGS = [
-      "cpu_topology",
-      "debug_flags",
-      "dirty_cpu_schedulers_online",
-      "erts_alloc",
-      "fullsweep_after",
-      "internal_cpu_topology",
-      "max_heap_size",
-      "microstate_accounting",
-      "min_bin_vheap_size",
-      "min_heap_size",
-      "multi_scheduling",
-      "outstanding_system_requests_limit",
-      "reset_seq_trace",
-      "scheduler_bind_type",
-      "scheduler_wall_time",
-      "scheduling_statistics",
-      "sequential_tracer",
-      "system_logger",
-      "trace_control_word",
-    ];
 
     const raiseBadarg = (cause) =>
       Interpreter.raiseBifError(
@@ -10014,15 +10032,37 @@ const Erlang = {
         cause,
       );
 
-    const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
+    // Returns the value as a BigInt when it's an integer from the range, and raises otherwise.
+    const integerValue = (min, max) => {
+      const number = Type.isInteger(value) ? Type.integerToBigInt(value) : -1n;
 
-    if (name === "backtrace_depth") {
-      const depth = Type.isInteger(value) ? Type.integerToBigInt(value) : -1n;
-
-      if (depth < 0n || depth > MAX_SMALL) {
+      if (number < min || number > max) {
         raiseBadarg();
       }
 
+      return number;
+    };
+
+    // Returns the value as a BigInt when it's a non-negative small integer, and raises otherwise.
+    const smallValue = () => integerValue(0n, MAX_SMALL);
+
+    // Changes the default that new processes get for the process flag of the same name.
+    const setProcessDefault = (newValue) => {
+      const oldValue = systemFlags.processDefault(name);
+      systemFlags.setProcessDefault(name, newValue);
+
+      return oldValue;
+    };
+
+    // Whether the value is the atom with one of the given names
+    const isAtomValue = (...names) =>
+      Type.isAtom(value) && names.includes(Type.atomToString(value));
+
+    const {systemFlags} = ERTS;
+    const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
+
+    if (name === "backtrace_depth") {
+      const depth = smallValue();
       const previousDepth = ERTS.callStack.backtraceDepth;
 
       ERTS.callStack.backtraceDepth = Number(
@@ -10032,8 +10072,242 @@ const Erlang = {
       return Type.integer(previousDepth);
     }
 
-    // All Elixir code runs on the main thread, so the count can only be set to the 1 it already is.
-    if (name === "schedulers_online") {
+    // As on the BEAM, the compiled function takes over from here, so an error has its frame and not one of
+    // system_flag/2. It turns the topology into the list that the internal_cpu_topology flag takes.
+    if (name === "cpu_topology") {
+      ERTS.callStack.hideErlangFrame("system_flag");
+
+      return Interpreter.moduleProxy(Type.atom("erlang"))["set_cpu_topology/1"](
+        value,
+      );
+    }
+
+    // Both take any value. The client has no debug flags, and no seq_trace tokens to clear.
+    if (name === "debug_flags" || name === "reset_seq_trace") {
+      return Type.boolean(true);
+    }
+
+    // The client has none of these allocators. The BEAM gives notsup too for an allocator that's turned
+    // off, once it has checked the value.
+    if (name === "erts_alloc") {
+      const ALLOCATORS = [
+        "binary_alloc",
+        "driver_alloc",
+        "eheap_alloc",
+        "ets_alloc",
+        "fix_alloc",
+        "literal_alloc",
+        "ll_alloc",
+        "sl_alloc",
+        "std_alloc",
+        "sys_alloc",
+        "temp_alloc",
+        "test_alloc",
+      ];
+
+      if (Type.isTuple(value) && Type.tupleSize(value) === 3) {
+        const allocator = Type.tupleGet(value, 0);
+
+        if (
+          Type.isAtom(allocator) &&
+          ALLOCATORS.includes(Type.atomToString(allocator)) &&
+          Type.isAtom(Type.tupleGet(value, 1)) &&
+          Type.isInteger(Type.tupleGet(value, 2))
+        ) {
+          return Type.atom("notsup");
+        }
+      }
+
+      raiseBadarg();
+    }
+
+    // process_flag/2 cuts a higher one to its low 16 bits instead, as the BEAM does.
+    if (name === "fullsweep_after") {
+      const count = smallValue();
+
+      return setProcessDefault(Type.integer(count > 65535n ? 65535n : count));
+    }
+
+    // A list of {cpu, Node, Processor, ProcessorNode, Core, Thread, Logical}, where -1 stands for none
+    if (name === "internal_cpu_topology") {
+      const oldValue =
+        systemFlags.cpuTopology?.internal ?? Type.atom("undefined");
+
+      if (isAtomValue("undefined")) {
+        systemFlags.cpuTopology = null;
+
+        return oldValue;
+      }
+
+      if (!Type.isProperList(value) || Type.isEmptyList(value)) {
+        raiseBadarg();
+      }
+
+      const isId = (term) =>
+        Type.isInteger(term) &&
+        Type.integerToBigInt(term) >= -1n &&
+        Type.integerToBigInt(term) <= 65535n;
+
+      const cpus = Type.listToArray(value).map((term) => {
+        if (!Type.isRecordTuple(term, "cpu", 7) || !term.slice(1).every(isId)) {
+          raiseBadarg();
+        }
+
+        const [node, processor, processorNode, core, thread, logical] = term
+          .slice(1)
+          .map((id) => Type.integerToNumber(id));
+
+        return {
+          term,
+          node,
+          processor,
+          processorNode,
+          logical,
+          position: [processor, node, processorNode, core, thread],
+        };
+      });
+
+      // The first difference between the positions, or 0 for the same position
+      const comparePositions = (cpu1, cpu2) =>
+        cpu1.position
+          .map((id, index) => id - cpu2.position[index])
+          .find((difference) => difference !== 0) ?? 0;
+
+      cpus.sort(comparePositions);
+
+      const hasNodes = cpus[0].node >= 0 || cpus[0].processorNode >= 0;
+
+      // A processor is in one node, or has nodes in it, for all processors or for none. As on the BEAM,
+      // the first one can have both.
+      const isValidNext = (cpu, previous) => {
+        if (comparePositions(cpu, previous) === 0) {
+          return false;
+        }
+
+        if (!hasNodes) {
+          return cpu.node < 0 && cpu.processorNode < 0;
+        }
+
+        return (
+          (cpu.processor !== previous.processor ||
+            cpu.node === previous.node) &&
+          cpu.node >= 0 !== cpu.processorNode >= 0
+        );
+      };
+
+      if (
+        new Set(cpus.map(({logical}) => logical)).size !== cpus.length ||
+        !cpus.slice(1).every((cpu, index) => isValidNext(cpu, cpus[index]))
+      ) {
+        raiseBadarg();
+      }
+
+      const internal = Type.list(cpus.map(({term}) => term));
+
+      // Formatted here, so :erlang.system_info/1 doesn't bring the function into each bundle.
+      const formatted = Interpreter.moduleProxy(Type.atom("erlang"))[
+        "format_cpu_topology/1"
+      ](internal);
+
+      systemFlags.cpuTopology = {internal, formatted};
+
+      return oldValue;
+    }
+
+    if (name === "max_heap_size") {
+      const newValue = Erlang["_process_flag_value/2"](name, value);
+
+      if (newValue === null) {
+        raiseBadarg();
+      }
+
+      const size = Type.integerToBigInt(
+        Type.mapGet(newValue, Type.atom("size")),
+      );
+
+      const minSize = Type.integerToBigInt(
+        systemFlags.processDefault("min_heap_size"),
+      );
+
+      if (size !== 0n && size < minSize) {
+        raiseBadarg();
+      }
+
+      return setProcessDefault(newValue);
+    }
+
+    if (name === "microstate_accounting") {
+      if (!isAtomValue("true", "false", "reset")) {
+        raiseBadarg();
+      }
+
+      const oldValue = systemFlags.microstateAccounting;
+
+      if (!isAtomValue("reset")) {
+        systemFlags.microstateAccounting = Type.isTrue(value);
+      }
+
+      return Type.boolean(oldValue);
+    }
+
+    // Unlike in process_flag/2, a size can go below the current one. The BEAM keeps these two as signed
+    // 32-bit integers, so a larger heap size wraps around there. That's a bad value here.
+    if (name === "min_bin_vheap_size" || name === "min_heap_size") {
+      const size = Erlang["_next_heap_size/1"](Number(smallValue()));
+
+      if (size === null || size > 2 ** 31 - 1) {
+        raiseBadarg();
+      }
+
+      return setProcessDefault(Type.integer(size));
+    }
+
+    // Only counted, since the client's one scheduler never runs two processes at once. The state is the
+    // one after the call, and stays blocked while another process has a block.
+    if (name === "multi_scheduling") {
+      if (!isAtomValue("block", "block_normal", "unblock", "unblock_normal")) {
+        raiseBadarg();
+      }
+
+      const action = Type.atomToString(value);
+      const pid = Erlang["self/0"]();
+
+      if (action.startsWith("un")) {
+        systemFlags.release(action.slice(2), pid);
+      } else {
+        systemFlags.hold(action, pid);
+      }
+
+      return Type.atom(systemFlags.multiSchedulingState());
+    }
+
+    if (name === "outstanding_system_requests_limit") {
+      const oldValue = systemFlags.outstandingSystemRequestsLimit;
+
+      systemFlags.outstandingSystemRequestsLimit = Number(
+        integerValue(1n, 2n ** 27n - 1n),
+      );
+
+      return Type.integer(oldValue);
+    }
+
+    // The BEAM raises this one too where it can't bind schedulers to CPUs, like on macOS.
+    if (name === "scheduler_bind_type") {
+      if (!isAtomValue("unbound")) {
+        Interpreter.raiseBifError("notsup", "erlang", "system_flag", [
+          flag,
+          value,
+        ]);
+      }
+
+      return value;
+    }
+
+    // All Elixir code runs on the main thread, so the counts can only be set to the 1 they already are.
+    if (
+      name === "dirty_cpu_schedulers_online" ||
+      name === "schedulers_online"
+    ) {
       if (!Interpreter.isStrictlyEqual(value, Type.integer(1))) {
         raiseBadarg();
       }
@@ -10041,25 +10315,105 @@ const Erlang = {
       return Type.integer(1);
     }
 
-    // The BEAM knows time_offset only with the value finalize.
-    if (
-      UNPORTED_FLAGS.includes(name) ||
-      (name === "time_offset" &&
-        Interpreter.isStrictlyEqual(value, Type.atom("finalize")))
-    ) {
-      Interpreter.raiseNotYetPortedError("erlang", "system_flag", 2);
+    // Only counted, since the client doesn't measure its scheduler's time. As on the BEAM, it's on while any
+    // process has a true that it hasn't taken back with a false.
+    if (name === "scheduler_wall_time") {
+      if (!Type.isBoolean(value)) {
+        raiseBadarg();
+      }
+
+      const oldValue = systemFlags.isHeld(name);
+      const pid = Erlang["self/0"]();
+
+      if (Type.isTrue(value)) {
+        systemFlags.hold(name, pid);
+      } else {
+        systemFlags.release(name, pid);
+      }
+
+      return Type.boolean(oldValue);
+    }
+
+    // The client keeps no scheduling statistics.
+    if (name === "scheduling_statistics") {
+      if (!isAtomValue("enable", "disable", "clear")) {
+        raiseBadarg();
+      }
+
+      return Type.boolean(true);
+    }
+
+    if (name === "sequential_tracer") {
+      // The BEAM's tracer module for processes, in the form {Module, State}
+      const isTracerTuple =
+        Type.isTuple(value) &&
+        Type.tupleSize(value) === 2 &&
+        Interpreter.isStrictlyEqual(
+          Type.tupleGet(value, 0),
+          Type.atom("erl_tracer"),
+        );
+
+      const tracer = ERTS.etsTables.livePid(
+        isTracerTuple ? Type.tupleGet(value, 1) : value,
+      );
+
+      if (tracer === null && !Type.isFalse(value)) {
+        raiseBadarg();
+      }
+
+      // As on the BEAM, it can be a process that has ended, when nothing read the system info since.
+      const oldValue = systemFlags.sequentialTracer ?? Type.boolean(false);
+      systemFlags.sequentialTracer = tracer;
+
+      return oldValue;
+    }
+
+    // Unlike the sequential tracer, it can be a process that has ended.
+    if (name === "system_logger") {
+      const isLocalPid =
+        Type.isPid(value) &&
+        ERTS.nodeTable.isLocal(value.node, value.segments[2]);
+
+      if (!isLocalPid && !isAtomValue("logger", "undefined")) {
+        raiseBadarg();
+      }
+
+      const oldValue = systemFlags.systemLogger ?? Type.atom("logger");
+      systemFlags.systemLogger = isAtomValue("logger") ? null : value;
+
+      return oldValue;
+    }
+
+    // The time warp mode is multi_time_warp, where the offset can't be finalized. The BEAM knows the
+    // flag only with this value.
+    if (name === "time_offset" && isAtomValue("finalize")) {
+      return Type.atom("volatile");
+    }
+
+    if (name === "trace_control_word") {
+      const oldValue = systemFlags.traceControlWord;
+      systemFlags.traceControlWord = Number(integerValue(0n, 2n ** 32n - 1n));
+
+      return Type.integer(oldValue);
     }
 
     raiseBadarg("badopt");
   },
   // End system_flag/2
-  // Deps: []
+  // Deps: [:erlang._next_heap_size/1, :erlang._process_flag_value/2, :erlang.format_cpu_topology/1, :erlang.self/0, :erlang.set_cpu_topology/1]
 
   // Start system_info/1
   // TODO: support the remaining system info items.
   "system_info/1": (item) => {
+    const {systemFlags} = ERTS;
+
+    const cpuTopology = () =>
+      systemFlags.cpuTopology?.formatted ?? Type.atom("undefined");
+
     if (Type.isAtom(item)) {
-      switch (Type.atomToString(item)) {
+      const name = Type.atomToString(item);
+
+      switch (name) {
         // The BEAM's regular build, not a debug one
         case "build_type":
           return Type.atom("opt");
@@ -10072,6 +10426,10 @@ const Erlang = {
         // distribution gives 0, which is the one its own identifiers carry.
         case "creation":
           return Type.integer(ERTS.nodeTable.clientCreation);
+
+        // Undefined until it's set, since the client can't detect it.
+        case "cpu_topology":
+          return cpuTopology();
 
         case "debug_compiled":
           return Type.boolean(false);
@@ -10092,12 +10450,59 @@ const Erlang = {
         case "ethread_info":
           return Type.list();
 
+        case "fullsweep_after":
+        case "min_bin_vheap_size":
+        case "min_heap_size":
+          return Type.tuple([item, systemFlags.processDefault(name)]);
+
+        // The defaults of new processes, with only the size of max_heap_size
+        case "garbage_collection":
+          return Type.list(
+            [
+              "max_heap_size",
+              "min_bin_vheap_size",
+              "min_heap_size",
+              "fullsweep_after",
+            ].map((flag) => {
+              const value = systemFlags.processDefault(flag);
+
+              return Type.tuple([
+                Type.atom(flag),
+                flag === "max_heap_size"
+                  ? Type.mapGet(value, Type.atom("size"))
+                  : value,
+              ]);
+            }),
+          );
+
+        // In words
+        case "heap_sizes":
+          return Type.list(
+            Erlang["_heap_sizes/0"]().map((size) => Type.integer(size)),
+          );
+
         // The BEAM's only heap type, where each process has a heap of its own
         case "heap_type":
           return Type.atom("private");
 
+        // The map alone, while the BEAM's docs say {max_heap_size, Map}
+        case "max_heap_size":
+          return systemFlags.processDefault(name);
+
         case "max_integer":
           return Type.maxInteger();
+
+        // The BEAM's default for new processes
+        case "message_queue_data":
+          return Type.atom("on_heap");
+
+        case "multi_scheduling":
+          return Type.atom(systemFlags.multiSchedulingState());
+
+        // Empty also while blocked, as on a BEAM with one scheduler
+        case "multi_scheduling_blockers":
+        case "normal_multi_scheduling_blockers":
+          return Type.list();
 
         // The runtime is sandboxed from the underlying OS. Web conventions are closest to :unix
         // (paths, etc.), and :web identifies the browser or webview.
@@ -10116,18 +10521,49 @@ const Erlang = {
         case "otp_release":
           return Type.charlist("29");
 
+        case "outstanding_system_requests_limit":
+          return Type.integer(systemFlags.outstandingSystemRequestsLimit);
+
+        case "scheduler_bind_type":
+          return Type.atom("unbound");
+
+        // One element per scheduler
+        case "scheduler_bindings":
+          return Type.tuple([Type.atom("unbound")]);
+
         // All Elixir code runs on the main thread.
+        case "dirty_cpu_schedulers_online":
         case "schedulers":
         case "schedulers_online":
           return Type.integer(1);
+
+        // As on the BEAM, reading it is what drops a tracer that has ended.
+        case "sequential_tracer":
+          if (
+            systemFlags.sequentialTracer !== null &&
+            ERTS.etsTables.livePid(systemFlags.sequentialTracer) === null
+          ) {
+            systemFlags.sequentialTracer = null;
+          }
+
+          return Type.tuple([
+            item,
+            systemFlags.sequentialTracer ?? Type.boolean(false),
+          ]);
 
         // Always true on the BEAM, even with one scheduler
         case "smp_support":
           return Type.boolean(true);
 
+        case "system_logger":
+          return systemFlags.systemLogger ?? Type.atom("logger");
+
         // The client's time offset can change at any time, as the system clock does.
         case "time_warp_mode":
           return Type.atom("multi_time_warp");
+
+        case "trace_control_word":
+          return Type.integer(systemFlags.traceControlWord);
 
         // In bytes. The client emulates a 64-bit BEAM.
         case "wordsize":
@@ -10135,9 +10571,24 @@ const Erlang = {
       }
 
       throw new HologramInterpreterError(
-        `the ${Interpreter.inspectAtomAs("literal", Type.atomToString(item))} system info item is not yet implemented in Hologram`,
+        `the ${Interpreter.inspectAtomAs("literal", name)} system info item is not yet implemented in Hologram`,
         {isUnported: true},
       );
+    }
+
+    if (Type.isRecordTuple(item, "cpu_topology", 2)) {
+      const kind = Type.tupleGet(item, 1);
+
+      if (
+        Interpreter.isStrictlyEqual(kind, Type.atom("defined")) ||
+        Interpreter.isStrictlyEqual(kind, Type.atom("used"))
+      ) {
+        return cpuTopology();
+      }
+
+      if (Interpreter.isStrictlyEqual(kind, Type.atom("detected"))) {
+        return Type.atom("undefined");
+      }
     }
 
     // In bytes, like the wordsize item. Both sizes are the same on a 64-bit BEAM.
@@ -10155,7 +10606,7 @@ const Erlang = {
     Interpreter.raiseBifError("badarg", "erlang", "system_info", [item]);
   },
   // End system_info/1
-  // Deps: []
+  // Deps: [:erlang._heap_sizes/0]
 
   // Start system_time/0
   // See: docs/erlang_time_functions_porting_strategy.md
@@ -10399,7 +10850,11 @@ const Erlang = {
 
   // Start unique_integer/0
   "unique_integer/0": () => {
-    return Type.integer(ERTS.uniqueIntegerSequence.next());
+    return Type.integer(
+      ERTS.threads === null
+        ? ERTS.uniqueIntegerSequence.next()
+        : ERTS.threads.uniqueInteger(),
+    );
   },
   // End unique_integer/0
   // Deps: []

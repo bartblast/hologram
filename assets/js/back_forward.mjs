@@ -14,6 +14,7 @@ import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
+import LeftPageStores from "./left_page_stores.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
@@ -983,9 +984,8 @@ export default class BackForward {
       // The server's numbers the page is showing, which a document loaded later has no other way
       // to get back (see DataLayer.restoreCounts).
       carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
-      // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
-      // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
-      chunkDigests: PageCode.loadedChunkDigests(),
+      // The chunks the tab has loaded, without the code that only other pages share.
+      chunkDigests: PageCode.snapshotChunkDigests(pageModule),
       // The digest of every chunk file of the build the document was served from (see
       // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
       chunksDigest: PageCode.chunksDigest(),
@@ -1027,12 +1027,17 @@ export default class BackForward {
   // Stores the given snapshots in memory again, after what their page waits for changed: an action
   // was added to the list they hold, or the reply to a command came, with an action or none. The
   // state they share with the page can have changed since they were saved too, as the page went on
-  // running until it was left, so they get every chunk loaded by now, not only an action's. Those
-  // include the ones each had: its page ran in this document, with all of them loaded.
-  static storeAgain(pageSnapshots) {
+  // running until it was left, so they get every chunk loaded by now, not only an action's, without
+  // the code that only other pages share, like the page on screen. Those include the ones each had:
+  // its page ran in this document, with all of them loaded. With forceSync they are stored before this
+  // returns (see PageSnapshots.put).
+  static storeAgain(pageSnapshots, forceSync = false) {
     for (const pageSnapshot of pageSnapshots) {
-      pageSnapshot.chunkDigests = PageCode.loadedChunkDigests();
-      PageSnapshots.putAgain(pageSnapshot);
+      pageSnapshot.chunkDigests = PageCode.snapshotChunkDigests(
+        pageSnapshot.pageModule,
+      );
+
+      PageSnapshots.putAgain(pageSnapshot, forceSync);
     }
   }
 
@@ -1477,9 +1482,10 @@ export default class BackForward {
   }
 
   // Fetches the chunks the given snapshot was taken with, unless the tab has them, and answers
-  // whether they are all in. The state a snapshot holds can carry values of struct types, and
-  // their modules, whose struct functions and protocol implementations only those chunks have, so
-  // it cannot be restored without them.
+  // whether they are all in. Some of the page's code can be in chunks it shares with other pages.
+  // The state a snapshot holds can carry values of struct types, and their modules, whose struct
+  // functions and protocol implementations only those chunks have. So the snapshot cannot be
+  // restored without them.
   //
   // Unlike every other digest the tab asks for, these were not named by the server just now: a
   // snapshot can be older than the build that serves the app, which no longer has the files. So
@@ -1705,6 +1711,10 @@ export default class BackForward {
   // mount to render. The digest of the page's bundle has to be recorded by then (see
   // #restoreAnswers).
   static #restore(pageSnapshot) {
+    // The entries noted below are taken for the ones the stored copy has, so a store still held for the
+    // page is made first.
+    LeftPageStores.flush(pageSnapshot.pendingActions);
+
     // Before the mount, which can drop some of them.
     const awaitingEntries = [...(pageSnapshot.awaitingActions ?? [])];
     const pendingEntries = [...(pageSnapshot.pendingActions ?? [])];

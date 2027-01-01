@@ -12,7 +12,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
   # Takes the functions as {module, name, arity} => what each calls, or :pauses, and what differs in
   # the infos by module, also for modules without such functions, and returns the listed ones, sorted.
-  defp list_pausable(functions, async_mfas \\ [], infos \\ %{}) do
+  defp list_pausable(functions, async_mfas \\ [], infos \\ %{}, waiting_ports \\ []) do
     items =
       functions
       |> Enum.group_by(
@@ -26,7 +26,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       |> Enum.map(fn {module, info} -> {module, Map.merge(info, Map.get(infos, module, %{}))} end)
 
     plt = PLT.start(items: items)
-    result = list(plt, MapSet.new(async_mfas))
+    result = list(plt, MapSet.new(async_mfas), waiting_ports)
     PLT.stop(plt)
 
     Enum.sort(result)
@@ -52,7 +52,7 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
 
   defp targets(mfas), do: MapSet.new(mfas)
 
-  describe "list/2" do
+  describe "list/3" do
     test "function that calls nothing" do
       assert list_pausable(%{{:m, :a, 0} => []}) == []
     end
@@ -80,6 +80,16 @@ defmodule Hologram.Compiler.PausableFunctionsTest do
       }
 
       assert list_pausable(functions) == [{:m, :a, 0}, {:m, :b, 0}, {:n, :c, 0}]
+    end
+
+    test "callers of a hand port that waits for a promise, without the port" do
+      functions = %{
+        {:m, :a, 0} => [{:m, :b, 0}],
+        {:m, :b, 0} => [{:n, :port, 1}],
+        {:m, :c, 0} => [{:n, :port, 2}]
+      }
+
+      assert list_pausable(functions, [], %{}, [{:n, :port, 1}]) == [{:m, :a, 0}, {:m, :b, 0}]
     end
 
     test "function that calls itself, and its caller" do

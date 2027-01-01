@@ -22,6 +22,17 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
     line_chunk
   end
 
+  # The locations of the functions, and the ones of the line instructions in their bodies.
+  defp locations(beam_file) do
+    function_locations =
+      for %{location: {_file, _line} = location} <- beam_file.functions, do: location
+
+    line_locations =
+      for {_name, {:line, [{:location, file, line}]}} <- lines(beam_file), do: {file, line}
+
+    {function_locations, line_locations}
+  end
+
   defp lines(beam_file) do
     for function <- beam_file.functions,
         {:line, _location} = instruction <- function.body,
@@ -535,6 +546,47 @@ defmodule Hologram.Compiler.Bytecode.BeamFileTest do
 
       assert Map.take(info, [:attributes, :compile, :md5]) ==
                server_info(binary, :beam_file_fixture, [:attributes, :compile, :md5])
+    end
+
+    # Whether the VM's copy of a preloaded module has locations depends on the platform.
+    test "preloaded module has locations only when the running VM gives them" do
+      {:erlang, binary, _path} = :code.get_object_code(:erlang)
+      {function_locations, line_locations} = locations(read(binary))
+
+      [{:erlang, :garbage_collect, _args, info} | _entries] =
+        try do
+          :erlang.garbage_collect(self(), wrap_term([:abc]))
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      if Keyword.has_key?(info, :line) do
+        assert function_locations != []
+        assert {info[:file], info[:line]} in line_locations
+      else
+        assert function_locations == []
+        assert line_locations == []
+      end
+    end
+
+    test "module that isn't preloaded keeps its locations" do
+      refute :lists in :erlang.pre_loaded()
+
+      {:lists, binary, _path} = :code.get_object_code(:lists)
+      {function_locations, line_locations} = locations(read(binary))
+
+      assert [{~c"lists.erl", _line} | _locations] = function_locations
+      assert [{~c"lists.erl", _line} | _locations] = line_locations
+    end
+
+    test "preloaded module has the running VM's MD5, attributes and compile info" do
+      {:zlib, binary, _path} = :code.get_object_code(:zlib)
+      beam_file = read(binary)
+
+      assert beam_file.md5 == :zlib.module_info(:md5)
+      assert beam_file.info.md5 == :zlib.module_info(:md5)
+      assert beam_file.info.attributes == :zlib.module_info(:attributes)
+      assert beam_file.info.compile == :zlib.module_info(:compile)
     end
 
     test "binary that isn't a BEAM file" do

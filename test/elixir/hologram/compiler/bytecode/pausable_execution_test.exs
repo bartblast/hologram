@@ -23,6 +23,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.PausableFunctions
   alias Hologram.Framework
+  alias Hologram.MisuseError
   alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module10
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module61
@@ -713,6 +714,248 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       for result <- results do
         assert {:ok, {_result, [frames: _line]}} = result
+      end
+    end
+  end
+
+  describe "a hand port that waits for a promise" do
+    @describetag :tmp_dir
+
+    @waiting_ports_module :pausable_execution_test_waiting_ports
+    @waiting_ports_js_module :pausable_execution_test_waiting_ports_js
+
+    # own_port/1 is a hand port of the module's own, and the ports of the _js module have no compiled
+    # version at all. Each gives {read, X} after X milliseconds, or raises X when it's an atom.
+    # For the atom now it raises badarg, before it returns a promise.
+    @waiting_ports_source """
+    -module(pausable_execution_test_waiting_ports).
+    -export([frames/1, own_port/1, read/2, started/0, trace/1, two/0]).
+
+    read(external, X) -> R = pausable_execution_test_waiting_ports_js:port(X), {R, X};
+    read(external_tail, X) -> pausable_execution_test_waiting_ports_js:port(X);
+    read(local, X) -> R = own_port(X), {R, X};
+    read(local_tail, X) -> own_port(X);
+    read(apply, X) -> R = apply(id(pausable_execution_test_waiting_ports_js), port, [X]), {R, X};
+    read(apply_tail, X) -> apply(id(pausable_execution_test_waiting_ports_js), port, [X]);
+    read(capture, X) -> F = id(fun pausable_execution_test_waiting_ports_js:port/1), R = F(X), {R, X};
+    read(capture_tail, X) -> F = id(fun pausable_execution_test_waiting_ports_js:port/1), F(X);
+    read(local_capture, X) -> F = id(fun own_port/1), R = F(X), {R, X};
+    read(local_capture_tail, X) -> F = id(fun own_port/1), F(X);
+    read(caught, X) ->
+      try pausable_execution_test_waiting_ports_js:port(X)
+      catch C:E -> {caught, C, E, X}
+      end;
+    read(called_by_js, X) ->
+      F = fun(Y) -> pausable_execution_test_waiting_ports_js:port(Y) end,
+      pausable_execution_test_waiting_ports_js:call(F, X).
+
+    started() -> pausable_execution_test_waiting_ports_js:started().
+
+    trace(Kind) ->
+      try read(Kind, now)
+      catch error:badarg:St ->
+        [{M, F, A} || {M, F, A, _} <- St, M =/= bytecode_runner_js]
+      end.
+
+    two() ->
+      Parent = self(),
+      [spawn(fun() -> Parent ! {done, own_port(X)} end) || X <- [50, 1]],
+      First = receive {done, A} -> A end,
+      Second = receive {done, B} -> B end,
+      [First, Second].
+
+    frames(Kind) ->
+      R = read(Kind, 1),
+      {R, bytecode_runner_js:frames()}.
+
+    own_port(X) -> {compiled, X}.
+
+    id(X) -> X.
+    """
+
+    @waiting_port_forms [
+      :external,
+      :external_tail,
+      :local,
+      :local_tail,
+      :apply,
+      :apply_tail,
+      :capture,
+      :capture_tail,
+      :local_capture,
+      :local_capture_tail
+    ]
+
+    defp waiting_ports_opts(extra_opts) do
+      own_port = {@waiting_ports_module, :own_port, 1}
+
+      setup_js = """
+      let started = 0;
+
+      const readAfter = async (delay, x) => {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+
+        if (Type.isAtom(x)) {
+          throw new HologramBoxedError(x);
+        }
+
+        return Type.tuple([Type.atom("read"), x]);
+      };
+
+      const port = (x) => {
+        started++;
+
+        if (!Type.isAtom(x)) {
+          return readAfter(Number(Type.integerToBigInt(x)), x);
+        }
+
+        if (Type.atomToString(x) === "now") {
+          Interpreter.raiseBifError("badarg", "#{@waiting_ports_js_module}", "port", [x]);
+        }
+
+        return readAfter(1, x);
+      };
+
+      Interpreter.defineWaitingPort("#{@waiting_ports_module}", "own_port", 1, port);
+      Interpreter.defineWaitingPort("#{@waiting_ports_js_module}", "port", 1, port);
+      Interpreter.defineErlangFunction("#{@waiting_ports_js_module}", "call", 2, (fun, x) => Interpreter.callAnonymousFunction(fun, [x]));
+      Interpreter.defineErlangFunction("#{@waiting_ports_js_module}", "started", 0, () => Type.integer(started));
+      """
+
+      Keyword.merge(
+        [
+          pausable: :listed,
+          ported: [
+            own_port,
+            {:bytecode_runner_js, :frames, 0},
+            {@waiting_ports_js_module, :call, 2},
+            {@waiting_ports_js_module, :started, 0}
+          ],
+          setup_js: setup_js,
+          waiting_ports: [own_port, {@waiting_ports_js_module, :port, 1}]
+        ],
+        extra_opts
+      )
+    end
+
+    test "gives the caller the promise's term", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- @waiting_port_forms, do: {:read, [form, 1]}
+
+      expected =
+        for form <- @waiting_port_forms do
+          if form in [
+               :external_tail,
+               :local_tail,
+               :apply_tail,
+               :capture_tail,
+               :local_capture_tail
+             ],
+             do: {:ok, {:read, 1}},
+             else: {:ok, {{:read, 1}, 1}}
+        end
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, waiting_ports_opts(stacktraces: stacktraces?)) ==
+                 expected
+      end
+    end
+
+    test "raises the error of a rejected promise in the caller", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- [:caught | @waiting_port_forms], do: {:read, [form, :oops]}
+
+      assert run_js(binary, calls, tmp_dir, waiting_ports_opts([])) == [
+               {:ok, {:caught, :error, :oops, :oops}}
+               | List.duplicate({:error, :error, :oops}, length(@waiting_port_forms))
+             ]
+    end
+
+    test "raises an error the port raises before it returns a promise", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- [:caught | @waiting_port_forms], do: {:read, [form, :now]}
+
+      assert run_js(binary, calls, tmp_dir, waiting_ports_opts([])) == [
+               {:ok, {:caught, :error, :badarg, :now}}
+               | List.duplicate({:error, :error, :badarg}, length(@waiting_port_forms))
+             ]
+    end
+
+    test "gives the stacktrace of an error the port raises before it returns a promise", %{
+      tmp_dir: tmp_dir
+    } do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- [:external, :external_tail], do: {:trace, [form]}
+
+      assert run_js(binary, calls, tmp_dir, waiting_ports_opts(stacktraces: true)) == [
+               {:ok,
+                [
+                  {@waiting_ports_js_module, :port, [:now]},
+                  {@waiting_ports_module, :read, 2},
+                  {@waiting_ports_module, :trace, 1}
+                ]},
+               {:ok,
+                [
+                  {@waiting_ports_js_module, :port, [:now]},
+                  {@waiting_ports_module, :trace, 1}
+                ]}
+             ]
+    end
+
+    test "lets other processes run", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+
+      assert run_js(binary, [two: []], tmp_dir, waiting_ports_opts([])) == [
+               {:ok, [{:read, 1}, {:read, 50}]}
+             ]
+    end
+
+    test "leaves the call stack as before the call", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = for form <- @waiting_port_forms, do: {:frames, [form]}
+      base_opts = waiting_ports_opts([])
+
+      opts =
+        waiting_ports_opts(
+          setup_js: base_opts[:setup_js] <> frames_js(@waiting_ports_module),
+          stacktraces: true
+        )
+
+      for result <- run_js(binary, calls, tmp_dir, opts) do
+        assert {:ok, {_result, [frames: _line]}} = result
+      end
+    end
+
+    test "raises before the port runs in a function JS code calls", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+
+      assert [{:error, :error, %MisuseError{message: message}}, {:ok, 0}] =
+               run_js(
+                 binary,
+                 [read: [:called_by_js, 1], started: []],
+                 tmp_dir,
+                 waiting_ports_opts([])
+               )
+
+      assert message =~ "can't wait for :#{@waiting_ports_js_module}.port/1 here"
+    end
+
+    test "raises before the port runs in plain functions", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@waiting_ports_source)
+      calls = Enum.flat_map(@waiting_port_forms, &[read: [&1, 1], started: []])
+      results = run_js(binary, calls, tmp_dir, waiting_ports_opts(pausable: nil))
+
+      for {form, [read, started]} <- Enum.zip(@waiting_port_forms, Enum.chunk_every(results, 2)) do
+        port =
+          if form in [:local, :local_tail, :local_capture, :local_capture_tail] do
+            ":#{@waiting_ports_module}.own_port/1"
+          else
+            ":#{@waiting_ports_js_module}.port/1"
+          end
+
+        assert {:error, :error, %MisuseError{message: message}} = read
+        assert message =~ "can't wait for #{port} here"
+        assert started == {:ok, 0}
       end
     end
   end

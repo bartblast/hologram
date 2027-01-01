@@ -5,6 +5,7 @@ import Batches from "./batches.mjs";
 import Deltas from "./deltas.mjs";
 import {defineStructFunctions} from "./elixir/hologram/entity.mjs";
 import Durability from "./durability.mjs";
+import ERTS from "./erts.mjs";
 import Hologram from "./hologram.mjs";
 import Interpreter from "./interpreter.mjs";
 import LazyQueries from "./lazy_queries.mjs";
@@ -19,6 +20,7 @@ import PageRender from "./page_render.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import Tabs from "./tabs.mjs";
+import Type from "./type.mjs";
 
 // The sync half of the realtime stream: what the client greets the server with, the sync
 // kinds the stream delivers, and what a frame does to memory - shared with the tabs that are
@@ -426,6 +428,22 @@ export default class SyncStream {
     });
   }
 
+  // Makes this thread, the page or a web worker, answer by the rules of a sync_rules frame. Returns the
+  // inverses they added (see Model.replaceRules).
+  static enforceRules(frame) {
+    // Every thread applies the frame itself, so the others have the atoms it brings.
+    return Type.ignoringNewAtoms(() => {
+      const addedInverses = Model.replaceRules(frame.rules);
+
+      // Rules can bring a type this bundle never carried, whose rows can arrive with them.
+      defineStructFunctions();
+
+      globalThis.Hologram.sync.policyDigest = frame.policy_digest;
+
+      return addedInverses;
+    });
+  }
+
   // Drops the place, noting that the client held a whole pot when the place was one (see
   // placeIsWhole and LocalDatabase.noteHeldPlace). The place is what says which pages the tab has
   // caught up with, so their answers go first (see PageAnswers.settle).
@@ -664,19 +682,19 @@ export default class SyncStream {
       // deploy that changed only policies: taken in place, so permission checks answer by them from
       // the next render, without throwing away what the person was doing. The digest they go by is
       // what this client greets with from then on.
-      case "sync_rules":
+      case "sync_rules": {
         $.rules = frame;
 
-        LocalDatabase.workOutAddedInverses(Model.replaceRules(frame.rules));
+        const addedInverses = $.enforceRules(frame);
 
-        // Rules can bring a type this bundle never carried, whose rows can arrive with them.
-        defineStructFunctions();
-
-        globalThis.Hologram.sync.policyDigest = frame.policy_digest;
+        // Only the page's rows have sets to file under the inverses, as a web worker holds no rows.
+        ERTS.workerPool?.shareRules(frame);
+        LocalDatabase.workOutAddedInverses(addedInverses);
 
         $.scheduleRender();
 
         return null;
+      }
 
       // The place a client that was filled and then left alone would otherwise never get. A
       // deltas frame carries none until the pot is whole, and once it is whole a quiet app

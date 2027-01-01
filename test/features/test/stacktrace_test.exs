@@ -9,13 +9,13 @@ defmodule HologramFeatureTests.StacktraceTest do
 
   # The lines the pinned frames point at, in app/pages/stacktrace_page.ex and
   # app/stacktrace_fixture.ex.
-  @anonymous_call_line 67
-  @anonymous_raise_line 62
-  @fixture_raise_line 22
-  @local_call_line 82
-  @no_matching_clause_call_line 95
-  @only_tuple_clause_line 118
-  @remote_call_line 114
+  @anonymous_call_line 68
+  @anonymous_raise_line 63
+  @fixture_raise_line 32
+  @local_call_line 83
+  @no_matching_clause_call_line 96
+  @only_tuple_clause_line 123
+  @remote_call_line 119
 
   # The raising frame reports the raise expression's line and carries the
   # error_info naming the exception formatter. Each caller frame below it
@@ -136,6 +136,20 @@ defmodule HologramFeatureTests.StacktraceTest do
     feature "Enum.reduce/3", %{session: session} do
       assert_same_enum_frames(session, "Enum.reduce", :reduce)
     end
+  end
+
+  # The VM's copy of a preloaded module can come without the file and line that its BEAM file has. The
+  # page must show the entry the way the server gives it.
+  feature "frame of a preloaded module's function matches the server", %{session: session} do
+    frame = StacktraceFixture.preloaded_module_frame()
+
+    # Makes sure the server's trace starts with the frame the test is about.
+    assert {:erlang, :garbage_collect, 2, _location} = frame
+
+    session
+    |> visit(StacktracePage)
+    |> click(button("Preloaded module"))
+    |> assert_text(css("#result"), inspect(frame))
   end
 
   defp assert_same_enum_frames(session, button_text, scenario) do

@@ -9,6 +9,10 @@ import Type from "../type.mjs";
 // and change. It starts empty, since nothing from the server's environment reaches the bundle, and
 // lives as long as the page's runtime.
 export default class OsEnv {
+  // Called with the name and the value before put() changes it, and with null as the value before
+  // delete() does. Null in an app without web workers. See SharedState.
+  static changeHook = null;
+
   // Name text -> value text (JS strings)
   // Public for easier testing
   static data = new Map();
@@ -84,6 +88,12 @@ export default class OsEnv {
   }
 
   static delete(name) {
+    $.changeHook?.(name, null);
+    $.deleteLocal(name);
+  }
+
+  // Changes only this thread's copy.
+  static deleteLocal(name) {
     $.data.delete(name);
   }
 
@@ -100,6 +110,12 @@ export default class OsEnv {
   }
 
   static put(name, value) {
+    $.changeHook?.(name, value);
+    $.putLocal(name, value);
+  }
+
+  // Changes only this thread's copy.
+  static putLocal(name, value) {
     $.data.set(name, value);
   }
 

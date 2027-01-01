@@ -705,6 +705,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert :erts_internal.binary_to_integer(text, 2) == :big
     end
+
+    test "the most characters in base 10 that fit in a machine word, with an invalid one" do
+      text = "-00" <> String.duplicate("1", 16) <> "x"
+
+      assert :erts_internal.binary_to_integer(text, 10) == :badarg
+    end
+
+    test "one character more than fits in a machine word in base 10, with an invalid one" do
+      text = "-00" <> String.duplicate("1", 17) <> "x"
+
+      assert :erts_internal.binary_to_integer(text, 10) == :big
+    end
+
+    test "the most characters in base 36 that fit in a machine word, with an invalid one" do
+      text = String.duplicate("z", 10) <> "!"
+
+      assert :erts_internal.binary_to_integer(text, 36) == :badarg
+    end
+
+    test "one character more than fits in a machine word in base 36, with an invalid one" do
+      text = String.duplicate("z", 11) <> "!"
+
+      assert :erts_internal.binary_to_integer(text, 36) == :big
+    end
+
+    test "many characters in base 37" do
+      text = String.duplicate("1", 100)
+
+      assert :erts_internal.binary_to_integer(text, 37) == :badarg
+    end
   end
 
   describe "check_process_code/1" do
@@ -1522,6 +1552,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert integer == 11_111_111_111_111_111
       assert length(rest) == 1_262_595
+    end
+
+    test "invalid character after the most digits that fit in a machine word" do
+      charlist = String.to_charlist("-00" <> String.duplicate("1", 17) <> "x")
+
+      assert :erts_internal.list_to_integer(charlist, 10) == {-11_111_111_111_111_111, ~c"x"}
+    end
+
+    test "invalid character after one digit more than fits in a machine word" do
+      charlist = String.to_charlist("-00" <> String.duplicate("1", 18) <> "x")
+
+      assert :erts_internal.list_to_integer(charlist, 10) == :big
+    end
+
+    test "improper tail after more digits than fit in a machine word" do
+      charlist = List.duplicate(?1, 18) ++ ?1
+
+      assert :erts_internal.list_to_integer(charlist, 10) == :big
     end
   end
 
@@ -2834,6 +2882,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       refute_more_messages()
     end
 
+    @tag timeout: 120_000
+    test "sends an error when the system flags leave max_heap_size below min_heap_size" do
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:max_heap_size, 5_000_000)
+            :erlang.system_flag(:min_heap_size, 5_000_000)
+
+            for options <- [[], [max_heap_size: 0]] do
+              ref = :erts_internal.spawn_request(:erlang, :is_atom, [:a], options)
+
+              receive do
+                {:spawn_reply, ^ref, :ok, pid} -> is_pid(pid)
+                {:spawn_reply, ^ref, :error, reason} -> reason
+              end
+            end
+          end
+        )
+
+      assert result == [:badopt, true]
+    end
+
     test "the reply option says which replies are sent" do
       for {value, sent_on_success?, sent_on_error?} <- [
             {:yes, true, true},
@@ -3043,6 +3113,179 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       end
 
       refute_more_messages()
+    end
+  end
+
+  describe "suspend_process/2" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, after checking the arguments"
+
+    @suspend_tag [:t, 1.5]
+
+    @bad_suspend_options [
+      :abc,
+      {:asynchronous, @suspend_tag},
+      [:abc],
+      [1],
+      [{}],
+      [{:asynchronous}],
+      [{:asynchronous, @suspend_tag, @suspend_tag}],
+      [unless_suspending: @suspend_tag],
+      [abc: @suspend_tag],
+      [{:asynchronous, @suspend_tag}, :abc],
+      [:asynchronous | :unless_suspending]
+    ]
+
+    @good_suspend_options [
+      [],
+      [:asynchronous],
+      [asynchronous: @suspend_tag],
+      [:unless_suspending],
+      [:unless_suspending, {:asynchronous, @suspend_tag}]
+    ]
+
+    defp assert_always_badarg(pid) do
+      for options <- @good_suspend_options ++ @bad_suspend_options do
+        assert suspend(pid, options) == :badarg
+      end
+
+      refute_received _message
+    end
+
+    # Takes the caller's suspends of the process away, and gives how many there were.
+    defp suspend_count(pid, count \\ 0) do
+      :erlang.resume_process(pid)
+      suspend_count(pid, count + 1)
+    rescue
+      ArgumentError -> count
+    end
+
+    # On the BEAM the answer can come in a message, which the client never needs.
+    defp suspend(pid, options) do
+      case :erts_internal.suspend_process(pid, options) do
+        ref when is_reference(ref) ->
+          assert_receive {^ref, answer}
+          answer
+
+        answer ->
+          answer
+      end
+    end
+
+    test "suspends the process once more on each call" do
+      pid = idle_pid()
+
+      assert suspend(pid, []) == true
+      assert suspend(pid, []) == true
+      refute_received _message
+
+      assert suspend_count(pid) == 2
+    end
+
+    test "asynchronous option" do
+      pid = idle_pid()
+
+      assert suspend(pid, [:asynchronous]) == true
+      refute_received _message
+
+      assert suspend_count(pid) == 1
+    end
+
+    test "asynchronous option with a tag sends the caller a reply" do
+      pid = idle_pid()
+      tagged = {:asynchronous, @suspend_tag}
+
+      for options <- [[tagged], [:asynchronous, tagged], [tagged, :asynchronous]] do
+        assert suspend(pid, options) == true
+        assert_receive {@suspend_tag, :suspended}
+      end
+
+      refute_received _message
+      assert suspend_count(pid) == 3
+    end
+
+    test "the last tag wins" do
+      assert suspend(idle_pid(), asynchronous: :a, asynchronous: :b) == true
+      assert_receive {:b, :suspended}
+      refute_received _message
+    end
+
+    test "unless_suspending option, process that the caller doesn't suspend" do
+      test_pid = self()
+      pid = idle_pid()
+
+      spawn_link(fn ->
+        :erlang.suspend_process(pid)
+        send(test_pid, :ready)
+        Process.sleep(:infinity)
+      end)
+
+      assert_receive :ready
+
+      assert suspend(pid, [:unless_suspending]) == true
+      assert suspend_count(pid) == 1
+    end
+
+    test "unless_suspending option, process that the caller suspends" do
+      pid = idle_pid()
+      suspend(pid, [])
+
+      assert suspend(pid, [:unless_suspending]) == false
+      refute_received _message
+
+      assert suspend(pid, [:unless_suspending, {:asynchronous, @suspend_tag}]) == false
+      assert_receive {@suspend_tag, :suspended}
+
+      assert suspend_count(pid) == 1
+    end
+
+    test "process that has ended" do
+      pid = dead_pid()
+
+      assert suspend(pid, []) == :badarg
+      assert suspend(pid, [:unless_suspending]) == :badarg
+      assert suspend(pid, [:asynchronous]) == true
+      refute_received _message
+
+      for options <- [
+            [asynchronous: @suspend_tag],
+            [:unless_suspending, {:asynchronous, @suspend_tag}]
+          ] do
+        assert suspend(pid, options) == true
+        assert_receive {@suspend_tag, :badarg}
+      end
+    end
+
+    test "bad options" do
+      pid = idle_pid()
+
+      for options <- @bad_suspend_options do
+        assert suspend(pid, options) == :badopt
+        assert suspend(dead_pid(), options) == :badopt
+      end
+
+      refute_received _message
+      assert suspend_count(pid) == 0
+    end
+
+    test "PID of the caller" do
+      assert_always_badarg(self())
+
+      fn -> assert_always_badarg(self()) end
+      |> Task.async()
+      |> Task.await()
+    end
+
+    test "process of the client's node from another creation" do
+      assert_always_badarg(remote_pid(node(), :erlang.system_info(:creation) + 1))
+    end
+
+    test "process of another node" do
+      assert_always_badarg(remote_pid())
+    end
+
+    test "not a PID" do
+      assert_always_badarg(:a)
     end
   end
 

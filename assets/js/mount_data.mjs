@@ -57,6 +57,7 @@ export default class MountData {
     return {
       actorEntityId: bootData.actorEntityId,
       actorKey: bootData.actorKey,
+      chunkDigests: bootData.chunks ?? [],
       componentRegistry: Deserializer.deserialize(bootData.componentRegistry),
       // A loaded document's state was rendered for the identity the document was loaded for.
       identityPeriod: IdentityTracker.documentPeriod,
@@ -94,6 +95,7 @@ export default class MountData {
     return {
       actorEntityId: payload.actorEntityId,
       actorKey: payload.actorKey,
+      chunkDigests: payload.chunks ?? [],
       claimedSubReceipts: payload.claimedSubReceipts ?? null,
       componentRegistry: Deserializer.deserialize(payload.componentRegistry),
       identityPeriod: payload.identityPeriod ?? null,

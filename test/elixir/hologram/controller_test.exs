@@ -1659,6 +1659,7 @@ defmodule Hologram.ControllerTest do
                :actorEntityId,
                :actorKey,
                :assetManifest,
+               :buildDigest,
                :chunks,
                :chunksDigest,
                :componentRegistry,
@@ -1760,6 +1761,7 @@ defmodule Hologram.ControllerTest do
 
       assert decoded["actorKey"] == "u02x9QDX4pOzriCIlt0xKjn"
 
+      assert decoded["buildDigest"] == "89abcdef0123456789abcdef01234567"
       assert decoded["chunks"] == ["AAAAAAAA"]
       assert decoded["chunksDigest"] == "fedcba9876543210fedcba9876543210"
       assert decoded["csrfToken"] == "my_csrf_token"
@@ -1948,7 +1950,9 @@ defmodule Hologram.ControllerTest do
              |> Enum.sort() == [
                :actorEntityId,
                :actorKey,
+               :buildDigest,
                :chunks,
+               :chunksDigest,
                :componentRegistry,
                :pageDigest,
                :pageModule,
@@ -1998,7 +2002,9 @@ defmodule Hologram.ControllerTest do
         |> Jason.decode!()
 
       assert decoded["type"] == "page"
+      assert decoded["buildDigest"] == "89abcdef0123456789abcdef01234567"
       assert decoded["chunks"] == payload.chunks
+      assert decoded["chunksDigest"] == "fedcba9876543210fedcba9876543210"
       assert decoded["pageDigest"] == "abcdef1234567890"
       assert decoded["tree"] == payload.tree
 

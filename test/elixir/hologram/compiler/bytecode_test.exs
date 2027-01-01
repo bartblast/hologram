@@ -2125,12 +2125,6 @@ defmodule Hologram.Compiler.BytecodeTest do
       ]
 
       assert info_calls(attributes) == info_calls([])
-
-      {:zlib, binary, _path} = :code.get_object_code(:zlib)
-      beam_file = BeamFile.read(binary)
-      info = %{beam_file.info | attributes: [custom: [&String.upcase/1]]}
-
-      assert list_calls(%{beam_file | info: info}) == list_calls(beam_file)
     end
 
     test "signs that a function can need option code" do
@@ -2484,7 +2478,6 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "has the running VM's values for a preloaded module" do
       {:zlib, binary, _path} = :code.get_object_code(:zlib)
       beam_file = BeamFile.read(binary)
-      assert beam_file.info.attributes != []
 
       [js] =
         beam_file
@@ -2492,10 +2485,14 @@ defmodule Hologram.Compiler.BytecodeTest do
         |> String.split("\n")
         |> Enum.filter(&(&1 =~ "defineModuleInfo"))
 
+      vm_info = :zlib.module_info()
+      attributes = Keyword.delete(vm_info[:attributes], :external_resource)
+      compile_info = Keyword.take(vm_info[:compile], [:version])
       md5 = :zlib.module_info(:md5)
-      md5_js = Constant.encode(md5)
 
-      assert String.ends_with?(js, "() => [Type.list([]), Type.list([]), #{md5_js}]);")
+      terms_js = Enum.map_join([attributes, compile_info, md5], ", ", &Constant.encode/1)
+
+      assert String.ends_with?(js, "() => [#{terms_js}]);")
     end
   end
 

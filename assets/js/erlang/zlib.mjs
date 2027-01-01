@@ -1,8 +1,9 @@
 "use strict";
 
-// The functions below, except _crc32/2 and gunzip/1, are a translation of parts of zlib to JavaScript,
-// so they are an altered version of it, not the original software. _crc32_combine/3 follows zlib 1.3.2,
-// the others zlib 1.2.11. zlib's license notice:
+// The functions below, except _compress/5, _crc32/2, _decompress/4 and the public ones, are
+// a translation of parts of zlib to JavaScript, so they are an altered version of it, not the
+// original software. _crc32_combine/3 follows zlib 1.3.2, the others zlib 1.2.11. zlib's license
+// notice:
 //
 // Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler
 //
@@ -27,6 +28,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import Erlang from "./erlang.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -90,6 +92,57 @@ const Erlang_Zlib = {
   // End _adler32_combine/3
   // Deps: []
 
+  // Compresses data at level 6 for the public function with the given name, and returns a binary with
+  // the header, the blocks and the trailer. iovec is what :erlang.iolist_to_iovec/1 returns for data.
+  // The public function calls it, so an error it raises has no frame of this one. header is an array
+  // of bytes, and getTrailer(bytes) returns one, given the bytes of data. Only the low 8 bits of each
+  // number in them are used. An output that can't be allocated, or its copy, is raised as
+  // system_limit.
+  // Start _compress/5
+  "_compress/5": (functionName, data, iovec, header, getTrailer) => {
+    // Wraps only what makes a buffer, since not every engine throws a RangeError for one it can't
+    // allocate, see :binary.copy/2.
+    const allocate = (build) => {
+      try {
+        return build();
+      } catch {
+        Interpreter.raiseBifError(
+          "system_limit",
+          "zlib",
+          functionName,
+          [data],
+          null,
+        );
+      }
+    };
+
+    // There's no binary when the data is empty.
+    const [binary = Type.bitstring("")] = Type.listToArray(iovec);
+    const bytes = Bitstring.toBytes(binary);
+
+    // The room _deflate_blocks/4 needs, and at most 18 bytes of a header and a trailer.
+    const output = allocate(() => new Uint8Array(bytes.length * 1.001 + 32));
+
+    output.set(header);
+
+    const blocksEnd = Erlang_Zlib["_deflate_blocks/4"](
+      bytes,
+      6,
+      output,
+      header.length,
+    );
+
+    const trailer = getTrailer(bytes);
+    output.set(trailer, blocksEnd);
+
+    // A copy, so the room that's left isn't kept in memory.
+    return Bitstring.fromBytes(
+      allocate(() => output.slice(0, blocksEnd + trailer.length)),
+    );
+  },
+  // End _compress/5
+  // Deps: [:zlib._deflate_blocks/4]
+
   // Returns the CRC-32 checksum of the bytes, as an unsigned 32-bit number. start is the checksum of
   // the bytes that come before them, or 0 when there are none. This isn't zlib's code: it goes bit by
   // bit, since a lookup table would only make the bundle bigger.
@@ -145,11 +198,107 @@ const Erlang_Zlib = {
   // End _crc32_combine/3
   // Deps: []
 
+  // Decompresses data for the public function with the given name, and returns the binary it holds.
+  // iovec is what :erlang.iolist_to_iovec/1 returns for data. decode(bytes, output, grow) runs the
+  // decoder of the format. It takes output and grow, and returns output and outputOffset, like
+  // _inflate_blocks/5. A RangeError that it throws is raised as data_error, and an output whose
+  // buffer can't be allocated as system_limit.
+  // Start _decompress/4
+  "_decompress/4": (functionName, data, iovec, decode) => {
+    // As much as text usually grows, so most outputs don't have to be moved. There's no smaller
+    // buffer to fall back to when this one can't be allocated.
+    const INITIAL_RATIO = 4;
+
+    // The BEAM's top frame is often of an internal function with a reference in its args, so all
+    // errors have the public function's frame instead.
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "zlib", functionName, [data], null);
+
+    let isTooLarge = false;
+
+    // Not every engine throws a RangeError for a buffer it can't allocate, see :binary.copy/2. It's
+    // raised in the catch below, since grow is called with the decoder's frame on the call stack.
+    const allocate = (build) => {
+      try {
+        return build();
+      } catch (error) {
+        isTooLarge = true;
+        throw error;
+      }
+    };
+
+    // Always at least doubles, even when only the needed size could be allocated, since growing by
+    // less would copy a large output too many times.
+    const grow = (full, neededSize) => {
+      const grown = allocate(
+        () => new Uint8Array(Math.max(neededSize, full.length * 2)),
+      );
+
+      grown.set(full);
+
+      return grown;
+    };
+
+    // There's no binary when the data is empty.
+    const [binary = Type.bitstring("")] = Type.listToArray(iovec);
+    const bytes = Bitstring.toBytes(binary);
+
+    let content;
+
+    try {
+      const initial = allocate(
+        () => new Uint8Array(bytes.length * INITIAL_RATIO),
+      );
+
+      const result = decode(bytes, initial, grow);
+
+      // A copy, so the room that's left isn't kept in memory.
+      content = allocate(() => result.output.slice(0, result.outputOffset));
+    } catch (error) {
+      if (isTooLarge) raise("system_limit");
+      if (error instanceof RangeError) raise("data_error");
+
+      throw error;
+    }
+
+    return Bitstring.fromBytes(content);
+  },
+  // End _decompress/4
+  // Deps: []
+
   // Compresses the bytes into a zlib stream at a level from 1 to 9, and returns it as
   // a Uint8Array. Gives the same bytes as zlib's deflate with the default window, memory level and
   // strategy does when it gets all the input in one call.
   // Start _deflate/2
   "_deflate/2": (bytes, level) => {
+    // The room _deflate_blocks/4 needs, the header and the checksum.
+    const output = new Uint8Array(bytes.length * 1.001 + 32);
+    const view = new DataView(output.buffer);
+
+    // The header: deflate with a 32 KB window, then the class of the level and the check bits.
+    view.setUint16(
+      0,
+      level === 1 ? 0x7801 : level < 6 ? 0x785e : level === 6 ? 0x789c : 0x78da,
+    );
+
+    const end = Erlang_Zlib["_deflate_blocks/4"](bytes, level, output, 2);
+    view.setUint32(end, Erlang_Zlib["_adler32/2"](bytes, 1));
+
+    return output.subarray(0, end + 4);
+  },
+  // End _deflate/2
+  // Deps: [:zlib._adler32/2, :zlib._deflate_blocks/4]
+
+  // Compresses the bytes at a level from 1 to 9 into the blocks of a deflate stream, without a header
+  // or checksum. Writes them into the output from the offset on, and returns the offset after them.
+  //
+  // The output must have room for bytes.length * 1.001 + 14 more bytes, which isn't checked. That's
+  // always enough: a block that can be stored takes at most 5 bytes more than its input, and all
+  // blocks but the last hold 16,383 literals or matches. A block can't be stored when zlib dropped
+  // a part of its input. Its input is then over 32,506 bytes in at most 16,383 literals or matches,
+  // so it always gets smaller.
+  // Start _deflate_blocks/4
+  "_deflate_blocks/4": (bytes, level, output, offset) => {
     const MIN_MATCH = 3;
     const MAX_MATCH = 258;
 
@@ -198,7 +347,7 @@ const Erlang_Zlib = {
     const lengths = new Uint8Array(MAX_BLOCK_ITEMS);
     let itemCount = 0;
 
-    const writer = Erlang_Zlib["_deflate_writer/0"]();
+    const writer = Erlang_Zlib["_deflate_writer/2"](output, offset);
 
     let position = 0;
     let blockStart = 0;
@@ -391,13 +540,6 @@ const Erlang_Zlib = {
       if (hasPendingByte) addLiteral(bytes[position - 1]);
     };
 
-    // The header: deflate with a 32 KB window, then the class of the level and the check bits.
-    writer.writeBits(0x78, 8);
-    writer.writeBits(
-      level === 1 ? 0x01 : level < 6 ? 0x5e : level === 6 ? 0x9c : 0xda,
-      8,
-    );
-
     if (level < 4) {
       deflateFast();
     } else {
@@ -406,25 +548,18 @@ const Erlang_Zlib = {
 
     writeBlock(true);
 
-    const checksum = Erlang_Zlib["_adler32/2"](bytes, 1);
-
-    for (const shift of [24, 16, 8, 0]) {
-      writer.writeBits((checksum >>> shift) & 255, 8);
-    }
-
-    return writer.getBytes();
+    return writer.getOffset();
   },
-  // End _deflate/2
-  // Deps: [:zlib._adler32/2, :zlib._deflate_writer/0]
+  // End _deflate_blocks/4
+  // Deps: [:zlib._deflate_writer/2]
 
-  // Creates the part of _deflate/2 that encodes blocks and holds the output. Returns an object with
-  // these functions:
-  // - writeBits(value, count): writes up to 16 bits, the lowest one first
+  // Creates the part of _deflate_blocks/4 that encodes blocks and writes them into the output, from
+  // the offset on. Returns an object with these functions:
   // - writeBlock(distances, lengths, input, isLast): writes a block in the shortest of the three
   //   encodings. The input is the bytes of the block, or null when it can't be stored
-  // - getBytes(): returns the whole bytes written so far
-  // Start _deflate_writer/0
-  "_deflate_writer/0": () => {
+  // - getOffset(): returns the offset after the whole bytes written so far
+  // Start _deflate_writer/2
+  "_deflate_writer/2": (output, offset) => {
     const END_OF_BLOCK = 256;
 
     const LITERAL_SYMBOL_COUNT = 286;
@@ -437,31 +572,17 @@ const Erlang_Zlib = {
       16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
     ];
 
-    let output = new Uint8Array(1024);
-    let outputSize = 0;
-
     // The bits not written to the output yet, the first one lowest. Fewer than 8 between writes.
     let bitBuffer = 0;
     let bitCount = 0;
 
-    const reserve = (size) => {
-      if (outputSize + size <= output.length) return;
-
-      const newOutput = new Uint8Array(
-        Math.max(output.length * 2, outputSize + size),
-      );
-
-      newOutput.set(output);
-      output = newOutput;
-    };
-
+    // Writes up to 16 bits, the lowest one first.
     const writeBits = (value, count) => {
       bitBuffer |= value << bitCount;
       bitCount += count;
 
       while (bitCount >= 8) {
-        if (outputSize === output.length) reserve(1);
-        output[outputSize++] = bitBuffer & 255;
+        output[offset++] = bitBuffer;
         bitBuffer >>>= 8;
         bitCount -= 8;
       }
@@ -725,9 +846,8 @@ const Erlang_Zlib = {
         writeBits(input.length, 16);
         writeBits(input.length ^ 0xffff, 16);
 
-        reserve(input.length);
-        output.set(input, outputSize);
-        outputSize += input.length;
+        output.set(input, offset);
+        offset += input.length;
       } else if (fixedSize <= dynamicSize) {
         writeBits(1, 2);
         writeItems(distances, lengths, fixedLiteralCode, fixedDistanceCode);
@@ -752,9 +872,9 @@ const Erlang_Zlib = {
       if (isLast) alignToByte();
     };
 
-    return {writeBits, writeBlock, getBytes: () => output.slice(0, outputSize)};
+    return {writeBlock, getOffset: () => offset};
   },
-  // End _deflate_writer/0
+  // End _deflate_writer/2
   // Deps: [:zlib._huffman_code_lengths/2]
 
   // Returns the code length of each symbol in the Huffman code for the given symbol frequencies, with
@@ -888,14 +1008,10 @@ const Erlang_Zlib = {
 
   // Decompresses a zlib stream that holds exactly the given number of bytes. Returns them as a
   // Uint8Array in output, and the length of the stream with its header and checksum in bytesRead.
-  // Throws a RangeError, like a DataView read past the end does, when the stream is malformed or
-  // truncated, or holds more or fewer bytes. Bytes after the stream are ignored, and bytesRead
-  // doesn't count them.
+  // Throws a RangeError when the stream is malformed or truncated, or holds more or fewer bytes.
+  // Bytes after the stream are ignored, and bytesRead doesn't count them.
   // Start _inflate/2
   "_inflate/2": (bytes, size) => {
-    const MAX_CODE_LENGTH = 15;
-    const END_OF_BLOCK = 256;
-
     // The best a stream can do is 258 bytes in 2 bits.
     const MAX_RATIO = 1032;
 
@@ -903,68 +1019,85 @@ const Erlang_Zlib = {
     // as far as the stream really gets, so the output grows as the bytes come.
     const MAX_UPFRONT_SIZE = 32 * 1024 * 1024;
 
-    const CODE_LENGTH_ORDER = [
-      16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-    ];
-
-    // Indexed by the length symbol - 257.
-    const LENGTH_BASES = [
-      3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
-      67, 83, 99, 115, 131, 163, 195, 227, 258,
-    ];
-
-    const LENGTH_EXTRA_BITS = [
-      0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5,
-      5, 5, 5, 0,
-    ];
-
-    // Indexed by the distance symbol.
-    const DISTANCE_BASES = [
-      1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
-      769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-    ];
-
-    const DISTANCE_EXTRA_BITS = [
-      0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
-      11, 11, 12, 12, 13, 13,
-    ];
-
-    const fail = (reason) => {
-      throw new RangeError(`invalid zlib stream: ${reason}`);
-    };
+    const fail = Erlang_Zlib["_inflate_fail/1"];
 
     // Checked before the output is allocated, so a corrupted size or header can't ask for
     // gigabytes.
-    if (size > bytes.length * MAX_RATIO) fail("truncated input");
-    if (bytes.length < 2) fail("truncated input");
+    if (size > bytes.length * MAX_RATIO || bytes.length < 2) {
+      fail("truncated input");
+    }
 
-    const method = bytes[0];
-    const flags = bytes[1];
+    const [method, flags] = bytes;
 
     if (((method << 8) | flags) % 31 !== 0) fail("invalid header");
     if ((method & 15) !== 8) fail("unknown compression method");
     if (method >> 4 > 7) fail("invalid window size");
     if (flags & 32) fail("preset dictionary");
 
-    let output = new Uint8Array(Math.min(size, MAX_UPFRONT_SIZE));
-    let outputOffset = 0;
+    const {output, outputOffset, offset} = Erlang_Zlib["_inflate_blocks/5"](
+      bytes,
+      2,
+      new Uint8Array(Math.min(size, MAX_UPFRONT_SIZE)),
+      0,
+      (full, neededSize) => {
+        if (neededSize > size) fail("too much output");
 
-    // Makes room for count more bytes, which the callers have already checked fit in the size.
-    const reserve = (count) => {
-      if (outputOffset + count <= output.length) return;
+        const grown = new Uint8Array(
+          Math.min(size, Math.max(neededSize, full.length * 2)),
+        );
 
-      const grown = new Uint8Array(
-        Math.min(size, Math.max(outputOffset + count, output.length * 2)),
-      );
+        grown.set(full);
 
-      grown.set(output.subarray(0, outputOffset));
-      output = grown;
-    };
+        return grown;
+      },
+    );
+
+    if (outputOffset !== size) fail("too little output");
+    if (bytes.length - offset < 4) fail("truncated input");
+
+    const checksum = new DataView(
+      bytes.buffer,
+      bytes.byteOffset + offset,
+    ).getUint32(0);
+
+    if (checksum !== Erlang_Zlib["_adler32/2"](output, 1)) {
+      fail("wrong checksum");
+    }
+
+    return {output, bytesRead: offset + 4};
+  },
+  // End _inflate/2
+  // Deps: [:zlib._adler32/2, :zlib._inflate_blocks/5, :zlib._inflate_fail/1]
+
+  // Decompresses the raw deflate stream that starts at the given offset of the bytes, which can't
+  // be past their end, and writes what it holds into output, a Uint8Array, from outputOffset on. A
+  // match can't reach the bytes that were in output before. When the next bytes don't fit,
+  // grow(output, neededSize) is called, and it returns a copy that has room for at least neededSize
+  // bytes, or throws. Returns the last output, which can have room left, with the offset after the
+  // last byte written to it in outputOffset and the offset of the first byte after the stream in
+  // offset. Throws a RangeError when the stream is malformed or truncated.
+  // Start _inflate_blocks/5
+  "_inflate_blocks/5": (bytes, offset, output, outputOffset, grow) => {
+    const MAX_CODE_LENGTH = 15;
+    const END_OF_BLOCK = 256;
+
+    const CODE_LENGTH_ORDER = [
+      16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+    ];
+
+    const fail = Erlang_Zlib["_inflate_fail/1"];
 
     // The bits already taken from the input but not used yet, the next one lowest.
     let bitBuffer = 0;
     let bitCount = 0;
-    let offset = 2;
+
+    const start = outputOffset;
+
+    const reserve = (count) => {
+      if (outputOffset + count > output.length) {
+        output = grow(output, outputOffset + count);
+      }
+    };
 
     const readBits = (count) => {
       while (bitCount < count) {
@@ -990,7 +1123,7 @@ const Erlang_Zlib = {
     // Builds the decoding table of a Huffman code from the code lengths of its symbols. The table
     // is indexed by as many input bits as the longest code has. An entry is the symbol << 4 plus
     // its code length, or 0 when no code starts with these bits.
-    const buildTable = (codeLengths, canBeIncomplete) => {
+    const buildTable = (codeLengths, canBeIncomplete = false) => {
       const counts = new Uint16Array(MAX_CODE_LENGTH + 1);
       for (const codeLength of codeLengths) counts[codeLength]++;
 
@@ -1025,8 +1158,13 @@ const Erlang_Zlib = {
           }
 
           let bit = 1 << (length - 1);
-          while (code & bit) bit >>= 1;
-          code = bit === 0 ? 0 : (code & (bit - 1)) | bit;
+
+          while (code & bit) {
+            code ^= bit;
+            bit >>= 1;
+          }
+
+          code |= bit;
         }
       }
 
@@ -1051,6 +1189,19 @@ const Erlang_Zlib = {
       return entry >> 4;
     };
 
+    // Reads the rest of a match length or distance, and returns it counted from the lowest one. The
+    // symbols come in groups of 1 << groupBits. Each symbol of the first two groups stands for one
+    // value, and the symbols of each later group have one more extra bit than those of the group
+    // before.
+    const readMatchValue = (symbol, groupBits) => {
+      const extraBits = (symbol >> groupBits) - 1;
+      if (extraBits < 1) return symbol;
+
+      return (
+        ((symbol - (extraBits << groupBits)) << extraBits) + readBits(extraBits)
+      );
+    };
+
     const inflateStoredBlock = () => {
       alignToByte();
 
@@ -1058,7 +1209,6 @@ const Erlang_Zlib = {
       if (readBits(16) !== (length ^ 0xffff)) fail("invalid stored length");
 
       if (length > bytes.length - offset) fail("truncated input");
-      if (length > size - outputOffset) fail("too much output");
 
       reserve(length);
       output.set(bytes.subarray(offset, offset + length), outputOffset);
@@ -1067,16 +1217,12 @@ const Erlang_Zlib = {
     };
 
     const buildFixedTables = () => {
-      const codeLengths = new Uint8Array(288);
-      codeLengths.fill(8, 0, 144);
-      codeLengths.fill(9, 144, 256);
-      codeLengths.fill(7, 256, 280);
-      codeLengths.fill(8, 280, 288);
+      const codeLengths = new Uint8Array(288)
+        .fill(8)
+        .fill(9, 144, 256)
+        .fill(7, 256, 280);
 
-      return [
-        buildTable(codeLengths, false),
-        buildTable(new Uint8Array(32).fill(5), false),
-      ];
+      return [buildTable(codeLengths), buildTable(new Uint8Array(32).fill(5))];
     };
 
     const readDynamicTables = () => {
@@ -1092,7 +1238,7 @@ const Erlang_Zlib = {
         codeLengthLengths[CODE_LENGTH_ORDER[i]] = readBits(3);
       }
 
-      const codeLengthTable = buildTable(codeLengthLengths, false);
+      const codeLengthTable = buildTable(codeLengthLengths);
 
       // The lengths of both codes are one sequence, so a repeat can go from one into the other.
       const codeLengths = new Uint8Array(literalCount + distanceCount);
@@ -1138,7 +1284,6 @@ const Erlang_Zlib = {
         const symbol = readSymbol(literalTable);
 
         if (symbol < END_OF_BLOCK) {
-          if (outputOffset === size) fail("too much output");
           reserve(1);
           output[outputOffset++] = symbol;
           continue;
@@ -1148,20 +1293,18 @@ const Erlang_Zlib = {
 
         // The fixed codes have symbols that stand for nothing.
         const lengthIndex = symbol - 257;
-        if (lengthIndex >= LENGTH_BASES.length) fail("invalid length");
+        if (lengthIndex > 28) fail("invalid length");
 
+        // The last length symbol stands for the longest match alone.
         const length =
-          LENGTH_BASES[lengthIndex] + readBits(LENGTH_EXTRA_BITS[lengthIndex]);
+          lengthIndex === 28 ? 258 : 3 + readMatchValue(lengthIndex, 2);
 
         const distanceSymbol = readSymbol(distanceTable);
-        if (distanceSymbol >= DISTANCE_BASES.length) fail("invalid distance");
+        if (distanceSymbol > 29) fail("invalid distance");
 
-        const distance =
-          DISTANCE_BASES[distanceSymbol] +
-          readBits(DISTANCE_EXTRA_BITS[distanceSymbol]);
+        const distance = 1 + readMatchValue(distanceSymbol, 1);
 
-        if (distance > outputOffset) fail("distance too far back");
-        if (length > size - outputOffset) fail("too much output");
+        if (distance > outputOffset - start) fail("distance too far back");
         reserve(length);
 
         // Byte by byte, because a match can overlap the bytes it produces.
@@ -1173,80 +1316,264 @@ const Erlang_Zlib = {
     };
 
     let fixedTables = null;
-    let isLastBlock = false;
+    let isLastBlock;
 
-    while (!isLastBlock) {
+    do {
       isLastBlock = readBits(1) === 1;
 
-      switch (readBits(2)) {
-        case 0:
-          inflateStoredBlock();
-          break;
+      const type = readBits(2);
+      if (type === 3) fail("invalid block type");
 
-        case 1:
-          fixedTables ??= buildFixedTables();
-          inflateCompressedBlock(fixedTables);
-          break;
-
-        case 2:
-          inflateCompressedBlock(readDynamicTables());
-          break;
-
-        default:
-          fail("invalid block type");
+      if (type === 0) {
+        inflateStoredBlock();
+      } else {
+        inflateCompressedBlock(
+          type === 1
+            ? (fixedTables ??= buildFixedTables())
+            : readDynamicTables(),
+        );
       }
-    }
-
-    if (outputOffset !== size) fail("too little output");
+    } while (!isLastBlock);
 
     alignToByte();
 
-    const checksum =
-      ((readBits(8) << 24) |
-        (readBits(8) << 16) |
-        (readBits(8) << 8) |
-        readBits(8)) >>>
-      0;
-
-    if (checksum !== Erlang_Zlib["_adler32/2"](output, 1))
-      fail("wrong checksum");
-
-    return {output, bytesRead: offset};
+    return {output, outputOffset, offset};
   },
-  // End _inflate/2
-  // Deps: [:zlib._adler32/2]
+  // End _inflate_blocks/5
+  // Deps: [:zlib._inflate_fail/1]
 
-  // Only data that can't be a gzip file is handled, with the error the BEAM raises for it. Data that
-  // starts like a gzip file and is long enough for one raises a not yet ported error, also when it's
-  // damaged further on, where the BEAM raises the data error.
+  // Throws the RangeError of a stream that can't be decompressed. It's a RangeError because a
+  // DataView read past the end throws one too, so callers can handle both the same way.
+  // Start _inflate_fail/1
+  "_inflate_fail/1": (reason) => {
+    throw new RangeError(`invalid zlib stream: ${reason}`);
+  },
+  // End _inflate_fail/1
+  // Deps: []
+
+  // Start compress/1
+  "compress/1": (data) => {
+    // Deflate with a 32 KB window, at the default level
+    const header = [0x78, 0x9c];
+
+    const iovec = Erlang["iolist_to_iovec/1"](data);
+
+    return Erlang_Zlib["_compress/5"](
+      "compress",
+      data,
+      iovec,
+      header,
+      (bytes) => {
+        const checksum = Erlang_Zlib["_adler32/2"](bytes, 1);
+
+        return [checksum >>> 24, checksum >>> 16, checksum >>> 8, checksum];
+      },
+    );
+  },
+  // End compress/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._adler32/2, :zlib._compress/5]
+
+  // The data can hold many gzip streams, one right after the other, and nothing else.
   // Start gunzip/1
   "gunzip/1": (data) => {
-    // The smallest file has a header of 10 bytes, 2 bytes of data and a trailer of 8 bytes.
-    const MIN_FILE_SIZE = 20;
+    const HEADER_CHECKSUM = 0x02;
+    const EXTRA_FIELD = 0x04;
+    const FILE_NAME = 0x08;
+    const COMMENT = 0x10;
+    const RESERVED = 0xe0;
 
-    // There's no binary when the data is empty.
-    const [binary = Type.bitstring("")] = Type.listToArray(
+    const fail = Erlang_Zlib["_inflate_fail/1"];
+
+    const decode = (bytes, output, grow) => {
+      // Reading past the end throws a RangeError, so most reads need no check for truncated data.
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+
+      let offset = 0;
+      let outputOffset = 0;
+
+      do {
+        const headerStart = offset;
+        const outputStart = outputOffset;
+
+        if (view.getUint16(offset) !== 0x1f8b) fail("invalid header");
+
+        if (view.getUint8(offset + 2) !== 8) {
+          fail("unknown compression method");
+        }
+
+        const flags = view.getUint8(offset + 3);
+        if (flags & RESERVED) fail("unknown header flags");
+
+        // The time, the compression level and the operating system aren't used.
+        offset += 10;
+
+        if (flags & EXTRA_FIELD) offset += 2 + view.getUint16(offset, true);
+
+        // Both end with a zero byte.
+        for (const flag of [FILE_NAME, COMMENT]) {
+          if (flags & flag) {
+            while (view.getUint8(offset) !== 0) offset++;
+            offset++;
+          }
+        }
+
+        if (flags & HEADER_CHECKSUM) {
+          const header = bytes.subarray(headerStart, offset);
+          const checksum = Erlang_Zlib["_crc32/2"](header, 0) & 0xffff;
+
+          if (view.getUint16(offset, true) !== checksum) {
+            fail("wrong header checksum");
+          }
+
+          offset += 2;
+        }
+
+        // _inflate_blocks/5 can't start past the end.
+        if (offset > bytes.length) fail("truncated input");
+
+        ({output, outputOffset, offset} = Erlang_Zlib["_inflate_blocks/5"](
+          bytes,
+          offset,
+          output,
+          outputOffset,
+          grow,
+        ));
+
+        const content = output.subarray(outputStart, outputOffset);
+
+        if (
+          view.getUint32(offset, true) !== Erlang_Zlib["_crc32/2"](content, 0)
+        ) {
+          fail("wrong checksum");
+        }
+
+        // The stream has only the low 32 bits of the size.
+        if (view.getUint32(offset + 4, true) !== content.length >>> 0) {
+          fail("wrong size");
+        }
+
+        offset += 8;
+      } while (offset < bytes.length);
+
+      return {output, outputOffset};
+    };
+
+    return Erlang_Zlib["_decompress/4"](
+      "gunzip",
+      data,
       Erlang["iolist_to_iovec/1"](data),
+      decode,
     );
-
-    const bytes = Bitstring.toBytes(binary);
-
-    // The magic number, the compression method, and flags without the reserved ones
-    const isGzip =
-      bytes.length >= MIN_FILE_SIZE &&
-      bytes[0] === 0x1f &&
-      bytes[1] === 0x8b &&
-      bytes[2] === 8 &&
-      bytes[3] < 0x20;
-
-    if (isGzip) {
-      Interpreter.raiseNotYetPortedError("zlib", "gunzip", 1, "gzip data");
-    }
-
-    Interpreter.raiseBifError("data_error", "zlib", "gunzip", [data], null);
   },
   // End gunzip/1
-  // Deps: [:erlang.iolist_to_iovec/1]
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._crc32/2, :zlib._decompress/4, :zlib._inflate_blocks/5, :zlib._inflate_fail/1]
+
+  // Start gzip/1
+  "gzip/1": (data) => {
+    // The magic bytes, deflate, no flags, no time, no extra flags, and Unix as the operating system
+    const header = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3];
+
+    const iovec = Erlang["iolist_to_iovec/1"](data);
+
+    return Erlang_Zlib["_compress/5"]("gzip", data, iovec, header, (bytes) =>
+      [Erlang_Zlib["_crc32/2"](bytes, 0), bytes.length].flatMap((value) => [
+        value,
+        value >>> 8,
+        value >>> 16,
+        value >>> 24,
+      ]),
+    );
+  },
+  // End gzip/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._compress/5, :zlib._crc32/2]
+
+  // Checks the header and the checksum itself, since sharing that code with _inflate/2 as a function
+  // of its own makes the pages that only call :erlang.binary_to_term/1 bigger.
+  // Start uncompress/1
+  "uncompress/1": (data) => {
+    // Checked first, as on the BEAM, so shorter data can't ask for a preset dictionary.
+    const MIN_SIZE = 8;
+
+    const fail = Erlang_Zlib["_inflate_fail/1"];
+
+    const raise = (reason) =>
+      Interpreter.raiseBifError(reason, "zlib", "uncompress", [data], null);
+
+    let iovec;
+
+    try {
+      iovec = Erlang["iolist_to_iovec/1"](data);
+    } catch (error) {
+      // The BEAM raises it from this function, with no details.
+      if (HologramBoxedError.isError(error)) raise("badarg");
+
+      throw error;
+    }
+
+    const decode = (bytes, initial, grow) => {
+      if (bytes.length < MIN_SIZE) fail("truncated input");
+
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+      const [method, flags] = bytes;
+
+      if (view.getUint16(0) % 31 !== 0) fail("invalid header");
+      if ((method & 15) !== 8) fail("unknown compression method");
+      if (method >> 4 > 7) fail("invalid window size");
+
+      if (flags & 32) {
+        raise(["need_dictionary", Type.integer(view.getUint32(2))]);
+      }
+
+      const result = Erlang_Zlib["_inflate_blocks/5"](
+        bytes,
+        2,
+        initial,
+        0,
+        grow,
+      );
+
+      const content = result.output.subarray(0, result.outputOffset);
+
+      // Reading the checksum throws a RangeError when the stream is truncated.
+      if (
+        view.getUint32(result.offset) !== Erlang_Zlib["_adler32/2"](content, 1)
+      ) {
+        fail("wrong checksum");
+      }
+
+      return result;
+    };
+
+    return Erlang_Zlib["_decompress/4"]("uncompress", data, iovec, decode);
+  },
+  // End uncompress/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._adler32/2, :zlib._decompress/4, :zlib._inflate_blocks/5, :zlib._inflate_fail/1]
+
+  // Start unzip/1
+  "unzip/1": (data) => {
+    return Erlang_Zlib["_decompress/4"](
+      "unzip",
+      data,
+      Erlang["iolist_to_iovec/1"](data),
+      (bytes, output, grow) =>
+        Erlang_Zlib["_inflate_blocks/5"](bytes, 0, output, 0, grow),
+    );
+  },
+  // End unzip/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._decompress/4, :zlib._inflate_blocks/5]
+
+  // Start zip/1
+  "zip/1": (data) => {
+    return Erlang_Zlib["_compress/5"](
+      "zip",
+      data,
+      Erlang["iolist_to_iovec/1"](data),
+      [],
+      () => [],
+    );
+  },
+  // End zip/1
+  // Deps: [:erlang.iolist_to_iovec/1, :zlib._compress/5]
 };
 
 export default Erlang_Zlib;

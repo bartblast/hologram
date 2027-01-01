@@ -27,6 +27,7 @@ describe("Process", () => {
     assert.deepStrictEqual(process.x, [1, 2]);
     assert.notStrictEqual(process.x, args);
     assert.strictEqual(process.status, "runnable");
+    assert.isFalse(process.isQueued);
     assert.isNull(process.result);
     assert.isNull(process.error);
     assert.isNull(process.exitReason);
@@ -36,6 +37,8 @@ describe("Process", () => {
     assert.isNull(process.monitors);
     assert.isNull(process.monitoredBy);
     assert.isNull(process.aliases);
+    assert.isNull(process.suspending);
+    assert.isNull(process.suspendedBy);
     assert.deepStrictEqual(process.mailbox, new Mailbox());
     assert.isFalse(process.waitingForMessage);
     assert.isNull(process.awaiting);
@@ -43,6 +46,7 @@ describe("Process", () => {
     assert.isNull(process.timeoutNext);
     assert.isNull(process.timers);
     assert.isNull(process.registeredName);
+    assert.isNull(process.origin);
     assert.deepStrictEqual(process.frames, []);
     assert.isNull(process.dictionary);
     assert.isNull(process.handler);

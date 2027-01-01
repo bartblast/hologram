@@ -25,6 +25,9 @@ import Type from "../type.mjs";
 // stays out of the boxed entry, which code sees, but hintOf() gives it for the entry, so it also
 // follows an entry that :erlang.raise/3 raises again. An undef with an empty trace has the hint itself
 // (see HologramBoxedError's hint).
+// An error the runtime raises with no function running has a nameless raising frame, with a null
+// module and function and no fun. It's there for its args and errorInfo, which the error's struct
+// and message are worked out from, so the reports a developer reads leave it out.
 //
 // Each process has its own stack. The functions here work on the current one, which the scheduler
 // (erts/scheduler.mjs) installs with swap() when it switches a process in and out. Outside the
@@ -122,6 +125,19 @@ export default class CallStack {
     return Type.list(entries);
   }
 
+  // Returns the boxed stacktrace without the entries of nameless frames, for a report of an error
+  // whose frames are boxed already.
+  static dropNamelessEntries(boxedStacktrace) {
+    return Type.list(
+      Type.listToArray(boxedStacktrace).filter(
+        (entry) =>
+          !Type.isTupleOfSize(entry, 4) ||
+          !Type.isNil(Type.tupleGet(entry, 0)) ||
+          !Type.isNil(Type.tupleGet(entry, 1)),
+      ),
+    );
+  }
+
   // Returns the array of the current frames itself, innermost last, not a copy.
   static frames() {
     return $.#frames;
@@ -141,6 +157,11 @@ export default class CallStack {
   // none.
   static hintOf(entry) {
     return $.#hints.get(entry) ?? null;
+  }
+
+  // Whether the frame names nothing that was running (see the header).
+  static isNameless(frame) {
+    return frame.module === null && frame.function === null && !frame.fun;
   }
 
   // Returns the most entries the stacktrace of an error raised now has. As on the BEAM, it keeps its

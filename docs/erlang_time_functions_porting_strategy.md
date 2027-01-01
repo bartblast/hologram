@@ -23,11 +23,13 @@ These are the **only** functions that should read the JavaScript clocks:
 | Function | JS API | Notes |
 |----------|--------|-------|
 | `:os.system_time/0` | `Date.now()` | Convert to nanoseconds |
-| `:erlang.monotonic_time/0` | `performance.now()` | Add `ERTS.clockOffset`, convert to nanoseconds |
+| `:erlang.monotonic_time/0` | `performance.now()` | Read through `ERTS.monotonicTime()`, which adds `ERTS.clockOffset` and never gives less than `ERTS.clockFloor`, convert to nanoseconds |
 
-`performance.now()` counts from the start of its own page or worker, so in a worker it's behind the page's. `ERTS.clockOffset` is the difference in milliseconds, which makes both give the same monotonic time. In a page it's 0. A worker works it out when it starts, as the difference between its own `Date.now() - performance.now()` and the page's. The two `performance.timeOrigin` values wouldn't do: browsers set them from the OS clock once, so they disagree after a sleep or a change of the OS clock.
+`performance.now()` counts from the start of its own page or worker, so in a worker it's behind the page's. `ERTS.clockOffset` is the difference in milliseconds, which makes both give the same monotonic time. In a page it's 0. A worker works it out when it starts, as the difference between its own `Date.now() - performance.now()` and the page's. Once its scripts are loaded, it replaces that with the difference between the page's `performance.now()` in the `connect` message and its own, since the OS clock can have changed in the meantime. This leaves the worker behind the page by the time the message took, or ahead by less than one step of the browser's rounding. Later messages from the page carry its `performance.now()` too, and move the offset up when they show that the worker is behind. The two `performance.timeOrigin` values wouldn't do: browsers set them from the OS clock once, so they disagree after a sleep or a change of the OS clock.
 
-All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock, and the timer functions like `:erlang.send_after/3`, which read `performance.now()` because the scheduler keeps its deadlines on that clock. The start of a web worker reads both clocks too, in `WorkerPool.startWorker()` on the page and in `WorkerRuntime` in the worker, to work out `ERTS.clockOffset`. An absolute time given to a timer function is Erlang monotonic time, so `ERTS.clockOffset` is subtracted from it to get the deadline.
+Monotonic time must not go back from a message's sender to its receiver, so the `connect` message and everything sent over the channels between the page and the workers (see `erts/threads.mjs`) carry the sender's monotonic time. The answers of `WorkerPool.call()` don't go over a channel and carry none. The highest one that arrived is `ERTS.clockFloor`, and the receiver's monotonic time stands still there until its own clock has caught up. The receiver doesn't move its clock up instead: browsers round `performance.now()`, at different moments in each thread, so two threads that exchange many messages would drive each other's clocks ahead of the real time without end. Relative timers and `receive` timeouts go by the thread's own clock, so the monotonic time measured across one can be too short by as long as it stood still.
+
+All other functions should delegate to these rather than calling JS APIs directly. The exceptions are the time zone conversions in `:erlang.universaltime_to_localtime/1` and `:erlang.localtime_to_universaltime/2`, which use `Date` for its local time support, but never read the clock, and the timer functions like `:erlang.send_after/3`, which read `performance.now()` because the scheduler keeps its deadlines on that clock. The start of a web worker reads both clocks too, in `WorkerPool.startSlot()` on the page and in `WorkerRuntime` in the worker, to work out `ERTS.clockOffset`. `Threads.times()` and `Threads.catchUp()` read `performance.now()` to keep that offset right. An absolute time given to a timer function is Erlang monotonic time, so `ERTS.clockOffset` is subtracted from it to get the deadline. In a build with the worker pool, such a timer can be late by the time that `ERTS.clockFloor` is ahead, or by what the offset goes up after the timer was set, but it's never early.
 
 ### Layer 2: Utility
 
@@ -52,7 +54,7 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 | `:erlang.system_time/0` | Delegate to `:os.system_time/0` (see Background) |
 | `:erlang.universaltime/0` | `posixtime_to_universaltime(os.system_time() div 1_000_000_000)` |
 | `:erlang.timestamp/0` | `{us div 10^12, (us div 10^6) rem 10^6, us rem 10^6}` where `us = os.system_time() div 1000` |
-| `:erlang.now/0` | Split like in `timestamp()`, with `us` = the last value + 1 when `os.system_time() div 1000` isn't above the last value, which `ERTS.lastNowMicroseconds` keeps for the whole page load |
+| `:erlang.now/0` | Split like in `timestamp()`, with `us` = the last value + 1 when `os.system_time() div 1000` isn't above the last value, which `ERTS.lastNowMicroseconds` keeps for the whole page load. With the worker pool on, `us` is rounded to a multiple of 256 plus the thread's slot |
 | `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
 | `:erlang.date/0` | The date element of `localtime()` |
 | `:erlang.time/0` | The time element of `localtime()` |
@@ -76,7 +78,7 @@ Most `/1` variants delegate to their `/0` counterpart + `:erlang._convert_native
 ```
 Layer 1 (Base functions):
     Date.now()  ─────────────►  :os.system_time/0
-    performance.now() + ERTS.clockOffset  ──►  :erlang.monotonic_time/0
+    ERTS.monotonicTime()  ──►  :erlang.monotonic_time/0
 
 Layer 2 (Utility):
     :erlang.convert_time_unit/3  (compiled, not ported, pure math)

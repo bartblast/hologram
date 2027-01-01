@@ -113,6 +113,7 @@ export default class PageMount {
     const {
       awaitedReplies,
       awaitingActions,
+      chunkDigests,
       componentRegistryEntries,
       instanceId,
       instanceToken,
@@ -139,7 +140,10 @@ export default class PageMount {
     // Another document saved only the actions of the user its snapshot was taken for, and the
     // snapshot is restored only for that user, so they take this document's count.
     if (!IdentityTracker.isOwnPeriod(pageSnapshot.identityPeriod)) {
-      PendingActions.stamp(restoredActions, PageUser.actorKeyChanges());
+      PendingActions.takeOver(
+        restoredActions,
+        PageUser.originOf(PageEpochs.registryEpoch),
+      );
     }
 
     PendingActions.restore(PageEpochs.registryEpoch, restoredActions);
@@ -170,6 +174,10 @@ export default class PageMount {
       // A snapshot taken before snapshots saved the requested page has none.
       requestedPage: requestedPage ?? null,
     });
+
+    // The document may never have mounted the page from the server. A snapshot taken before
+    // snapshots saved their chunks holds none.
+    PageCode.noteMountedChunks(pageModule, chunkDigests ?? []);
 
     PageTransition.end();
 
@@ -208,6 +216,8 @@ export default class PageMount {
     const mountData = MountData.take(BootData.data);
 
     MountedPage.set(mountData);
+
+    PageCode.noteMountedChunks(mountData.pageModule, mountData.chunkDigests);
     PageTransition.end();
 
     PageUser.takePeriod(mountData.identityPeriod ?? null);

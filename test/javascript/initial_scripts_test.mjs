@@ -28,6 +28,7 @@ registerWebApis();
 describe("InitialScripts", () => {
   const fieldNames = [
     "assetManifest",
+    "buildDigest",
     "chunksDigest",
     "csrfToken",
     "identityTag",
@@ -73,6 +74,8 @@ describe("InitialScripts", () => {
 
     ScriptRegistry.failureHandler = originalFailureHandler;
     ScriptRegistry.paths.clear();
+    ScriptRegistry.reportedLoads.clear();
+    ScriptRegistry.unsettledRequests.clear();
   });
 
   describe("digests()", () => {
