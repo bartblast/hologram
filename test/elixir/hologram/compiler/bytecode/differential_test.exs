@@ -2860,7 +2860,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         [:abc],
         [[:abc]]
       ],
-      {:fun_info, 1} => [[&:erlang.abs/1], [&Enum.map/2], [:abc]],
+      {:fun_info, 1} => [
+        [&:erlang.node/0],
+        [&:erlang.abs/1],
+        [&Enum.map/2],
+        [MadeFun.build(0, {:args})],
+        [MadeFun.build(1, {:args})],
+        [MadeFun.build(2, {:args, {:value, 1}})],
+        [:abc]
+      ],
       {:garbage_collect, 1} => [[:abc], [1]],
       {:garbage_collect, 2} => [
         [1, []],

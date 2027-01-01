@@ -532,6 +532,7 @@ describe("Erlang", () => {
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
 
+  // Client-only: a private function of the port.
   describe("_convert_native_time/2", () => {
     const convertNativeTime = Erlang["_convert_native_time/2"];
 
@@ -2130,6 +2131,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_parse_datetime/2", () => {
     const parseDatetime = Erlang["_parse_datetime/2"];
 
@@ -2272,6 +2274,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_text_to_float/1", () => {
     const textToFloat = Erlang["_text_to_float/1"];
 
@@ -3624,19 +3627,19 @@ describe("Erlang", () => {
     const testedFun = Erlang["</2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedTrue(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -3645,7 +3648,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -4201,19 +4204,19 @@ describe("Erlang", () => {
     const testedFun = Erlang["=</2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedTrue(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -4222,7 +4225,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -4587,19 +4590,19 @@ describe("Erlang", () => {
     const testedFun = Erlang[">/2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedFalse(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -4608,7 +4611,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -4790,19 +4793,19 @@ describe("Erlang", () => {
     const testedFun = Erlang[">=/2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedFalse(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -4811,7 +4814,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -6838,8 +6841,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(Erlang["-/2"](integer, result), integer1);
     });
 
-    // The BEAM gives a broken term here instead of raising, so there's no consistency test for it
-    // or for the error frame below.
+    // Client-only: the BEAM gives a broken term here instead of raising.
     it("raises SystemLimitError if the result is at the integer size limit", () => {
       const min = Type.integer(1n - 2n ** 4_194_240n);
       const power = Type.integer(-(2n ** 4_194_239n));
@@ -6882,6 +6884,8 @@ describe("Erlang", () => {
     });
 
     // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    //
+    // Client-only: the BEAM gives a broken term here instead of raising.
     it("error frame carries args and error_info if the result is too large", () => {
       const min = Type.integer(1n - 2n ** 4_194_240n);
       const power = Type.integer(-(2n ** 4_194_239n));
@@ -6911,7 +6915,7 @@ describe("Erlang", () => {
     });
   });
 
-  // Private in OTP, so it has no Elixir consistency tests.
+  // Client-only: a private function in OTP.
   describe("big_binary_to_int/2", () => {
     const big_binary_to_int = Erlang["big_binary_to_int/2"];
 
@@ -14854,6 +14858,7 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(result, Type.tupleGet(before, 0));
     });
 
+    // Client-only: the BEAM's clock can't be set, and its time zone is shared by all tests.
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -22106,6 +22111,7 @@ describe("Erlang", () => {
       });
     });
 
+    // Client-only: the test registers the lambda by hand, the way the code of a page does.
     it("compiled fun made before its code was known, once the code is there", () => {
       const fun = Type.compiledFunction(
         Type.atom("fun_info_test_late_code"),
@@ -22131,6 +22137,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(name, Type.atom("-a/1-fun-0-"));
     });
 
+    // Client-only: every local fun has a new uniq on the BEAM.
     it("compiled fun with a new uniq, new_uniq item", () => {
       const newUniq = Type.bitstring("0123456789abcdef");
 
@@ -22376,7 +22383,7 @@ describe("Erlang", () => {
         ),
       );
 
-    it("compiled fun", () => {
+    it("local function", () => {
       const fun = Type.compiledFunction(
         Type.atom("u"),
         "-a/1-fun-0-",
@@ -24753,6 +24760,20 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an integer"),
       );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_integer(integer5, integer1, atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("is_integer", Type.list([integer5, integer1, atomA])),
+      ]);
     });
   });
 
@@ -28310,6 +28331,7 @@ describe("Erlang", () => {
       assert.isAtMost(Type.integerToBigInt(second), 59n);
     });
 
+    // Client-only: the BEAM's clock can't be set, and its time zone is shared by all tests.
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -28614,6 +28636,7 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: the time zone is set for the whole BEAM, so setting it would affect other tests.
     describe("client-only behaviour", () => {
       const withTimeZone = (timeZone, fun) => {
         const originalTimeZone = process.env.TZ;
@@ -33676,6 +33699,7 @@ describe("Erlang", () => {
       assert.isTrue(t2 >= t1);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       it("uses fast path for small values (< 9_007_199_254 ms / ~104 days)", () => {
         const originalNow = performance.now;
@@ -34457,6 +34481,7 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const lastMicroseconds = 1_712_345_678_999_999n;
 
@@ -44286,8 +44311,7 @@ describe("Erlang", () => {
   describe("system_time/0", () => {
     const system_time = Erlang["system_time/0"];
 
-    // Note: Elixir test is named "returns current system time in native time unit (nanoseconds)"
-    it("delegates to :os.system_time/0", () => {
+    it("returns current system time in native time unit (nanoseconds)", () => {
       const beforeNs = Erlang_Os["system_time/0"]();
       const result = system_time();
       const afterNs = Erlang_Os["system_time/0"]();
@@ -44308,8 +44332,7 @@ describe("Erlang", () => {
   describe("system_time/1", () => {
     const system_time = Erlang["system_time/1"];
 
-    // Note: Elixir test is named "returns current system time in the given time unit"
-    it("delegates to :os.system_time/1", () => {
+    it("returns current system time in the given time unit", () => {
       const unit = Type.atom("microsecond");
       const beforeUs = Erlang_Os["system_time/1"](unit);
       const result = system_time(unit);
@@ -45226,6 +45249,7 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(result, Type.tupleGet(before, 1));
     });
 
+    // Client-only: the BEAM's clock can't be set, and its time zone is shared by all tests.
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -45310,6 +45334,7 @@ describe("Erlang", () => {
       assert.isAtMost(offsets.size, 2);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const offset = 1_712_345_678_000_000_000n;
       const limit = 10_000_000n;
@@ -45514,6 +45539,7 @@ describe("Erlang", () => {
       assert.isTrue(seconds >= before && seconds <= after);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const withSystemTime = (nanoseconds, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -46070,6 +46096,7 @@ describe("Erlang", () => {
       assert.isTrue(seconds >= before && seconds <= after);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const withSystemTime = (nanoseconds, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -46271,6 +46298,7 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: the time zone is set for the whole BEAM, so setting it would affect other tests.
     describe("client-only behaviour", () => {
       const withTimeZone = (timeZone, fun) => {
         const originalTimeZone = process.env.TZ;

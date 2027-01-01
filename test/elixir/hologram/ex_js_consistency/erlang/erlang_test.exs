@@ -6,6 +6,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   """
 
   use Hologram.Test.BasicCase, async: true
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2
@@ -41,12 +42,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   @erts_info [error_info: %{module: :erl_erts_errors}]
 
-  # Loads a version of the module with the given name. The module is deleted and purged when the test
-  # exits.
+  @fun_info_items [
+    :pid,
+    :module,
+    :new_index,
+    :new_uniq,
+    :index,
+    :uniq,
+    :name,
+    :arity,
+    :env,
+    :refc,
+    :type
+  ]
+
+  # What fun_info/2 gives for each of its items.
+  defp fun_info_items(fun) do
+    for item <- @fun_info_items do
+      {^item, value} = :erlang.fun_info(fun, item)
+
+      {item, value}
+    end
+  end
+
+  defp external_fun_items(module, name, arity) do
+    [
+      pid: :undefined,
+      module: module,
+      new_index: :undefined,
+      new_uniq: :undefined,
+      index: :undefined,
+      uniq: :undefined,
+      name: name,
+      arity: arity,
+      env: [],
+      refc: :undefined,
+      type: :external
+    ]
+  end
+
+  # Loads a version of the module with the given name.
   defp load_module(name) do
     {:ok, ^name, binary} =
       :compile.forms([{:attribute, 1, :module, name}, {:eof, 1}], [:deterministic])
 
+    load_module(name, binary)
+  end
+
+  # Loads the module from its BEAM binary. The module is deleted and purged when the test exits.
+  defp load_module(name, binary) do
     on_exit(fn ->
       :code.purge(name)
       :code.delete(name)
@@ -347,6 +391,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.*(2, 3) === 6
     end
 
+    test "integer * integer crossing 2^53" do
+      assert :erlang.*(94_906_267, 94_906_267) === 9_007_199_515_875_289
+    end
+
     test "converts an integer of 2^64 or more the way the BEAM does" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
@@ -505,6 +553,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.+(1, 2) === 3
     end
 
+    test "integer + integer crossing 2^53" do
+      assert :erlang.+(9_007_199_254_740_991, 1) === 9_007_199_254_740_992
+    end
+
     test "converts an integer of 2^64 or more the way the BEAM does (integer on the left)" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
@@ -659,6 +711,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.-(-123) == 123
     end
 
+    test "integer at -2^53" do
+      assert :erlang.-(-9_007_199_254_740_992) === 9_007_199_254_740_992
+    end
+
     test "0.0 (float)" do
       number = wrap_term(0.0)
       assert :erlang.-(number) === -0.0
@@ -709,6 +765,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "integer - integer" do
       assert :erlang.-(3, 2) === 1
+    end
+
+    test "integer - integer crossing -2^53" do
+      assert :erlang.-(-9_007_199_254_740_991, 1) === -9_007_199_254_740_992
     end
 
     test "converts an integer of 2^64 or more the way the BEAM does" do
@@ -1443,6 +1503,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, list, bitstring
   end
 
+  describe "</2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang.<(left, right) == true
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang.<(left, right) == false
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang.<(left, right) == true
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang.<(left, right) == false
+    end
+  end
+
   describe "=/=/2" do
     test "atom == atom" do
       assert :erlang."=/="(:a, :a) == false
@@ -1960,6 +2050,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, bitstring
   end
 
+  describe "=</2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang."=<"(left, right) == false
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang."=<"(left, right) == true
+    end
+  end
+
   describe "==/2" do
     test "atom == atom" do
       assert :erlang.==(:a, :a) == true
@@ -2344,6 +2464,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, list, bitstring
   end
 
+  describe ">/2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang.>(left, right) == false
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang.>(left, right) == true
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang.>(left, right) == false
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang.>(left, right) == false
+    end
+  end
+
   describe ">=/2" do
     test "atom == atom" do
       assert :erlang.>=(:a, :a) == true
@@ -2569,6 +2719,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, bitstring
   end
 
+  describe ">=/2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang.>=(left, right) == false
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang.>=(left, right) == false
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang.>=(left, right) == true
+    end
+  end
+
   describe "abs/1" do
     test "positive float" do
       assert :erlang.abs(1.23) == 1.23
@@ -2592,6 +2772,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "zero integer" do
       assert :erlang.abs(0) == 0
+    end
+
+    test "integer at -2^53" do
+      assert :erlang.abs(-9_007_199_254_740_992) === 9_007_199_254_740_992
     end
 
     test "large positive integer" do
@@ -3406,6 +3590,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       # -1_006_518_773_863_120_376 = 0b1111001000001000001000001000001000001000001000001000001000001000
       assert :erlang.band(-347_706_485_516_350_676, -695_412_971_032_701_351) ==
                -1_006_518_773_863_120_376
+    end
+
+    test "result crossing JS Number.MAX_SAFE_INTEGER" do
+      # (2 ** 60 + 5) band (2 ** 61 + 3) == 1
+      assert :erlang.band(1_152_921_504_606_846_981, 2_305_843_009_213_693_955) == 1
     end
 
     # Subtracted from the operand, so a failure doesn't print a million-digit integer. A result at
@@ -6886,6 +7075,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bnot(-9_007_199_254_740_992) == 9_007_199_254_740_991
     end
 
+    test "result crossing JS Number.MIN_SAFE_INTEGER" do
+      # bnot Number.MAX_SAFE_INTEGER == -(2 ** 53)
+      assert :erlang.bnot(9_007_199_254_740_991) == -9_007_199_254_740_992
+    end
+
     # Added to the operand, so a failure doesn't print a million-digit integer.
     test "result just below the integer size limit" do
       integer = max_integer() - 1
@@ -6994,6 +7188,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                -36_600_682_685_931_651
     end
 
+    test "arguments crossing JS Number.MAX_SAFE_INTEGER" do
+      # 2 ** 52 bor (2 ** 52 - 1) == Number.MAX_SAFE_INTEGER, 2 ** 53 bor -1 == -1
+      assert :erlang.bor(4_503_599_627_370_496, 4_503_599_627_370_495) == 9_007_199_254_740_991
+      assert :erlang.bor(9_007_199_254_740_992, -1) == -1
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bor(1.0, 2)",
@@ -7063,6 +7263,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       #  -9_007_199_254_740_992 = 0b1111111111100000000000000000000000000000000000000000000000000000
       # -18_014_398_509_481_984 = 0b1111111111000000000000000000000000000000000000000000000000000000
       assert :erlang.bsl(-9_007_199_254_740_992, 1) == -18_014_398_509_481_984
+    end
+
+    test "result crossing JS Number.MAX_SAFE_INTEGER" do
+      # 2 ** 52 + 1 bsl 1 == 2 ** 53 + 2
+      assert :erlang.bsl(4_503_599_627_370_497, 1) == 9_007_199_254_740_994
     end
 
     # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
@@ -7177,6 +7382,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       # -18_014_398_509_481_984 = 0b1111111111000000000000000000000000000000000000000000000000000000
       #  -9_007_199_254_740_992 = 0b1111111111100000000000000000000000000000000000000000000000000000
       assert :erlang.bsr(-18_014_398_509_481_984, 1) == -9_007_199_254_740_992
+    end
+
+    test "result crossing JS Number.MAX_SAFE_INTEGER" do
+      # 2 ** 53 bsr 1 == 2 ** 52
+      assert :erlang.bsr(9_007_199_254_740_992, 1) == 4_503_599_627_370_496
     end
 
     # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
@@ -7351,6 +7561,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       #  969_918_091_177_188_725 = 0b0000110101110101110101110101110101110101110101110101110101110101
       assert :erlang.bxor(-347_706_485_516_350_676, -695_412_971_032_701_351) ==
                969_918_091_177_188_725
+    end
+
+    test "arguments crossing JS Number.MIN_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER bxor -1 == -(2 ** 53)
+      assert :erlang.bxor(9_007_199_254_740_991, -1) == -9_007_199_254_740_992
     end
 
     # Added to the operand, so a failure doesn't print a million-digit integer.
@@ -9624,6 +9839,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.div(12, 4) === 3
     end
 
+    test "divides a big integer into the safe range" do
+      assert :erlang.div(18_014_398_509_481_984, 4) === 4_503_599_627_370_496
+    end
+
+    test "divides the max safe integer exactly" do
+      assert :erlang.div(9_007_199_254_740_991, 2) === 4_503_599_627_370_495
+    end
+
     test "truncates toward zero for positive result" do
       assert :erlang.div(7, 2) === 3
     end
@@ -11641,54 +11864,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_binary(@input_above_10, [:compact, :short]) == short_result
     end
 
-    test "multiple opts - last opt is :scientific" do
+    test "multiple opts, last opt is :scientific" do
       assert :erlang.float_to_binary(7.12, [{:decimals, 4}, {:scientific, 3}]) == "7.120e+00"
     end
 
-    test "multiple opts - last opt is :scientific followed by :compact" do
+    test "multiple opts, last opt is :scientific followed by :compact" do
       assert :erlang.float_to_binary(7.12, [{:decimals, 4}, {:scientific, 3}, :compact]) ==
                "7.120e+00"
     end
 
-    test "multiple opts - last opt is :scientific preceded by :compact" do
+    test "multiple opts, last opt is :scientific preceded by :compact" do
       assert :erlang.float_to_binary(7.12, [:compact, {:decimals, 4}, {:scientific, 3}]) ==
                "7.120e+00"
     end
 
-    test "multiple opts - last opt is :scientific with :compact in the middle" do
+    test "multiple opts, last opt is :scientific with :compact in the middle" do
       assert :erlang.float_to_binary(7.12, [{:decimals, 4}, :compact, {:scientific, 3}]) ==
                "7.120e+00"
     end
 
-    test "multiple opts - last opt is :decimals" do
+    test "multiple opts, last opt is :decimals" do
       assert :erlang.float_to_binary(7.12, [:short, {:decimals, 4}]) == "7.1200"
     end
 
-    test "multiple opts - last opt is :decimals followed by :compact" do
+    test "multiple opts, last opt is :decimals followed by :compact" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, {:decimals, 4}, :compact]) == "7.12"
     end
 
-    test "multiple opts - last opt is :decimals preceded by :compact" do
+    test "multiple opts, last opt is :decimals preceded by :compact" do
       assert :erlang.float_to_binary(7.12, [:compact, {:scientific, 3}, {:decimals, 4}]) == "7.12"
     end
 
-    test "multiple opts - last opt is :decimals with :compact in the middle" do
+    test "multiple opts, last opt is :decimals with :compact in the middle" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :compact, {:decimals, 4}]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short" do
+    test "multiple opts, last opt is :short" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :short]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short followed by :compact" do
+    test "multiple opts, last opt is :short followed by :compact" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :short, :compact]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short preceded by :compact" do
+    test "multiple opts, last opt is :short preceded by :compact" do
       assert :erlang.float_to_binary(7.12, [:compact, {:scientific, 3}, :short]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short with :compact in the middle" do
+    test "multiple opts, last opt is :short with :compact in the middle" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :compact, :short]) == "7.12"
     end
 
@@ -11742,6 +11965,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1.0)
+
+      top_frame =
+        try do
+          :erlang.float_to_binary(arg, [:bad])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :float_to_binary, [1.0, [:bad]],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "float_to_binary/2, args type validation" do
     test "raises ArgumentError if the first argument is not a float" do
       assert_error ArgumentError, build_argument_error_msg(1, "not a float"), fn ->
         :erlang.float_to_binary(123, [:short])
@@ -11764,21 +12004,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError, build_argument_error_msg(2, "invalid option in list"), fn ->
         :erlang.float_to_binary(@input_above_10, [:abc])
       end
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(1.0)
-
-      top_frame =
-        try do
-          :erlang.float_to_binary(arg, [:bad])
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :float_to_binary, [1.0, [:bad]],
-                [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -11927,143 +12152,128 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  describe "fun_info/1" do
+  describe "fun_info/2" do
     test "external function, arity 0" do
-      assert :erlang.fun_info(&Module1.fun_0/0) == [
-               module: Module1,
-               name: :fun_0,
-               arity: 0,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&Module1.fun_0/0) == external_fun_items(Module1, :fun_0, 0)
     end
 
     test "external function, arity 1" do
-      assert :erlang.fun_info(&Module1.fun_1/1) == [
-               module: Module1,
-               name: :fun_1,
-               arity: 1,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&Module1.fun_1/1) == external_fun_items(Module1, :fun_1, 1)
     end
 
     test "external function, arity 2" do
-      assert :erlang.fun_info(&Module1.fun_2/2) == [
-               module: Module1,
-               name: :fun_2,
-               arity: 2,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&Module1.fun_2/2) == external_fun_items(Module1, :fun_2, 2)
     end
 
     test "external function, Erlang module" do
-      assert :erlang.fun_info(&:erlang.abs/1) == [
-               module: :erlang,
-               name: :abs,
-               arity: 1,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&:erlang.abs/1) == external_fun_items(:erlang, :abs, 1)
     end
 
     test "local function, arity 0, empty env" do
       fun = fn -> 123 end
-      result = :erlang.fun_info(fun)
+      items = fun_info_items(fun)
 
-      assert Keyword.keys(result) == [
-               :pid,
-               :module,
-               :new_index,
-               :new_uniq,
-               :index,
-               :uniq,
-               :name,
-               :arity,
-               :env,
-               :type
+      assert Keyword.drop(items, [:new_index, :new_uniq, :index, :uniq]) == [
+               pid: pid("0.0.0"),
+               module: __MODULE__,
+               name: :"-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
+               arity: 0,
+               env: [],
+               refc: 1,
+               type: :local
              ]
 
-      assert {:pid, pid("0.0.0")} in result
-      assert {:module, __MODULE__} in result
-      assert {:name, :"-test fun_info/1 local function, arity 0, empty env/1-fun-0-"} in result
-      assert {:arity, 0} in result
-      assert {:env, []} in result
-      assert {:type, :local} in result
-
-      # Verify types of dynamic fields
-      assert is_integer(Keyword.get(result, :index))
-      assert is_integer(Keyword.get(result, :new_index))
-      assert is_binary(Keyword.get(result, :new_uniq))
-      assert is_integer(Keyword.get(result, :uniq))
+      assert is_integer(items[:index])
+      assert items[:new_index] == items[:index]
+      assert items[:new_uniq] == __MODULE__.module_info(:md5)
+      assert is_integer(items[:uniq])
     end
 
     test "local function, arity 1, closure reference" do
       my_var = wrap_term(123)
       fun = fn x -> x + my_var end
-      result = :erlang.fun_info(fun)
+      items = fun_info_items(fun)
 
-      assert {:arity, 1} in result
-      assert {:env, [123]} in result
-      assert {:type, :local} in result
+      assert Keyword.drop(items, [:new_index, :new_uniq, :index, :uniq]) == [
+               pid: pid("0.0.0"),
+               module: __MODULE__,
+               name: :"-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
+               arity: 1,
+               env: [123],
+               refc: 1,
+               type: :local
+             ]
+
+      assert is_integer(items[:index])
+      assert items[:new_index] == items[:index]
+      assert items[:new_uniq] == __MODULE__.module_info(:md5)
+      assert is_integer(items[:uniq])
     end
 
     test "local function, arity 2, multiple closure references" do
       var_a = wrap_term(10)
       var_b = wrap_term(20)
       fun = fn x, y -> x + y + var_a + var_b end
-      result = :erlang.fun_info(fun)
+      items = fun_info_items(fun)
 
-      assert {:arity, 2} in result
-      assert {:env, [10, 20]} in result
-      assert {:type, :local} in result
+      assert Keyword.drop(items, [:new_index, :new_uniq, :index, :uniq]) == [
+               pid: pid("0.0.0"),
+               module: __MODULE__,
+               name:
+                 :"-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
+               arity: 2,
+               env: [10, 20],
+               refc: 1,
+               type: :local
+             ]
+
+      assert is_integer(items[:index])
+      assert items[:new_index] == items[:index]
+      assert items[:new_uniq] == __MODULE__.module_info(:md5)
+      assert is_integer(items[:uniq])
     end
 
-    test "raises ArgumentError if the argument is not a fun" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a fun"),
-                   {:erlang, :fun_info, [:abc]}
+    test "compiled fun" do
+      binary =
+        compile_erlang("""
+        -module(fun_info_test_compiled).
+        -export([a/2, b/0]).
+        b() -> {fun() -> 1 end, fun() -> 2 end, fun() -> 3 end}.
+        a(A, B) -> fun(X) -> {X, A, B} end.
+        """)
+
+      module = wrap_term(:fun_info_test_compiled)
+      load_module(module, binary)
+
+      items = fun_info_items(module.a(1, :b))
+
+      assert Keyword.delete(items, :uniq) == [
+               pid: pid("0.0.0"),
+               module: module,
+               new_index: 3,
+               new_uniq: module.module_info(:md5),
+               index: 3,
+               name: :"-a/2-fun-0-",
+               arity: 1,
+               env: [1, :b],
+               refc: 1,
+               type: :local
+             ]
+
+      assert is_integer(items[:uniq])
     end
 
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:abc)
+    test "compiled fun whose code the page doesn't hold, name item" do
+      <<131, pid::binary>> = :erlang.term_to_binary(self())
 
-      top_frame =
-        try do
-          :erlang.fun_info(arg)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
+      # NEW_FUN_EXT of a fun of a module that isn't loaded
+      binary =
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, 119, 21, "fun_info_test_no_code", 97, 0, 97,
+          123, pid::binary>>
 
-      assert top_frame == {:erlang, :fun_info, [:abc], @erts_info}
-    end
-  end
+      fun = :erlang.binary_to_term(binary)
 
-  describe "fun_info/2" do
-    test "external function, item present" do
-      assert :erlang.fun_info(&Module1.fun_1/1, :arity) == {:arity, 1}
-    end
-
-    test "external function, item available only for local functions returns undefined" do
-      assert :erlang.fun_info(&Module1.fun_1/1, :pid) == {:pid, :undefined}
-    end
-
-    test "local function, item present" do
-      fun = fn x -> x + 1 end
-
-      assert :erlang.fun_info(fun, :arity) == {:arity, 1}
-    end
-
-    test "external function, refc item" do
-      assert :erlang.fun_info(&Module1.fun_1/1, :refc) == {:refc, :undefined}
-    end
-
-    test "local function just made, refc item" do
-      my_var = wrap_term(123)
-      fun = fn x -> x + my_var end
-
-      assert :erlang.fun_info(fun, :refc) == {:refc, 1}
+      assert :erlang.fun_info(fun, :name) == {:name, []}
     end
 
     test "raises ArgumentError if the first arg is not a fun" do
@@ -12321,56 +12531,69 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "function_exported/3" do
-    # Erlang module
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
 
-    test "returns true for existing function in Erlang module" do
+      top_frame =
+        try do
+          :erlang.function_exported(arg, :f, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :function_exported, [1, :f, 1], @erts_info}
+    end
+  end
+
+  describe "function_exported/3, Erlang module" do
+    test "returns true for existing function" do
       assert :erlang.function_exported(:erlang, :abs, 1) == true
     end
 
-    test "returns false for non-existing function in Erlang module" do
+    test "returns false for non-existing function" do
       assert :erlang.function_exported(:erlang, :nonexistent_function, 1) == false
     end
 
-    test "returns false for wrong arity in Erlang module" do
+    test "returns false for wrong arity" do
       assert :erlang.function_exported(:erlang, :abs, 2) == false
     end
 
-    test "returns false for non-existing Erlang module" do
+    test "returns false for non-existing module" do
       assert :erlang.function_exported(:nonexistent_module, :foo, 1) == false
     end
+  end
 
-    # Elixir module
-
-    test "returns true for public function in Elixir module" do
+  describe "function_exported/3, Elixir module" do
+    test "returns true for public function" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :public_fun, 1) == true
     end
 
-    test "returns false for private function in Elixir module" do
+    test "returns false for private function" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :private_fun, 1) == false
     end
 
-    test "returns false for non-existing function in Elixir module" do
+    test "returns false for non-existing function" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :nonexistent_function, 1) == false
     end
 
-    test "returns false for wrong arity in Elixir module" do
+    test "returns false for wrong arity" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :public_fun, 2) == false
     end
 
-    test "returns false for non-existing Elixir module" do
+    test "returns false for non-existing module" do
       assert :erlang.function_exported(NonExistentModule, :foo, 1) == false
     end
+  end
 
-    # module_info
-
+  describe "function_exported/3, module_info" do
     test "returns true for module_info/0 in Erlang module" do
       assert :erlang.function_exported(:erlang, :module_info, 0) == true
     end
@@ -12400,9 +12623,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "returns false for module_info/0 in non-existing module" do
       assert :erlang.function_exported(NonExistentModule, :module_info, 0) == false
     end
+  end
 
-    # Arity edge cases
-
+  describe "function_exported/3, arity edge cases" do
     test "returns true for arity 0" do
       Code.ensure_loaded!(Module2)
 
@@ -12420,9 +12643,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.function_exported(Module2, :public_fun, 256) == false
     end
+  end
 
-    # Errors
-
+  describe "function_exported/3, errors" do
     test "raises ArgumentError if module is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -12439,19 +12662,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "not an integer"),
                    {:erlang, :function_exported, [:erlang, :abs, 2.0]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(1)
-
-      top_frame =
-        try do
-          :erlang.function_exported(arg, :f, 1)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame == {:erlang, :function_exported, [1, :f, 1], @erts_info}
     end
   end
 
@@ -13284,6 +13494,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.integer_to_list(0, 16) == ~c"0"
     end
 
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.integer_to_list(arg, 50)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :integer_to_list, [:a, 50], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "integer_to_list/2, error cases" do
     test "raises ArgumentError when the first argument is not an integer" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an integer"),
@@ -13306,20 +13532,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not an integer in the range 2 through 36"),
                    {:erlang, :integer_to_list, [123, 37]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:a)
-
-      top_frame =
-        try do
-          :erlang.integer_to_list(arg, 50)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :integer_to_list, [:a, 50], [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -22094,6 +22306,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.rem(-10, -3) === -1
     end
 
+    test "returns remainder of a big integer" do
+      assert :erlang.rem(1_152_921_504_606_846_981, 8) === 5
+    end
+
     test "returns 0 when dividend is evenly divisible" do
       assert :erlang.rem(12, 4) === 0
     end
@@ -25154,26 +25370,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   # Simplified tests since JS port delegates to :os.system_time/0
   describe "system_time/0" do
-    # Note: JS test is named "delegates to :os.system_time/0"
     test "returns current system time in native time unit (nanoseconds)" do
+      before = :os.system_time()
       result = :erlang.system_time()
-      expected = :os.system_time()
+      after_call = :os.system_time()
 
       assert is_integer(result)
-      assert abs(result - expected) < 10_000_000
+
+      # Erlang's clock is a bit off the OS clock, and further after the OS clock is adjusted, so there's
+      # 1 s of slack.
+      assert result in (before - 1_000_000_000)..(after_call + 1_000_000_000)
     end
   end
 
   # Simplified tests since JS port delegates to :os.system_time/1
   describe "system_time/1" do
-    # Note: JS test is named "delegates to :os.system_time/1"
     test "returns current system time in the given time unit" do
       unit = :microsecond
+      before = :os.system_time(unit)
       result = :erlang.system_time(unit)
-      expected = :os.system_time(unit)
+      after_call = :os.system_time(unit)
 
       assert is_integer(result)
-      assert abs(result - expected) < 10_000
+
+      # Erlang's clock is a bit off the OS clock, and further after the OS clock is adjusted, so there's
+      # 1 s of slack.
+      assert result in (before - 1_000_000)..(after_call + 1_000_000)
     end
   end
 
@@ -25590,15 +25812,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "returns difference between system time and monotonic time" do
-      system_time = :os.system_time()
-      monotonic_time = :erlang.monotonic_time()
+      # The system time is read first and last, so time lost between the calls only widens the range.
+      system_time_before = :os.system_time()
+      monotonic_time_before = :erlang.monotonic_time()
       offset = :erlang.time_offset()
+      monotonic_time_after = :erlang.monotonic_time()
+      system_time_after = :os.system_time()
 
-      # The offset should be close to system_time - monotonic_time
-      # Allow small timing drift between calls (10 ms = 10_000_000 ns)
-      expected = system_time - monotonic_time
+      min = system_time_before - monotonic_time_before
+      max = system_time_after - monotonic_time_after
 
-      assert abs(offset - expected) < 10_000_000
+      # Erlang's clock is a bit off the OS clock, and further after the OS clock is adjusted, so there's
+      # 1 s of slack.
+      assert offset in (min - 1_000_000_000)..(max + 1_000_000_000)
     end
 
     test "returns the same value each time it is called" do
@@ -25683,7 +25909,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       {mega_secs, secs, _micro_secs} = :erlang.timestamp()
       after_call = :os.system_time(:second)
 
-      assert (mega_secs * 1_000_000 + secs) in before..after_call
+      # Erlang's clock is a bit off the OS clock, so the second can change in one before the other.
+      assert (mega_secs * 1_000_000 + secs) in (before - 1)..(after_call + 1)
     end
   end
 
@@ -26011,7 +26238,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.universaltime()
       after_call = :os.system_time(:second)
 
-      assert :erlang.universaltime_to_posixtime(result) in before..after_call
+      # Erlang's clock is a bit off the OS clock, so the second can change in one before the other.
+      assert :erlang.universaltime_to_posixtime(result) in (before - 1)..(after_call + 1)
     end
   end
 
