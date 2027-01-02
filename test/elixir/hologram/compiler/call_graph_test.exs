@@ -9663,7 +9663,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       # Hologram.Compiler.CallGraph).
       shipped_by_callers = [{"elixir/string.mjs", "binary.match/2"}]
 
-      exempt = called_for_blocks ++ shipped_by_callers
+      # The runtime of a build with the threads has it (see @optional_runtime_subsystems in
+      # Hologram.Compiler).
+      shipped_with_threads = [{"erts/remote_processes.mjs", "erlang._process_info/3"}]
+
+      exempt = called_for_blocks ++ shipped_by_callers ++ shipped_with_threads
 
       assert exempt -- calls == []
 
@@ -12672,7 +12676,12 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "reaches :io.put_chars/2 from the callers of Process.group_leader/2, but not of Process.group_leader/0",
          %{module_info_plt: module_info_plt, ported_call_graph: ported_call_graph} do
-      graph = get_graph(ported_call_graph)
+      # Process.group_leader/2 gets there through OTP's own code.
+      graph =
+        ported_call_graph
+        |> clone()
+        |> build_compiled_module(:erlang)
+        |> get_graph()
 
       reaches? = fn mfa ->
         {:io, :put_chars, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)

@@ -728,8 +728,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
   # alloc_info/1, alloc_sizes/1, garbage_collect/0,1,2 and suspend_process/1,2, which call one.
   # memory/0,1 give another result on the client, so memory_test.exs runs them. The args are made on the
-  # BEAM, so they can't name a process of the client, and garbage_collect/1,2 and suspend_process/1,2 only raise
-  # here. receives_test.exs and suspended_processes_test.exs run the calls that succeed.
+  # BEAM, so they can't name a process of the client, and garbage_collect/1,2, group_leader/2 and
+  # suspend_process/1,2 only raise here. receives_test.exs, standard_output_test.exs and
+  # suspended_processes_test.exs run the calls that succeed.
   # set_cpu_topology/1 isn't here, since its first result depends on the machine, and it changes the
   # BEAM of the other tests. cpu_topology_test.exs runs it.
   test ":erlang", %{tmp_dir: tmp_dir} do
@@ -766,6 +767,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           garbage_collect: 0,
           garbage_collect: 1,
           garbage_collect: 2,
+          group_leader: 2,
           list_to_integer: 1,
           list_to_integer: 2,
           localtime_to_universaltime: 1,
@@ -2819,6 +2821,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         [1, [:abc]],
         [1, :abc]
       ],
+      {:group_leader, 2} => [[:abc, 1], [1, :abc]],
       # 304 and 844_848 have the low byte of ?0, so these always differ, for the :known entries.
       {:list_to_integer, 1} =>
         for(list <- [[304], [?1 | ?2], [?1, :abc]] ++ Enum.map(lists, &elem(&1, 0)), do: [list]),

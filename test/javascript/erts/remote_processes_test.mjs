@@ -5527,6 +5527,268 @@ describe("RemoteProcesses", () => {
     });
   });
 
+  // OTP's compiled erlang:group_leader/2 isn't here, so the processes of these tests do what it does.
+  describe("erts_internal:group_leader/2,3", () => {
+    const badarg = Type.atom("badarg");
+    const falseTerm = Type.boolean(false);
+    const ok = Type.atom("ok");
+    const trueTerm = Type.boolean(true);
+
+    const groupLeader2 = Erlang_Erts_Internal["group_leader/2"];
+    const groupLeader3 = Erlang_Erts_Internal["group_leader/3"];
+
+    const leader = Type.pid("a@host", [6, 0, 7]);
+
+    // Starts a process on the slot that sets the group leader of the process with the PID and then waits for
+    // messages. Returns it with the reference of its request.
+    const startSetting = (slot, pid, newLeader = leader) => {
+      let ref;
+
+      const process = startOn(slot, () => {
+        ref = ERTS.uniqueReference();
+
+        assert.deepStrictEqual(groupLeader2(newLeader, pid), falseTerm);
+        assert.deepStrictEqual(groupLeader3(newLeader, pid, ref), ok);
+      });
+
+      assert.strictEqual(process.status, "waiting");
+
+      return {process, ref};
+    };
+
+    // Waits for the message with the result.
+    const assertResult = async ({process, ref}, result) => {
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        Type.tuple([ref, result]),
+      ]);
+    };
+
+    const requestBody = (from, ref, pid, newLeader = leader) => ({
+      type: "request",
+      from: from,
+      op: "groupLeader",
+      ref: Serializer.serialize(ref, "client"),
+      args: [pid, newLeader].map((term) =>
+        Serializer.serialize(term, "client"),
+      ),
+    });
+
+    it("sets it at once for a process of the slot's own", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+
+        const process = startOn(slot, () => {
+          assert.deepStrictEqual(groupLeader2(leader, target.pid), trueTerm);
+        });
+
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+        assert.strictEqual(target.groupLeader, leader);
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`has slot ${targetSlot} set it for slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot);
+        const groupLeaderBefore = target.groupLeader;
+        const setting = startSetting(slot, target.pid);
+
+        assert.strictEqual(target.groupLeader, groupLeaderBefore);
+
+        await assertResult(setting, trueTerm);
+        assert.deepStrictEqual(target.groupLeader, leader);
+      });
+    }
+
+    it("gives badarg for a process of another slot that has ended", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      kill(target);
+
+      await assertResult(startSetting(0, target.pid), badarg);
+    });
+
+    it("gives badarg for a process that ends by a signal sent before", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+
+      const {process, ref} = startSetting(0, target.pid);
+      await assertResult({process, ref}, trueTerm);
+
+      let secondRef;
+
+      const second = startOn(0, () => {
+        secondRef = ERTS.uniqueReference();
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+        groupLeader3(leader, target.pid, secondRef);
+      });
+
+      await assertResult({process: second, ref: secondRef}, badarg);
+    });
+
+    it("gives badarg for a made-up PID of another slot", async () => {
+      adoptSlot(1);
+
+      await assertResult(startSetting(0, remotePid(1, 999)), badarg);
+    });
+
+    it("gives badarg for a made-up PID of a slot that can't have a process, and posts nothing", () => {
+      const post = sinon.spy(Threads, "post");
+      const pid = remotePid(5);
+      const ref = ERTS.uniqueReference();
+
+      const process = startOn(0, () => {
+        assert.deepStrictEqual(groupLeader2(leader, pid), badarg);
+        assert.deepStrictEqual(groupLeader3(leader, pid, ref), ok);
+      });
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        Type.tuple([ref, badarg]),
+      ]);
+
+      sinon.assert.notCalled(post);
+    });
+
+    it("posts the request to a worker and gets its message", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const setting = startSetting(0, pid);
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [
+        requestBody(setting.process.id, setting.ref, pid),
+      ]);
+
+      postFrom(1, {
+        type: "message",
+        number: setting.process.id,
+        message: Serializer.serialize(
+          Type.tuple([setting.ref, trueTerm]),
+          "client",
+        ),
+        isPriority: false,
+      });
+
+      await assertResult(setting, trueTerm);
+    });
+
+    it("does what a worker requests and sends it the message", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const ref = referenceOf(1);
+      const target = startOn(0);
+
+      postFrom(1, requestBody(from, ref, target.pid));
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(target.groupLeader, leader);
+
+      assert.deepStrictEqual(body, {
+        type: "message",
+        number: from,
+        message: Serializer.serialize(Type.tuple([ref, trueTerm]), "client"),
+        isPriority: false,
+      });
+    });
+
+    it("works for the page's root process and its devices", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+
+      for (const number of [0, 1, 2]) {
+        postFrom(
+          1,
+          requestBody(from, referenceOf(1), Scheduler.pidFor(number)),
+        );
+      }
+
+      const envelopes = await receive(received, 3);
+
+      assert.deepStrictEqual(
+        envelopes.map(
+          ({body}) =>
+            Type.tupleToArray(Deserializer.deserialize(body.message))[1],
+        ),
+        [trueTerm, trueTerm, trueTerm],
+      );
+
+      for (const number of [0, 1, 2]) {
+        assert.deepStrictEqual(
+          Scheduler.lookup(Scheduler.pidFor(number)).groupLeader,
+          leader,
+        );
+      }
+    });
+
+    it("goes to the page for its root process from a worker", async () => {
+      becomeWorker(1);
+
+      const received = connectWorker(0, 1);
+      const {process, ref} = startSetting(1, ERTS.INIT_PID);
+
+      assert.deepStrictEqual(await bodiesSoFar(received, 0, 1), [
+        requestBody(process.id, ref, ERTS.INIT_PID),
+      ]);
+    });
+
+    it("sends badarg, and throws the error on, when the group leader can't be read", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const ref = referenceOf(1);
+      const target = startOn(0);
+      const groupLeaderBefore = target.groupLeader;
+
+      // The serializer's delimiter is in the name of the node.
+      const unreadable = Type.pid("a\x7Fb@host", [1, 2, 3]);
+
+      assert.throws(() =>
+        RemoteProcesses.handleRequest(
+          requestBody(from, ref, target.pid, unreadable),
+          1,
+          0,
+        ),
+      );
+
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(
+        Deserializer.deserialize(body.message),
+        Type.tuple([ref, badarg]),
+      );
+
+      assert.strictEqual(target.groupLeader, groupLeaderBefore);
+    });
+
+    it("raises in code that can't wait, with nothing posted, for a process of another slot only", () => {
+      adoptSlot(1);
+
+      const own = startOn(0);
+      const other = startOn(1);
+      const groupLeaderBefore = other.groupLeader;
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(groupLeader2(leader, own.pid), trueTerm);
+      assert.deepStrictEqual(groupLeader2(leader, other.pid), falseTerm);
+
+      assert.throws(
+        () => groupLeader3(leader, other.pid, ERTS.uniqueReference()),
+        /wait for a message/,
+      );
+
+      sinon.assert.notCalled(post);
+      assert.strictEqual(other.groupLeader, groupLeaderBefore);
+    });
+  });
+
   describe("the page's own processes, from a worker", () => {
     let receivedByPage;
 

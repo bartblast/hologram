@@ -376,6 +376,9 @@ import WaitingCall from "./waiting_call.mjs";
 // args, next). The slot answers in the turn in which the ask arrives, and nothing there waits. So processes
 // that ask each other can't wait in a circle. An answer that comes once the wait is over does nothing.
 //
+// Where OTP's own code waits for such a thing, in a receive, its port posts a request with Scheduler.request()
+// instead. The slot sends the result as a message, which only that receive takes.
+//
 // Code that can't wait finds out whether a process of another slot is alive with isKnownAlive(), from what the
 // threads tell each other of the processes that start and end (see erts/process_status.mjs). An end can be
 // unknown for some milliseconds there, but not once something that came of it has arrived, like a DOWN. One
@@ -3538,6 +3541,21 @@ export default class Scheduler {
     );
   }
 
+  // Has another slot, which can have a process, do what the op names (see RemoteProcesses.requestHandlers), and
+  // send the current process a message with the reference and the result. The caller waits for the message in
+  // a receive. In code that can't wait, this raises what the receive would, with nothing done yet.
+  static request(slot, op, ref, args) {
+    if (!canPause()) {
+      raiseCantPause("wait for a message");
+    }
+
+    ERTS.threads.remoteProcesses.request(
+      slot,
+      {args: args, from: Scheduler.current().id, op: op, ref: ref},
+      ownSlot(),
+    );
+  }
+
   // Has another slot, which can have a process, cancel or read its message timer with the given reference, and
   // send the result to the current process as the message that erlang:cancel_timer/2 or erlang:read_timer/2
   // gives with {async, true}. With hasInfo false it sends nothing.
@@ -3776,6 +3794,20 @@ export default class Scheduler {
   // false when nobody has the name.
   static sendToName(name, message) {
     return sendToNameFrom(ownSlot(), name, message);
+  }
+
+  // Makes the PID the group leader of the process with the given one, which lives on this thread if it lives.
+  // Returns whether it does.
+  static setGroupLeader(pid, groupLeader) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return false;
+    }
+
+    process.groupLeader = groupLeader;
+
+    return true;
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current

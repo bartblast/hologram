@@ -54,6 +54,9 @@ const serialize = (term) => Serializer.serialize(term, "client");
 //   "paused" when it was suspended, or "resumed".
 // - "timerRequest": the process from cancels or reads the receiving slot's timer ref, as isCancel, and doesn't
 //   wait. The slot sends it the result as a message, unless hasInfo is false.
+// - "request": the process from wants something done to a process of the receiving slot, and waits for the
+//   message about it in a receive of its own. op names one of the requestHandlers, which gets the args. The
+//   ref, which the process has made for the request, is in the message. Every request gets one.
 //
 // These are about links, monitors and exit signals (see the header of Scheduler). number is the process
 // they're for, and from the number of the one that they come from:
@@ -150,6 +153,8 @@ export default class RemoteProcesses {
     monitor: ({from, key, number}) =>
       ERTS.scheduler.handleMonitor(number, from, key),
 
+    request: RemoteProcesses.handleRequest,
+
     spawn: RemoteProcesses.handleSpawn,
 
     timerEvent: ({event, keys}) => ERTS.scheduler.handleTimerEvent(keys, event),
@@ -166,6 +171,15 @@ export default class RemoteProcesses {
 
     watchTimer: ({key, number}, peerSlot) =>
       ERTS.scheduler.watchTimer(number, key, peerSlot),
+  };
+
+  // The functions that handle the requests, by their op. Each takes the args as an array of terms and returns
+  // the result for the message. Like the askHandlers, it can't wait.
+  static requestHandlers = {
+    groupLeader: ([pid, groupLeader]) =>
+      ERTS.scheduler.setGroupLeader(pid, groupLeader)
+        ? Type.boolean(true)
+        : Type.atom("badarg"),
   };
 
   // Answers the unlink with the id, which the process with the number made, for the process from.
@@ -210,6 +224,19 @@ export default class RemoteProcesses {
       }
     } finally {
       HologramBoxedError.deferring = previousDeferring;
+    }
+  }
+
+  // Handles a "request" body. The process waits for the message with no timeout, so it also gets one when the
+  // args can't be read, which goes on to Threads, which reports it.
+  static handleRequest({args, from, op, ref}, _peerSlot, slot) {
+    const [refTerm] = $.#read(ref);
+    let result = Type.atom("badarg");
+
+    try {
+      result = $.requestHandlers[op]($.#read(...args));
+    } finally {
+      $.send(from, Type.tuple([refTerm, result]), false, slot);
     }
   }
 
@@ -285,6 +312,22 @@ export default class RemoteProcesses {
 
     return () =>
       $.#postMessage(homeSlot, number, serializedMessage, false, slot);
+  }
+
+  // Requests something of another slot, which must be one that can have a process. The given slot is the one
+  // of the process from. See Scheduler.request().
+  static request(peerSlot, {args, from, op, ref}, slot) {
+    $.#post(
+      peerSlot,
+      {
+        type: "request",
+        from: from,
+        op: op,
+        ref: serialize(ref),
+        args: args.map((arg) => serialize(arg)),
+      },
+      slot,
+    );
   }
 
   // Has another slot, which must be one that can have a process, cancel or read its timer ref. The given slot is

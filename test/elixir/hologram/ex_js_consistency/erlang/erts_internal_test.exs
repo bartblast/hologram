@@ -1444,6 +1444,75 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "group_leader/3" do
+    # Each test process has a group leader of its own, so no other test sees the change.
+    setup do
+      [ref: make_ref()]
+    end
+
+    test "sets the group leader of the caller and sends it true", %{ref: ref} do
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, self(), ref) == :ok
+      assert_receive {^ref, true}
+      assert Process.group_leader() == leader
+    end
+
+    test "sets the group leader of another process and sends the caller true", %{ref: ref} do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, pid, ref) == :ok
+      assert_receive {^ref, true}
+      assert Process.info(pid, :group_leader) == {:group_leader, leader}
+    end
+
+    test "sends the caller badarg for a process that has ended", %{ref: ref} do
+      assert :erts_internal.group_leader(remote_pid(), dead_pid(), ref) == :ok
+      assert_receive {^ref, :badarg}
+    end
+
+    test "raises ArgumentError if the group leader is not a PID", %{ref: ref} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [:abc, self(), ref]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID", %{ref: ref} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), :abc, ref]}
+    end
+
+    test "raises ArgumentError if the third argument is not a reference" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), self(), :abc]}
+    end
+
+    test "raises ArgumentError if the process is of another node", %{ref: ref} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), remote_pid(), ref]}
+    end
+
+    test "raises ArgumentError if the PID is of the local node from another creation", %{
+      ref: ref
+    } do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), pid, ref]}
+    end
+
+    test "raises ArgumentError if the reference is of another node" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), self(), remote_ref()]}
+    end
+  end
+
   describe "list_to_integer/2" do
     test "whole string" do
       assert :erts_internal.list_to_integer(~c"123", 10) == {123, []}

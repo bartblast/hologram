@@ -1012,8 +1012,9 @@ const Erlang_Erts_Internal = {
   // End get_creation/0
   // Deps: []
 
-  // Sets the group leader of any process at once, so it never gives false, which tells the caller on
-  // the BEAM to wait until the process has set it itself.
+  // Sets the group leader of a process of the acting slot at once. For one of another slot it gives false, which
+  // tells :erlang.group_leader/2 to call group_leader/3 and wait for the message, as on the BEAM when it can't
+  // set it at once.
   //
   // It doesn't call :io.put_chars/2 itself. IO.inspect/1,2 do, once the group leader isn't one of the
   // browser's own devices, and only this function can set such a one. So the dependency is here, and
@@ -1041,15 +1042,14 @@ const Erlang_Erts_Internal = {
     }
 
     if (ERTS.scheduler !== null) {
-      const process = ERTS.scheduler.lookup(pid);
+      const slot = ERTS.scheduler.remoteSlotOf(pid);
 
-      if (process === null) {
-        return badarg;
+      // A slot that can't have a process has nobody to answer, so the process counts as ended.
+      if (slot !== null) {
+        return ERTS.threads.canHaveProcess(slot) ? Type.boolean(false) : badarg;
       }
 
-      process.groupLeader = groupLeader;
-
-      return ok;
+      return ERTS.scheduler.setGroupLeader(pid, groupLeader) ? ok : badarg;
     }
 
     // Without the scheduler only the root process and the standard output devices live. Nothing reads
@@ -1064,6 +1064,41 @@ const Erlang_Erts_Internal = {
   },
   // End group_leader/2
   // Deps: [:io.put_chars/2]
+
+  // Sets the group leader like group_leader/2, and sends the caller {ref, result} with the result, true or
+  // badarg. For a process of another slot, that slot does both. :erlang.group_leader/2 waits for the message.
+  // Start group_leader/3
+  "group_leader/3": (groupLeader, pid, ref) => {
+    if (
+      !Type.isPid(groupLeader) ||
+      !Type.isPid(pid) ||
+      !Type.isReference(ref) ||
+      !ERTS.nodeTable.isLocal(pid.node, pid.segments[2]) ||
+      !ERTS.nodeTable.isLocal(ref.node, ref.creation)
+    ) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "group_leader", [
+        groupLeader,
+        pid,
+        ref,
+      ]);
+    }
+
+    const scheduler = Interpreter.scheduler();
+    const result = Erlang_Erts_Internal["group_leader/2"](groupLeader, pid);
+
+    if (Type.isFalse(result)) {
+      scheduler.request(scheduler.remoteSlotOf(pid), "groupLeader", ref, [
+        pid,
+        groupLeader,
+      ]);
+    } else {
+      scheduler.send(scheduler.current().pid, Type.tuple([ref, result]));
+    }
+
+    return Type.atom("ok");
+  },
+  // End group_leader/3
+  // Deps: [:erts_internal.group_leader/2]
 
   // Start list_to_integer/2
   "list_to_integer/2": (list, base) => {

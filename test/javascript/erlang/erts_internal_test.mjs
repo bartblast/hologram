@@ -2213,6 +2213,114 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  // For processes of other slots, see test/javascript/erts/remote_processes_test.mjs.
+  describe("group_leader/3", () => {
+    const groupLeader = Erlang_Erts_Internal["group_leader/3"];
+
+    const leader = Type.pid("a@host", [6, 0, 7]);
+
+    // The number is higher than any the tests spawn.
+    const neverSpawnedPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      99999,
+      0,
+      ERTS.nodeTable.clientCreation,
+    ]);
+
+    const mailbox = () => Scheduler.current().mailbox.toArray();
+
+    beforeEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sets the group leader of the caller and sends it true", () => {
+      const ref = ERTS.uniqueReference();
+
+      assert.deepStrictEqual(
+        groupLeader(leader, ERTS.INIT_PID, ref),
+        Type.atom("ok"),
+      );
+
+      assert.strictEqual(ERTS.groupLeader, leader);
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([ref, Type.boolean(true)]),
+      ]);
+    });
+
+    it("sets the group leader of another process and sends the caller true", () => {
+      const ref = ERTS.uniqueReference();
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+      assert.deepStrictEqual(
+        groupLeader(leader, process.pid, ref),
+        Type.atom("ok"),
+      );
+
+      assert.strictEqual(process.groupLeader, leader);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([ref, Type.boolean(true)]),
+      ]);
+    });
+
+    it("sends the caller badarg for a process that has ended", () => {
+      const ref = ERTS.uniqueReference();
+
+      assert.deepStrictEqual(
+        groupLeader(leader, neverSpawnedPid, ref),
+        Type.atom("ok"),
+      );
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([ref, Type.atom("badarg")]),
+      ]);
+    });
+
+    for (const [name, buildArgs] of [
+      [
+        "the group leader is not a PID",
+        (ref) => [Type.atom("abc"), ERTS.INIT_PID, ref],
+      ],
+      [
+        "the second argument is not a PID",
+        (ref) => [leader, Type.atom("abc"), ref],
+      ],
+      [
+        "the third argument is not a reference",
+        () => [leader, ERTS.INIT_PID, Type.atom("abc")],
+      ],
+      ["the process is of another node", (ref) => [leader, leader, ref]],
+      [
+        "the PID is of the local node from another creation",
+        (ref) => [leader, Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]), ref],
+      ],
+      [
+        "the reference is of another node",
+        () => [leader, ERTS.INIT_PID, Type.reference("a@host", 7, [1, 2, 3])],
+      ],
+    ]) {
+      it(`raises ArgumentError if ${name}`, () => {
+        assertBoxedError(
+          () => groupLeader(...buildArgs(ERTS.uniqueReference())),
+          "ArgumentError",
+          "argument error",
+        );
+
+        assert.deepStrictEqual(mailbox(), []);
+        assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+      });
+    }
+  });
+
   describe("list_to_integer/2", () => {
     const listToInteger = Erlang_Erts_Internal["list_to_integer/2"];
 
