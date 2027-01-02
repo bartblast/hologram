@@ -87,7 +87,9 @@ import WaitingCall from "./waiting_call.mjs";
 //    which drop the caller's frame the way the BEAM does. A function that catches errors itself
 //    mustn't push before a call that may raise in the same block, since its saved values would stay
 //    on the stack. It asks funEntry(), applyFunEntry() or applyEntry() for the entry block first,
-//    then either pushes and returns the entry, or, with null, makes the plain call.
+//    then either pushes and returns the entry, or, with null, makes the plain call. The same holds for
+//    a wait, which raises in code that can't wait: a function calls waitForMessage() first, then
+//    pushes, and returns what waitForMessage() gave.
 // 10. erlang:yield/0 and erlang:hibernate/0,3 can pause the process. Their entry blocks are
 //    Scheduler.yield, Scheduler.hibernateInPlace and Scheduler.hibernate, which compiled code returns
 //    like the entry block of a compiled function. Where blocks run but can't pause, the entry blocks of
@@ -4573,9 +4575,10 @@ export default class Scheduler {
   }
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)
-  // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
-  // and in a call from JS, which can't wait, and ends the receive then.
+  // to run when one arrives. The block returns what this returns, and pushes what it needs later only
+  // after this call (see 9 in the header). The receive cursor stays where it is, so the receive looks
+  // only at the messages that arrive from now on. Raises in the root process and in a call from JS,
+  // which can't wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout

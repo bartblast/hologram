@@ -108,15 +108,17 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   Returns the JS that makes the process wait for a message, and then goes on at the given label of
   the function in another block.
 
-  Raises `ArgumentError` when the wait is reached with different frame sizes.
+  A wait that isn't allowed raises before anything is pushed. Raises `ArgumentError` when the wait
+  is reached with different frame sizes.
   """
   @spec wait(Context.t(), pos_integer) :: {iodata, Context.t()}
   def wait(context, loop_label) do
     {saved, saved_context} = saved(context, "the receive")
     {label_js, message_js, new_context} = message_case(saved_context, saved, loop_label)
 
-    {[push_for_wait_js(saved), " return $.waitForMessage(#{label_js});\n", message_js],
-     new_context}
+    js = ["{", wait_js(saved, label_js), "}\n", message_js]
+
+    {js, new_context}
   end
 
   @doc """
@@ -124,8 +126,8 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   passes. With a message it goes on at the given label of the function in another block. When the
   timeout has passed, it goes on at the code that follows, also in another block.
 
-  A bad timeout raises before anything is pushed. Raises `ArgumentError` when the wait is reached
-  with different frame sizes.
+  A bad timeout and a wait that isn't allowed raise before anything is pushed. Raises
+  `ArgumentError` when the wait is reached with different frame sizes.
   """
   @spec wait_timeout(Context.t(), pos_integer, term) :: {iodata, Context.t()}
   def wait_timeout(context, loop_label, src) do
@@ -143,8 +145,8 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
 
     js = [
       "{const timeout = Interpreter.receiveTimeout(#{timeout});\n",
-      push_for_wait_js(saved),
-      " return $.waitForMessage(#{label_js}, timeout, #{timeout_label_js});}\n",
+      wait_js(saved, "#{label_js}, timeout, #{timeout_label_js}"),
+      "}\n",
       message_js,
       "\ncase #{timeout_label_js}:",
       restore_js(saved)
@@ -164,7 +166,17 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
     {label_js, ["case #{label_js}:", restore_js(saved), "\n", jump_js], new_context}
   end
 
-  defp push_for_wait_js(saved), do: ["S.push(", Enum.map(saved, &[&1, ", "]), "p);"]
+  # The wait comes before the push, since it raises in code that can't wait. What was pushed would stay
+  # on the stack when the function catches the error, and the scheduler would take the function there
+  # for a caller that catches errors. When the wait is over at once, it gives the timeout's label, whose
+  # case pops what was pushed.
+  defp wait_js(saved, args_js) do
+    [
+      "const next = $.waitForMessage(#{args_js}); S.push(",
+      Enum.map(saved, &[&1, ", "]),
+      "p); return next;"
+    ]
+  end
 
   # The y registers of the stack frame go on the process's stack, under the function itself (p) and
   # the label it goes on at after the call. That block starts at the case after the return, with the

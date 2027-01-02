@@ -170,7 +170,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                Interpreter.receiveRemove();
                X[0] = x0; return S.pop();
                case 5:
-               S.push(y0, y1, p); return $.waitForMessage(6);
+               {const next = $.waitForMessage(6); S.push(y0, y1, p); return next;}
                case 6:
                y1 = S.pop();
                y0 = S.pop();
@@ -187,7 +187,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       js = compile_pausable([{:allocate, 0, 0}, {:wait, {:f, 3}}])
 
       assert js =~
-               "case 2:\nS.push(p); return $.waitForMessage(4);\ncase 4:\n{label = 3; continue body;}\n"
+               "case 2:\n{const next = $.waitForMessage(4); S.push(p); return next;}\ncase 4:\n{label = 3; continue body;}\n"
     end
 
     test "wait writes the location first when it is set" do
@@ -195,7 +195,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       assert js =~
                ~s/\nInterpreter.setFrameLocation("m.erl", 4, 1);\n/ <>
-                 "S.push(p); return $.waitForMessage(4);\n"
+                 "{const next = $.waitForMessage(4); S.push(p); return next;}\n"
     end
 
     test "wait in a function with a try saves the handler too" do
@@ -211,7 +211,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         ])
 
       assert js =~
-               "S.push(handler, y0, p); return $.waitForMessage(6);\ncase 6:\n" <>
+               "{const next = $.waitForMessage(6); S.push(handler, y0, p); return next;}\ncase 6:\n" <>
                  "y0 = S.pop();\nhandler = S.pop();\n{label = 5; continue body;}\n"
     end
 
@@ -266,7 +266,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                normalize_newlines("""
                case 5:
                {const timeout = Interpreter.receiveTimeout(y1);
-               S.push(y0, y1, p); return $.waitForMessage(6, timeout, 7);}
+               const next = $.waitForMessage(6, timeout, 7); S.push(y0, y1, p); return next;}
                case 6:
                y1 = S.pop();
                y0 = S.pop();
@@ -294,7 +294,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                normalize_newlines("""
                case 4:
                {const timeout = Interpreter.receiveTimeout(c0);
-               S.push(p); return $.waitForMessage(5, timeout, 6);}
+               const next = $.waitForMessage(5, timeout, 6); S.push(p); return next;}
                case 5:
                {label = 4; continue body;}
                case 6:
@@ -316,7 +316,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         assert js =~
                  normalize_newlines("""
                  {const timeout = Interpreter.receiveTimeout(x0);
-                 S.push(y0, x0, p); return $.waitForMessage(5, timeout, 6);}
+                 const next = $.waitForMessage(5, timeout, 6); S.push(y0, x0, p); return next;}
                  case 5:
                  x0 = S.pop();
                  y0 = S.pop();
@@ -343,7 +343,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         ])
 
       assert js =~
-               "S.push(handler, y0, p); return $.waitForMessage(6, timeout, 7);}\ncase 6:\n" <>
+               "const next = $.waitForMessage(6, timeout, 7); S.push(handler, y0, p); return next;}\ncase 6:\n" <>
                  "y0 = S.pop();\nhandler = S.pop();\n{label = 5; continue body;}\ncase 7:\n" <>
                  "y0 = S.pop();\nhandler = S.pop();\n"
 
@@ -683,6 +683,80 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                       "or to a function that can't wait, like DB.transaction/2."
                 }}
              ]
+    end
+
+    # Only on the client, since on the BEAM any code can wait. Each function counts its runs and exits
+    # when there are too many, so that one that runs again and again fails the test instead of hanging it.
+    # fail/1 has a receive so that its call is a split one.
+    test "a wait that isn't allowed leaves nothing on the stack of a function that catches errors",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_no_wait).
+      -export([run/1, run/2]).
+      run(Name) -> run(Name, none).
+      run(Name, Arg) ->
+        erase(runs),
+        R = receives_test_js:call(fun() -> X = call(Name, Arg), {after_call, X} end),
+        {R, Arg, get(runs)}.
+      call(in_try, _) -> in_try({a, b});
+      call(in_try_timeout, Timeout) -> in_try_timeout({a, b}, Timeout);
+      call(after_try, _) -> try after_try({a, b}) catch error:_ -> caught_outside end;
+      call(after_try_timeout, Timeout) ->
+        try after_try_timeout({a, b}, Timeout) catch error:_ -> caught_outside end.
+      in_try(A) ->
+        count(),
+        R = try receive go -> ok end catch error:_ -> caught end,
+        {R, A}.
+      in_try_timeout(A, Timeout) ->
+        count(),
+        R = try receive go -> ok after Timeout -> late end catch error:_ -> caught end,
+        {R, A}.
+      after_try(A) ->
+        count(),
+        R = try [fail(A)] catch throw:T -> T end,
+        receive go -> ok end,
+        {R, A}.
+      after_try_timeout(A, Timeout) ->
+        count(),
+        R = try [fail(A)] catch throw:T -> T end,
+        receive go -> ok after Timeout -> late end,
+        {R, A}.
+      fail(A) -> receive never -> ok after 0 -> throw({thrown, A}) end.
+      count() ->
+        N = case get(runs) of undefined -> 1; M -> M + 1 end,
+        put(runs, N),
+        case N > 5 of true -> exit({too_many_runs, N}); false -> ok end.
+      """
+
+      setup_js = """
+      Interpreter.defineErlangFunction("receives_test_js", "call", 1, (fun) =>
+        Interpreter.callAnonymousFunctionSync(fun, [], "a test place"),
+      );
+      """
+
+      calls = [
+        run: [:in_try],
+        run: [:in_try_timeout, 0],
+        run: [:in_try_timeout, 50],
+        run: [:after_try],
+        run: [:after_try_timeout, 0],
+        run: [:after_try_timeout, 50]
+      ]
+
+      for pausable <- [:listed, :all] do
+        assert run_js(compile_erlang(source), calls, tmp_dir,
+                 setup_js: setup_js,
+                 ported: [{:receives_test_js, :call, 1}],
+                 pausable: pausable
+               ) == [
+                 {:ok, {{:after_call, {:caught, {:a, :b}}}, :none, 1}},
+                 {:ok, {{:after_call, {:late, {:a, :b}}}, 0, 1}},
+                 {:ok, {{:after_call, {:caught, {:a, :b}}}, 50, 1}},
+                 {:ok, {{:after_call, :caught_outside}, :none, 1}},
+                 {:ok, {{:after_call, {{:thrown, {:a, :b}}, {:a, :b}}}, 0, 1}},
+                 {:ok, {{:after_call, :caught_outside}, 50, 1}}
+               ]
+      end
     end
   end
 

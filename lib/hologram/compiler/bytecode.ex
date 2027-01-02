@@ -106,11 +106,12 @@ defmodule Hologram.Compiler.Bytecode do
   target that can't pause, the label the function goes on at. A tail call of this kind returns
   what `$.callFunLast`, `$.applyFunLast` or `$.applyLast` returns.
 
-  A receive with no matching message pushes the y registers and `p`, and returns
-  `$.waitForMessage(label)` with the label of the case that goes back to the receive when a message
-  arrives. A receive with a timeout returns `$.waitForMessage(label, timeout, timeoutLabel)`, with
-  the label of the case to go on at when the timeout passes. It reads the timeout before it pushes
-  anything, since a bad one raises.
+  A receive with no matching message calls `$.waitForMessage(label)` with the label of the case that
+  goes back to the receive when a message arrives. Then it pushes the y registers and `p`, and
+  returns the result of that call. A receive with a timeout calls
+  `$.waitForMessage(label, timeout, timeoutLabel)`, with the label of the case to go on at when the
+  timeout passes. Nothing is pushed before the call, since a bad timeout raises, and so does a wait
+  in code that can't wait.
 
   A function with a `try` or a `catch` also saves `handler`, the label of its innermost active
   handler, under the y registers. When it has a split call, `p` is marked with `catches`, so the

@@ -97,7 +97,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       assert js =~ ~s'Erlang["send/2"](x0, x1)'
       assert js =~ "Interpreter.receivePeek()"
-      assert js =~ "return $.waitForMessage("
+      assert js =~ "const next = $.waitForMessage("
     end
   end
 
