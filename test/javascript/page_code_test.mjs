@@ -548,22 +548,22 @@ describe("PageCode", () => {
         delete globalThis.Hologram._loadedScripts;
       });
 
-      it("names the URL the browser couldn't fetch", () => {
+      it("names the URL the browser couldn't load", () => {
         addBundleScript();
         globalThis.Hologram._failedScripts = [otherUrl, bundleUrl];
 
         assertRaises(
-          `Failed to load the data model bundle: the browser couldn't fetch ${bundleUrl}`,
+          `Failed to load the data model bundle: the browser couldn't load ${bundleUrl}`,
         );
       });
 
-      it("names the script that ran without defining the data model", () => {
+      it("names the script that loaded but didn't define the data model", () => {
         addBundleScript();
         globalThis.Hologram._failedScripts = [otherUrl];
         globalThis.Hologram._loadedScripts = [otherUrl, bundleUrl];
 
         assertRaises(
-          `Failed to load the data model bundle: ${bundleUrl} ran without defining the data model`,
+          `Failed to load the data model bundle: ${bundleUrl} loaded but didn't define the data model`,
         );
       });
 
@@ -580,7 +580,7 @@ describe("PageCode", () => {
         globalThis.Hologram._failedScripts = ["http://[", bundleUrl];
 
         assertRaises(
-          `Failed to load the data model bundle: the browser couldn't fetch ${bundleUrl}`,
+          `Failed to load the data model bundle: the browser couldn't load ${bundleUrl}`,
         );
       });
 
@@ -615,7 +615,7 @@ describe("PageCode", () => {
         globalThis.Hologram._loadedScripts = loadedScripts;
 
         assertRaises(
-          `Failed to load the data model bundle: the browser couldn't fetch ${bundleUrl}`,
+          `Failed to load the data model bundle: the browser couldn't load ${bundleUrl}`,
         );
 
         assert.equal(globalThis.Hologram._failedScripts, failedScripts);

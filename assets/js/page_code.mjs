@@ -71,9 +71,9 @@ export default class PageCode {
   // runtime set the constants itself, which a build without a data layer does, to null.
   //
   // The document's async scripts hold back its load event, so a bundle that is not in when the
-  // document has loaded never came: it could not be fetched, it ran without leaving its function, or
-  // the document names none. Rejected then with which of these it was, as far as the document tells
-  // (see #dataModelFailure), rather than leaving the boot waiting in silence.
+  // document has loaded never came: the browser could not load it, it loaded without leaving its
+  // function, or the document names none. Rejected then with which of these it was, as far as the
+  // document tells (see #dataModelFailure), rather than leaving the boot waiting in silence.
   static defineDataModel() {
     if (globalThis.Hologram.sync !== undefined) {
       return Promise.resolve();
@@ -313,7 +313,8 @@ export default class PageCode {
   // document to tell it.
   //
   // It is read from what the shell recorded (see Hologram.UI.Runtime), which is only read here, as
-  // InitialScripts.track() replays it later.
+  // InitialScripts.track() replays it later. A script also fails when the browser fetched it but
+  // refused it, like one with a wrong MIME type, and one with a syntax error loads but never runs.
   static #dataModelFailure() {
     if (globalThis.document === undefined) {
       return null;
@@ -325,13 +326,13 @@ export default class PageCode {
     const failedUrl = failedScripts?.find($.#isDataModelBundleUrl);
 
     if (failedUrl !== undefined) {
-      return `the browser couldn't fetch ${failedUrl}`;
+      return `the browser couldn't load ${failedUrl}`;
     }
 
     const loadedUrl = loadedScripts?.find($.#isDataModelBundleUrl);
 
     if (loadedUrl !== undefined) {
-      return `${loadedUrl} ran without defining the data model`;
+      return `${loadedUrl} loaded but didn't define the data model`;
     }
 
     const hasScript = Array.from(document.querySelectorAll("script[src]")).some(
