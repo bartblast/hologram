@@ -623,8 +623,14 @@ describe("ActionScheduler", () => {
     });
 
     describe("given the process that dispatched the action", () => {
+      const pageLeftMessage =
+        "Hologram: dropped an action from a process whose page has been left, and won't report its later ones:";
+
       const unlinkedMessage =
         "Hologram: a process keeps running and dispatched an action after its page has been left, since it isn't linked to a component of the page in a way that pauses it. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:";
+
+      const userChangedMessage =
+        "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:";
 
       const spawn = () => {
         const process = Scheduler.spawn(
@@ -687,19 +693,43 @@ describe("ActionScheduler", () => {
         ]);
       });
 
-      it("warns also when the logged-in user changed", () => {
+      it("warns for an unlinked process when no component of the page has a process", () => {
+        ComponentProcesses.reset();
+        leavePage();
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          unlinkedMessage,
+          ":action_1",
+        );
+      });
+
+      it("warns only about the dropped action when the logged-in user changed", () => {
         leavePage();
         sinon.stub(PageUser, "actorKeyChanges").returns(1);
 
         ActionScheduler.dispatchFromProcess(action1, origin, process);
 
-        assert.deepStrictEqual(warnStub.args, [
-          [unlinkedMessage, ":action_1"],
-          [
-            "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:",
-            ":action_1",
-          ],
-        ]);
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          userChangedMessage,
+          ":action_1",
+        );
+      });
+
+      it("warns only about the dropped action when the left page can't be restored", () => {
+        leavePage();
+        restorableSnapshotsStub.returns([]);
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          pageLeftMessage,
+          ":action_1",
+        );
       });
 
       it("doesn't warn for a process linked to a component of the page", () => {
@@ -725,17 +755,42 @@ describe("ActionScheduler", () => {
         );
       });
 
-      it("doesn't warn for a linked process that shuts down after the page's processes have ended", () => {
+      it("warns only about the dropped action of a linked process that shuts down after the logged-in user changed", () => {
         process.parent = resident.pid;
         Scheduler.setTrapExit(process, true);
         Scheduler.link(resident, process);
         leavePage();
+        sinon.stub(PageUser, "actorKeyChanges").returns(1);
         ComponentProcesses.retireAll();
 
         ActionScheduler.dispatchFromProcess(action1, origin, process);
 
         assert.isNull(process.exitReason);
-        sinon.assert.notCalled(warnStub);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          userChangedMessage,
+          ":action_1",
+        );
+      });
+
+      it("warns only about the dropped action of a linked process that shuts down after its page can't be restored any more", () => {
+        process.parent = resident.pid;
+        Scheduler.setTrapExit(process, true);
+        Scheduler.link(resident, process);
+        leavePage();
+        restorableSnapshotsStub.returns([]);
+        ComponentProcesses.retireLeftPages(1);
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        assert.isNull(process.exitReason);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          pageLeftMessage,
+          ":action_1",
+        );
       });
 
       it("doesn't warn when the page is there, never left or restored", () => {

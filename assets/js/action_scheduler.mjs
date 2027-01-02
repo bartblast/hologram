@@ -70,8 +70,8 @@ export default class ActionScheduler {
   //
   // The process is the spawned one whose own code dispatched the action, or null when there is none, as
   // for an action's code and for a callback JavaScript calls. On a left page such a process most likely
-  // runs because no link to a component pauses it, which gets a warning of its own, whatever happens to
-  // the action (see ActionRunner.warnUnlessLinked).
+  // runs because no link to a component pauses it, which gets a warning of its own when the action is kept
+  // (see ActionRunner.warnUnlessLinked). A dropped action has only the warning that says so.
   static dispatchFromProcess(action, origin, process = null) {
     const {actorKeyChanges} = origin;
     const latestEpoch = PageEpochs.latest();
@@ -82,10 +82,6 @@ export default class ActionScheduler {
 
     const isLeft = PageEpochs.isLeft(epoch);
 
-    if (isLeft && process !== null) {
-      ActionRunner.warnUnlessLinked(action, epoch, process);
-    }
-
     if (!PageUser.isCurrent(origin.epoch, actorKeyChanges, true)) {
       ActionRunner.warnUserChanged(action, origin);
       return;
@@ -94,6 +90,10 @@ export default class ActionScheduler {
     if (isLeft && BackForward.restorableSnapshots(epoch).length === 0) {
       ActionRunner.warnLeft(action, origin);
       return;
+    }
+
+    if (isLeft && process !== null) {
+      ActionRunner.warnUnlessLinked(action, epoch, process);
     }
 
     PendingActions.add(epoch, action, actorKeyChanges, 0, true, null, origin);

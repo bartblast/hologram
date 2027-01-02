@@ -68,17 +68,6 @@ export default class ComponentProcesses {
     ERTS.scheduler.holdResidents(held);
   }
 
-  // Whether any component of the page of the given epoch has a live process. One that was taken away from
-  // its component during an action doesn't count, since it ends with that action.
-  static hasLive(epoch) {
-    const entries = $.#pages.get(PendingActions.list(epoch))?.entries;
-
-    return (
-      entries !== undefined &&
-      [...entries.values()].some(({process}) => process.exitReason === null)
-    );
-  }
-
   // Whether the process is linked to a component of the page of the given epoch in the way that pauses it
   // while the page is left (see Scheduler.isLinkedToAny).
   static isLinked(epoch, process) {

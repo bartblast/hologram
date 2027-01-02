@@ -444,15 +444,16 @@ export default class ActionRunner {
   // Says that the process, which dispatched the action after its page, the one of the given epoch, was
   // left, runs on because it isn't linked to a component of the page in the way that pauses it. Only once
   // for each process, since it can go on dispatching actions for as long as it runs. Says nothing when the
-  // process is linked that way: it goes on only for an action that is under way then. Says nothing either
-  // once the page's component processes have ended, since a linked process that traps exits outlives them
-  // for its shutdown, with its link gone.
+  // process is linked that way: it goes on only for an action that is under way then.
+  //
+  // Called only for an action that is kept. The component processes of a page end for good when the user
+  // changed or no snapshot can restore the page, which drops the action. So a linked process that traps
+  // exits, which outlives them for its shutdown with its link gone, isn't told that it has no link.
   // Deps: [:maps.get/2]
   static warnUnlessLinked(action, epoch, process) {
-    // Checked first, since the other checks go over the page's processes.
+    // Checked first, since the other check goes over all the page's processes.
     if (
       $.#warnedProcesses.has(process) ||
-      !ComponentProcesses.hasLive(epoch) ||
       ComponentProcesses.isLinked(epoch, process)
     ) {
       return;
