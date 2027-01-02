@@ -42,37 +42,36 @@ defmodule Hologram.Regex.ParityTest do
     data_paths = [names_path, unicode_data_path]
     output = run_client(@patterns_path, data_paths)
 
-    # An entry is [source, options] or [source, options, subjects], see parse.mjs
-    {patterns, subjects} =
+    # An entry is [source, options], [source, options, subjects] or
+    # [source, options, subjects, run_options], see parse.mjs
+    entries =
       @patterns_path
       |> File.read!()
       |> Jason.decode!()
       |> Enum.map(fn [source, options | rest] ->
-        {{source, options}, List.first(rest, [])}
+        {{source, options}, Enum.at(rest, 0, []), Enum.at(rest, 1, %{})}
       end)
-      |> Enum.unzip()
 
     client_results = decode_client_results(output)
 
-    assert length(client_results) == length(patterns), output
+    assert length(client_results) == length(entries), output
 
     # The zip below would drop the subjects that have no result
-    for {pattern, subjects, %{"ast" => _ast} = client_result} <-
-          Enum.zip([patterns, subjects, client_results]) do
+    for {{pattern, subjects, _run_options}, %{"ast" => _ast} = client_result} <-
+          Enum.zip(entries, client_results) do
       assert %{"matches" => client_matches} = client_result
       assert length(client_matches) == length(subjects), inspect(pattern)
     end
 
     results =
-      Enum.zip_with(patterns, client_results, fn pattern, client_result ->
-        {pattern, server_result(pattern), client_result}
-      end)
+      for {{pattern, _subjects, _run_options}, client_result} <- Enum.zip(entries, client_results),
+          do: {pattern, server_result(pattern), client_result}
 
     matches =
-      for {pattern, subjects, %{"matches" => client_matches}} <-
-            Enum.zip([patterns, subjects, client_results]),
+      for {{pattern, subjects, run_options}, %{"matches" => client_matches}} <-
+            Enum.zip(entries, client_results),
           {subject, client_match} <- Enum.zip(subjects, client_matches),
-          do: {pattern, subject, client_match}
+          do: {pattern, run_options, subject, client_match}
 
     [data_paths: data_paths, matches: matches, results: results]
   end
@@ -202,23 +201,29 @@ defmodule Hologram.Regex.ParityTest do
     output
   end
 
+  defp run_options(options) do
+    Enum.map(options, fn {"match_limit", limit} -> {:match_limit, limit} end)
+  end
+
   defp server_compile({source, options}) do
     source
     |> binary(options)
     |> :re.compile(compile_options(options))
   end
 
-  # The match in the form parse.mjs prints. A pattern the server rejects has no match to compare.
-  defp server_match({_source, options} = pattern, subject) do
+  # The match in the form parse.mjs prints, with the limit's name when matching reached a limit.
+  # A pattern the server rejects has no match to compare.
+  defp server_match({_source, options} = pattern, run_options, subject) do
     with {:ok, compiled} <- server_compile(pattern) do
       result =
         subject
         |> binary(options)
-        |> :re.run(compiled)
+        |> :re.run(compiled, [:report_errors | run_options(run_options)])
 
       case result do
         {:match, spans} -> Enum.map(spans, &Tuple.to_list/1)
         :nomatch -> nil
+        {:error, limit} when is_atom(limit) -> Atom.to_string(limit)
       end
     end
   end
@@ -279,10 +284,10 @@ defmodule Hologram.Regex.ParityTest do
 
   test "the client's engine matches each subject like the server", %{matches: matches} do
     differences =
-      for {pattern, subject, client_match} <- matches,
-          server_match <- [server_match(pattern, subject)],
+      for {pattern, run_options, subject, client_match} <- matches,
+          server_match <- [server_match(pattern, run_options, subject)],
           drop_trailing_unset_groups(client_match) != drop_trailing_unset_groups(server_match),
-          do: {pattern, subject, server_match, client_match}
+          do: {pattern, run_options, subject, server_match, client_match}
 
     assert differences == []
   end
