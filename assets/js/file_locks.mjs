@@ -18,6 +18,24 @@ export default class FileLocks {
   // that resolves when it's done. A worker has its own set, as calls in different threads have no order.
   static pending = new Set();
 
+  // Gives the same name for all the names that can lead to one file. Safari on macOS ignores case and how a
+  // letter is composed, as macOS does. The locks fold both in every browser, as the only harm is that a few
+  // changes wait for no reason. Either can be left out, for who knows what the device does.
+  //
+  // Without the lowercase "ẞ" differs from "ß", and without the NFD before the uppercase the order of the
+  // combining marks can matter. No known letter needs the NFD after it, which only makes sure that the
+  // result is decomposed.
+  static foldName(name, {foldCase = true, foldComposition = true} = {}) {
+    const decompose = (text) =>
+      foldComposition ? text.normalize("NFD") : text;
+
+    if (!foldCase) {
+      return decompose(name);
+    }
+
+    return decompose(decompose(name.toLowerCase()).toUpperCase());
+  }
+
   // Runs an operation with the locks of the paths, and gives its result:
   //
   //   - exclusive: what the operation changes, like a file that it writes or deletes
@@ -77,17 +95,6 @@ export default class FileLocks {
     }
   }
 
-  // Gives the same name for all the names that can lead to one file. Safari ignores case and how a letter is
-  // composed, as macOS does. It's done in every browser, as the only harm is that a few changes wait for
-  // no reason.
-  //
-  // Without the lowercase "ẞ" differs from "ß", and without the NFD before the uppercase the order of the
-  // combining marks can matter. No known letter needs the NFD after it, which only makes sure that the
-  // result is decomposed.
-  static #foldName(name) {
-    return name.toLowerCase().normalize("NFD").toUpperCase().normalize("NFD");
-  }
-
   // Tells whether a run with the locks has to wait for an earlier one with the claims.
   static #isConflict(locks, claims) {
     return locks.some(
@@ -120,7 +127,7 @@ export default class FileLocks {
     // Gives the name of the path's own lock.
     const addPath = (path, mode) =>
       path.reduce((parent, name, index) => {
-        const lockName = $.#lockName(`${parent}/${$.#foldName(name)}`);
+        const lockName = $.#lockName(`${parent}/${$.foldName(name)}`);
         add(lockName, index === path.length - 1 ? mode : "shared");
 
         return lockName;

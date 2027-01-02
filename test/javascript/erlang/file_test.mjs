@@ -1294,7 +1294,8 @@ describe("Erlang_File", () => {
         time,
         Type.integer(mode),
         Type.integer(1),
-        ...Array(5).fill(Type.integer(0)),
+        ...Array(3).fill(Type.integer(0)),
+        ...Array(2).fill(Type.integer(1000)),
       ]);
 
     const dateTime = (date) =>

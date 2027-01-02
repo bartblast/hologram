@@ -21,11 +21,16 @@ const CHUNK_SIZE = 65_536;
 // there too, the one the file has now, in whole seconds. With allowBackslash, a name can have a
 // backslash, as in Firefox and Safari.
 //
+// With foldCase, names that differ only in case are one entry, and with foldComposition, names that differ
+// only in how their letters are composed. Safari on macOS does both. An entry keeps the name it was made with.
+//
 // With droppableLocks, the locks are the stand-in's own, and dropLocks() takes them away from the page, as
 // Safari does (see lockManager()).
 export function installOpfs({
   allowBackslash = false,
   droppableLocks = false,
+  foldCase = false,
+  foldComposition = false,
   holdCommits = false,
   readReplacedFiles = false,
 } = {}) {
@@ -39,10 +44,35 @@ export function installOpfs({
   // The paths of the files that have an open writable, one for each writable.
   const openPaths = [];
 
+  const foldName = (name) => {
+    const decompose = (text) =>
+      foldComposition ? text.normalize("NFD") : text;
+
+    if (!foldCase) {
+      return decompose(name);
+    }
+
+    // Before the uppercasing too, as that makes a letter of some combining marks, which then keep their place.
+    return decompose(decompose(name.toLowerCase()).toUpperCase());
+  };
+
+  // Gives the name that the entry was made with, or the given one when there's no such entry.
+  const storedName = (entries, name) => {
+    if (entries.has(name) || !(foldCase || foldComposition)) {
+      return name;
+    }
+
+    const folded = foldName(name);
+
+    return (
+      Array.from(entries.keys()).find((key) => foldName(key) === folded) ?? name
+    );
+  };
+
   // Gives the entries of the directory at the path, which is a list of names.
   const entriesAt = (path) =>
     path.reduce((entries, name) => {
-      const entry = entries.get(name);
+      const entry = entries.get(storedName(entries, name));
 
       if (entry === undefined) {
         throw notFoundError();
@@ -57,8 +87,9 @@ export function installOpfs({
 
   // Gives the File at the path. What the test put there as a string or a byte array is made a File
   // first, so that the file keeps its modification time between two calls.
-  const fileAt = (directoryPath, name) => {
+  const fileAt = (directoryPath, givenName) => {
     const entries = entriesAt(directoryPath);
+    const name = storedName(entries, givenName);
     const entry = entries.get(name);
 
     if (entry === undefined) {
@@ -150,7 +181,8 @@ export function installOpfs({
     if (readReplacedFiles) {
       Object.defineProperty(file, "lastModified", {
         get: () => {
-          const entry = entriesAt(directoryPath).get(name);
+          const entries = entriesAt(directoryPath);
+          const entry = entries.get(storedName(entries, name));
           const isFile = entry !== undefined && !(entry instanceof Map);
           const {lastModified} = isFile ? fileAt(directoryPath, name) : stored;
 
@@ -220,8 +252,10 @@ export function installOpfs({
           const commit = () => {
             release();
 
-            entriesAt(directoryPath).set(
-              name,
+            const entries = entriesAt(directoryPath);
+
+            entries.set(
+              storedName(entries, name),
               isChanged ? new NodeFile([content], name) : stored,
             );
 
@@ -294,8 +328,9 @@ export function installOpfs({
 
   const directoryHandle = (path) => ({
     getDirectoryHandle: async (name, {create = false} = {}) => {
-      const entryName = checkName(name, allowBackslash);
+      const checkedName = checkName(name, allowBackslash);
       const entries = entriesAt(path);
+      const entryName = storedName(entries, checkedName);
 
       if (create && !entries.has(entryName)) {
         entries.set(entryName, new Map());
@@ -307,8 +342,9 @@ export function installOpfs({
       return directoryHandle(entryPath);
     },
     getFileHandle: async (name, {create = false} = {}) => {
-      const entryName = checkName(name, allowBackslash);
+      const checkedName = checkName(name, allowBackslash);
       const entries = entriesAt(path);
+      const entryName = storedName(entries, checkedName);
 
       if (create && !entries.has(entryName)) {
         entries.set(entryName, new NodeFile([], entryName));
@@ -323,8 +359,9 @@ export function installOpfs({
       yield* Array.from(entriesAt(path).keys());
     },
     removeEntry: async (name, {recursive = false} = {}) => {
-      const entryName = checkName(name, allowBackslash);
+      const checkedName = checkName(name, allowBackslash);
       const entries = entriesAt(path);
+      const entryName = storedName(entries, checkedName);
       const entry = entries.get(entryName);
       const entryPath = [...path, entryName];
 
@@ -335,7 +372,11 @@ export function installOpfs({
       // The entry is the file of an open writable, or a directory around one.
       if (
         openPaths.some((openPath) =>
-          entryPath.every((component, index) => component === openPath[index]),
+          entryPath.every(
+            (component, index) =>
+              openPath[index] !== undefined &&
+              foldName(component) === foldName(openPath[index]),
+          ),
         )
       ) {
         throw new DOMException(

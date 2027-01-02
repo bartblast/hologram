@@ -9664,7 +9664,7 @@ defmodule Hologram.CompilerTest do
         |> build_file_system_js()
         |> script_bundle_sources("/js/file_", opts)
 
-      assert sources == ["file_locks.mjs", "file_system.mjs"]
+      assert sources == ["file_info_store.mjs", "file_locks.mjs", "file_system.mjs"]
     end
   end
 

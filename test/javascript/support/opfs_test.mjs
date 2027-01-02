@@ -147,6 +147,64 @@ describe("installOpfs()", () => {
       assert.deepStrictEqual(await namesIn(root), ["\u{FFFD}"]);
     });
 
+    const spellings = [
+      ["nothing", {}, []],
+      ["case with foldCase", {foldCase: true}, ["\u00E9"]],
+      [
+        "composition with foldComposition",
+        {foldComposition: true},
+        ["E\u0301"],
+      ],
+      [
+        "case and composition with both",
+        {foldCase: true, foldComposition: true},
+        ["\u00E9", "E\u0301", "e\u0301"],
+      ],
+    ];
+
+    for (const [label, opts, sameNames] of spellings) {
+      it(`ignore ${label} in names`, async () => {
+        await install(opts);
+        const dir = await root.getDirectoryHandle("\u00C9", {create: true});
+        await dir.getFileHandle("\u00C9", {create: true});
+
+        for (const name of ["\u00E9", "E\u0301", "e\u0301"]) {
+          if (sameNames.includes(name)) {
+            const sameDir = await root.getDirectoryHandle(name, {create: true});
+            await sameDir.getFileHandle(name, {create: true});
+          } else {
+            await assertFails(root.getDirectoryHandle(name), "NotFoundError");
+            await assertFails(dir.getFileHandle(name), "NotFoundError");
+          }
+        }
+
+        assert.deepStrictEqual(await namesIn(root), ["\u00C9"]);
+        assert.deepStrictEqual(await namesIn(dir), ["\u00C9"]);
+      });
+    }
+
+    it("ignore the order of combining marks with case and composition", async () => {
+      await install({foldCase: true, foldComposition: true});
+      await root.getDirectoryHandle("\u03B1\u0345\u0301", {create: true});
+
+      await root.getDirectoryHandle("\u03B1\u0301\u0345");
+    });
+
+    it("find an entry that was made again in another spelling", async () => {
+      await install({foldCase: true});
+      const handle = await root.getFileHandle("a", {create: true});
+      await root.removeEntry("A");
+      await root.getFileHandle("A", {create: true});
+
+      const writable = await handle.createWritable();
+      await assertFails(root.removeEntry("a"), "NoModificationAllowedError");
+      await writable.write("abc");
+      await writable.close();
+
+      assert.deepStrictEqual(await namesIn(root), ["A"]);
+      assert.equal(await read("a"), "abc");
+    });
+
     it("fail once what they are for is gone", async () => {
       const dir = await root.getDirectoryHandle("dir", {create: true});
       const file = await dir.getFileHandle("a", {create: true});

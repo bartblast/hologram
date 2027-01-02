@@ -142,6 +142,68 @@ describe("FileLocks", () => {
     restore("storage", originalStorage);
   });
 
+  describe("foldName()", () => {
+    const UPPER = "\u00C9";
+    const LOWER = "\u00E9";
+    const UPPER_DECOMPOSED = "E\u0301";
+    const LOWER_DECOMPOSED = "e\u0301";
+
+    const mixes = [
+      [
+        "case and composition by default",
+        undefined,
+        [[UPPER, LOWER, UPPER_DECOMPOSED, LOWER_DECOMPOSED]],
+      ],
+      [
+        "case only",
+        {foldComposition: false},
+        [
+          [UPPER, LOWER],
+          [UPPER_DECOMPOSED, LOWER_DECOMPOSED],
+        ],
+      ],
+      [
+        "composition only",
+        {foldCase: false},
+        [
+          [UPPER, UPPER_DECOMPOSED],
+          [LOWER, LOWER_DECOMPOSED],
+        ],
+      ],
+      [
+        "nothing",
+        {foldCase: false, foldComposition: false},
+        [[UPPER], [LOWER], [UPPER_DECOMPOSED], [LOWER_DECOMPOSED]],
+      ],
+    ];
+
+    for (const [label, opts, groups] of mixes) {
+      it(`folds ${label}`, () => {
+        const folded = groups.map(
+          (names) =>
+            new Set(names.map((name) => FileLocks.foldName(name, opts))),
+        );
+
+        // One name for each group, and no two groups with the same one.
+        assert.isTrue(folded.every((names) => names.size === 1));
+
+        assert.equal(
+          new Set(folded.flatMap((names) => [...names])).size,
+          groups.length,
+        );
+      });
+    }
+
+    it("leaves a name as it is when nothing is folded", () => {
+      const name = "aB\u00E9e\u0301\u00DF";
+
+      assert.equal(
+        FileLocks.foldName(name, {foldCase: false, foldComposition: false}),
+        name,
+      );
+    });
+  });
+
   describe("requests", () => {
     it("asks for each lock while it has the ones before it", async () => {
       await FileLocks.run({exclusive: [["dir", "a.txt"]]}, async () => {

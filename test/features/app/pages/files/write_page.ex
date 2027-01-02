@@ -32,6 +32,7 @@ defmodule HologramFeatureTests.Files.WritePage do
       <button $click="delete_file"> Delete file </button>
       <button $click="delete_folder"> Delete folder </button>
       <button $click="delete_tree"> Delete tree </button>
+      <button $click="get_time"> Get time </button>
       <button $click="list_folder"> List folder </button>
       <button $click="make_folders"> Make folders </button>
       <button $click="read_file"> Read file </button>
@@ -71,6 +72,15 @@ defmodule HologramFeatureTests.Files.WritePage do
       end
 
     put_result(component, :delete_tree, result)
+  end
+
+  def action(:get_time, _params, component) do
+    result =
+      with {:ok, stat} <- File.stat(component.state.path, time: :posix) do
+        {:ok, stat.mtime}
+      end
+
+    put_result(component, :get_time, result)
   end
 
   def action(:list_folder, _params, component) do

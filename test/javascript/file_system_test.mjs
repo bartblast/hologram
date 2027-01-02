@@ -3,6 +3,11 @@
 import {File} from "node:buffer";
 import {gunzipSync} from "node:zlib";
 
+// Imported by path and installed by hand, for the reasons durability_test.mjs gives.
+import FDBFactory from "../../assets/node_modules/fake-indexeddb/build/esm/FDBFactory.js";
+import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBKeyRange.js";
+import FDBObjectStore from "../../assets/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js";
+
 import {
   assert,
   callFromAnotherTab,
@@ -10,11 +15,13 @@ import {
   droppedFile,
   droppedFolder,
   installOpfs,
+  sinon,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import FileInfoStore from "../../assets/js/file_info_store.mjs";
 import FileLocks from "../../assets/js/file_locks.mjs";
 import FileSystem from "../../assets/js/file_system.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -25,13 +32,24 @@ describe("FileSystem", () => {
   const DROPS = "/$hologram/drops";
   const FILES = "/$hologram/files";
 
-  let opfs, originalLocks, originalStorage;
+  let opfs, originalIndexedDB, originalKeyRange, originalLocks, originalStorage;
 
   const error = (reason) => Type.tuple([Type.atom("error"), Type.atom(reason)]);
   const ok = (value) => Type.tuple([Type.atom("ok"), value]);
 
   const charlists = (names) =>
     Type.list(names.map((name) => Type.charlist(name)));
+
+  const setGlobal = (name, value) =>
+    Object.defineProperty(globalThis, name, {configurable: true, value});
+
+  const restoreGlobal = (name, original) => {
+    if (original) {
+      Object.defineProperty(globalThis, name, original);
+    } else {
+      delete globalThis[name];
+    }
+  };
 
   const setStorage = (storage) =>
     Object.defineProperty(navigator, "storage", {
@@ -61,6 +79,39 @@ describe("FileSystem", () => {
       value: locks,
     });
 
+  const ENTRY_1 = {
+    changedAt: Date.UTC(2026, 0, 2, 3, 4, 6, 999),
+    modifiedAt: Date.UTC(2026, 0, 2, 3, 4, 5, 999),
+  };
+
+  const ENTRY_2 = {
+    changedAt: Date.UTC(2026, 5, 6, 7, 8, 10),
+    modifiedAt: Date.UTC(2026, 5, 6, 7, 8, 9),
+  };
+
+  const putEntry = async (names, entry) => {
+    const store = await FileInfoStore.open();
+    await store.update(names, () => entry);
+  };
+
+  const clearEntry = async (names) => {
+    const store = await FileInfoStore.open();
+    await store.clear(names);
+  };
+
+  const getEntry = async (names) => {
+    const store = await FileInfoStore.open();
+
+    return store.get(names);
+  };
+
+  const deleteDatabase = () =>
+    new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase("hologram_file_info");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = resolve;
+    });
+
   // What a browser can lack, with the functions that take it away.
   const missingFeatures = [
     ["OPFS", () => setStorage({})],
@@ -88,6 +139,17 @@ describe("FileSystem", () => {
     );
   };
 
+  // Puts the page away for the Back button, and shows it again a bit later.
+  const leaveAndReturn = () => {
+    const dispatch = (type) =>
+      window.dispatchEvent(
+        Object.assign(new window.Event(type), {persisted: true}),
+      );
+
+    dispatch("pagehide");
+    setImmediate(() => setImmediate(() => dispatch("pageshow")));
+  };
+
   // Makes the files of OPFS the ones that the function gives for a handle of the stand-in.
   const wrapFiles = (wrap) => {
     const wrapDirectory = (directory) => ({
@@ -105,7 +167,28 @@ describe("FileSystem", () => {
     });
   };
 
+  before(() => {
+    originalIndexedDB = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "indexedDB",
+    );
+
+    originalKeyRange = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "IDBKeyRange",
+    );
+  });
+
+  after(() => {
+    restoreGlobal("indexedDB", originalIndexedDB);
+    restoreGlobal("IDBKeyRange", originalKeyRange);
+  });
+
   beforeEach(() => {
+    // Each test has databases of its own.
+    setGlobal("indexedDB", new FDBFactory());
+    setGlobal("IDBKeyRange", FDBKeyRange);
+
     originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
     FileLocks.pending = new Set();
     opfs = installOpfs();
@@ -126,7 +209,10 @@ describe("FileSystem", () => {
     );
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    sinon.restore();
+    await FileInfoStore.reset();
+
     DroppedFileRegistry.entries = new Map();
     ERTS.workingDirectory = FILES;
     ERTS.workingDirectoryChangeHook = null;
@@ -567,7 +653,7 @@ describe("FileSystem", () => {
     const text = (content) =>
       ok(Bitstring.fromBytes(new TextEncoder().encode(content)));
 
-    const info = (size, type, time, mode) =>
+    const info = (size, type, time, mode, userId = 1000) =>
       ok(
         Type.tuple([
           Type.atom("file_info"),
@@ -577,7 +663,8 @@ describe("FileSystem", () => {
           ...Array(3).fill(Type.integer(time)),
           Type.integer(mode),
           Type.integer(1),
-          ...Array(5).fill(Type.integer(0)),
+          ...Array(3).fill(Type.integer(0)),
+          ...Array(2).fill(Type.integer(userId)),
         ]),
       );
 
@@ -684,13 +771,13 @@ describe("FileSystem", () => {
     const modifiedAt = Math.floor(MODIFIED_AT / 1000);
 
     const infos = [
-      ["/", info(0, "directory", 0, 0o40555)],
-      ["/$hologram", info(0, "directory", 0, 0o40555)],
-      [DROPS, info(0, "directory", 0, 0o40555)],
-      [`${DROPS}/id_1`, info(0, "directory", 0, 0o40555)],
-      [`${DROPS}/id_1/notes.txt`, info(4, "regular", modifiedAt, 0o100444)],
-      [`${DROPS}/id_2/photos`, info(0, "directory", 0, 0o40555)],
-      [`${DROPS}/id_2/photos/b.png`, info(3, "regular", modifiedAt, 0o100444)],
+      ["/", info(0, "directory", 0, 0o40755, 0)],
+      ["/$hologram", info(0, "directory", 0, 0o40755)],
+      [DROPS, info(0, "directory", 0, 0o40755)],
+      [`${DROPS}/id_1`, info(0, "directory", 0, 0o40755)],
+      [`${DROPS}/id_1/notes.txt`, info(4, "regular", modifiedAt, 0o100644)],
+      [`${DROPS}/id_2/photos`, info(0, "directory", 0, 0o40755)],
+      [`${DROPS}/id_2/photos/b.png`, info(3, "regular", modifiedAt, 0o100644)],
     ];
 
     for (const [path, expected] of infos) {
@@ -738,7 +825,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(path),
-        info(5, "regular", modifiedAt, 0o100444),
+        info(5, "regular", modifiedAt, 0o100644),
       );
     });
 
@@ -873,7 +960,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(`${DROPS}/id_1/notes.txt`),
-        info(0, "regular", modifiedAt, 0o100444),
+        info(0, "regular", modifiedAt, 0o100644),
       );
     });
 
@@ -889,7 +976,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(path),
-        info(4, "regular", modifiedAt, 0o100444),
+        info(4, "regular", modifiedAt, 0o100644),
       );
 
       assert.deepStrictEqual(await FileSystem.readFile(path), error("eio"));
@@ -977,7 +1064,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(path),
-        info(0, "directory", 0, 0o40555),
+        info(0, "directory", 0, 0o40755),
       );
 
       assert.deepStrictEqual(
@@ -1090,7 +1177,12 @@ describe("FileSystem", () => {
 
     const calls = (name) => (method) => method === name;
 
-    beforeEach(() => install());
+    beforeEach(async () => {
+      install();
+
+      // Opening it uses OPFS too, and the functions above would take those calls for the ones of an operation.
+      await FileInfoStore.open();
+    });
 
     describe("an append runs again, and keeps the one of another tab, when it was lost after", () => {
       for (const [label, isPicked] of [
@@ -1355,7 +1447,7 @@ describe("FileSystem", () => {
     });
 
     describe("a loss right before the entry is made", () => {
-      // The last call before that one is the one for the directory of the app's files.
+      // The last call of OPFS before that one is the one for the directory of the app's files.
       const loseBefore = (change) =>
         afterCall(makes("hologram_files"), async () => {
           leave();
@@ -1550,6 +1642,163 @@ describe("FileSystem", () => {
         );
 
         assert.deepStrictEqual(await tree(), {new: {}});
+      });
+
+      for (const [label, lose] of [
+        ["with the locks", () => {}],
+        ["after the locks were lost", leave],
+      ]) {
+        it(`keeps the times that another tab set right after the directory was made, ${label}`, async () => {
+          afterCall(makes("new"), async () => {
+            lose();
+            await putEntry(["new"], ENTRY_1);
+          });
+
+          assert.deepStrictEqual(
+            await FileSystem.makeDirectory("new"),
+            ok(Type.nil()),
+          );
+
+          assert.deepStrictEqual(await getEntry(["new"]), ENTRY_1);
+        });
+      }
+    });
+
+    describe("the stored info", () => {
+      const NOW = Date.UTC(2026, 10, 11, 12, 13, 14, 555);
+
+      beforeEach(() => sinon.stub(Date, "now").returns(NOW));
+
+      it("that another tab put for a new file stays when the write runs again", async () => {
+        await putEntry([], ENTRY_1);
+
+        afterCall(makes("new.txt"), async () => {
+          leave();
+          await putEntry(["new.txt"], ENTRY_2);
+        });
+
+        assert.deepStrictEqual(await write("new.txt", "new"), ok(Type.nil()));
+        assert.deepStrictEqual(await getEntry(["new.txt"]), ENTRY_2);
+
+        assert.deepStrictEqual(await getEntry([]), {
+          changedAt: NOW,
+          modifiedAt: NOW,
+        });
+      });
+
+      it("of the folder gets the times of a new file that another tab filled before the write runs again", async () => {
+        await putEntry([], ENTRY_1);
+
+        afterCall(makes("new.txt"), async () => {
+          leave();
+          await callFromAnotherTab(() =>
+            write("new.txt", "-other", {append: true}),
+          );
+        });
+
+        assert.deepStrictEqual(
+          await write("new.txt", "-own", {append: true}),
+          ok(Type.nil()),
+        );
+
+        assert.equal((await tree())["new.txt"], "-other-own");
+
+        assert.deepStrictEqual(await getEntry([]), {
+          changedAt: NOW,
+          modifiedAt: NOW,
+        });
+      });
+
+      it("of the folder isn't changed by a write that finds the file of another tab after its own was removed", async () => {
+        const {storage} = navigator;
+        await putEntry([], ENTRY_1);
+
+        // The first run makes the file, and can't write to it.
+        wrapFiles((handle) => ({
+          ...handle,
+          createWritable: async (...args) => ({
+            ...(await handle.createWritable(...args)),
+            write: () =>
+              Promise.reject(new DOMException("", "QuotaExceededError")),
+          }),
+        }));
+
+        afterCall(calls("removeEntry"), async () => {
+          leave();
+          setStorage(storage);
+          await callFromAnotherTab(() => write("new.txt", "other"));
+
+          // Other times than the ones that the write of the other tab set.
+          await putEntry([], ENTRY_2);
+        });
+
+        assert.deepStrictEqual(
+          await write("new.txt", "-own", {append: true}),
+          ok(Type.nil()),
+        );
+
+        assert.equal((await tree())["new.txt"], "other-own");
+        assert.deepStrictEqual(await getEntry([]), ENTRY_2);
+      });
+
+      it("is put for a new folder when the page was put away for the Back button meanwhile", async () => {
+        await putEntry([], ENTRY_1);
+        const {clear} = FileInfoStore.prototype;
+        let isLeft = false;
+
+        sinon.stub(FileInfoStore.prototype, "clear").callsFake(function (
+          ...args
+        ) {
+          const cleared = clear.apply(this, args);
+
+          if (!isLeft) {
+            isLeft = true;
+            leaveAndReturn();
+            opfs.dropLocks();
+          }
+
+          return cleared;
+        });
+
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory("new"),
+          ok(Type.nil()),
+        );
+
+        const times = {changedAt: NOW, modifiedAt: NOW};
+        assert.deepStrictEqual(await getEntry(["new"]), times);
+        assert.deepStrictEqual(await getEntry([]), times);
+      });
+
+      it("isn't changed when the locks were lost right after the file was written", async () => {
+        await putEntry([], ENTRY_1);
+        afterCall(calls("close"), leave);
+
+        assert.deepStrictEqual(
+          await write("new.txt", "-own", {append: true}),
+          ok(Type.nil()),
+        );
+
+        assert.equal((await tree())["new.txt"], "-own");
+        assert.deepStrictEqual(await getEntry([]), ENTRY_1);
+      });
+
+      it("doesn't make an append run again when changing it fails after the loss", async () => {
+        const update = sinon
+          .stub(FileInfoStore.prototype, "update")
+          .callsFake(async () => {
+            leave();
+
+            throw new DOMException("", "AbortError");
+          });
+
+        assert.deepStrictEqual(
+          await write("new.txt", "-own", {append: true}),
+          ok(Type.nil()),
+        );
+
+        assert.equal((await tree())["new.txt"], "-own");
+        assert.equal(update.callCount, 1);
       });
     });
 
@@ -2002,6 +2251,8 @@ describe("FileSystem", () => {
 
         assert.deepStrictEqual(Type.tupleGet(info, 3), Type.atom("read_write"));
         assert.deepStrictEqual(Type.tupleGet(info, 7), Type.integer(mode));
+        assert.deepStrictEqual(Type.tupleGet(info, 12), Type.integer(1000));
+        assert.deepStrictEqual(Type.tupleGet(info, 13), Type.integer(1000));
       });
     }
 
@@ -2090,6 +2341,360 @@ describe("FileSystem", () => {
       await FileSystem.info("a.txt");
 
       assert.equal(count, 1);
+    });
+
+    describe("times of a folder", () => {
+      const EPOCH = [0, 0, 0];
+
+      // Gives the times of the access, the modification and the change, in seconds.
+      const times = async (path) => {
+        const [status, info] = Type.tupleToArray(await FileSystem.info(path));
+        assert.deepStrictEqual(status, Type.atom("ok"));
+
+        return Type.tupleToArray(info).slice(4, 7);
+      };
+
+      const timesOf = ({changedAt, modifiedAt}) =>
+        [modifiedAt, modifiedAt, changedAt].map((time) =>
+          Math.floor(time / 1000),
+        );
+
+      // Calls the functions after the reads of an entry with their numbers, before the results are given. Gives
+      // the number of reads.
+      const afterReads = (changes) => {
+        const {get} = FileInfoStore.prototype;
+        const calls = {count: 0};
+
+        sinon
+          .stub(FileInfoStore.prototype, "get")
+          .callsFake(async function (names) {
+            calls.count += 1;
+            const change = changes[calls.count];
+            const entry = await get.call(this, names);
+            await change?.();
+
+            return entry;
+          });
+
+        return calls;
+      };
+
+      const spyOnLocks = () => {
+        const requests = [];
+        const {locks} = navigator;
+
+        setLocks({
+          request: (name, options, callback) => {
+            requests.push([name, options]);
+
+            return locks.request(name, options, callback);
+          },
+        });
+
+        return requests;
+      };
+
+      for (const [label, path, names] of [
+        ["a folder", "dir", ["dir"]],
+        ["a path with a slash at the end", "dir/", ["dir"]],
+        ["a folder in another one", "dir/sub", ["dir", "sub"]],
+        ["a path that goes through a folder", "dir/sub/..", ["dir"]],
+        ["the folder of the app's files", FILES, []],
+        ["the working directory", ".", []],
+      ]) {
+        it(`${label}, with an entry`, async () => {
+          await putEntry(names, ENTRY_1);
+          const requests = spyOnLocks();
+
+          assert.deepStrictEqual(await times(path), timesOf(ENTRY_1));
+          assert.deepStrictEqual(requests, []);
+        });
+
+        it(`${label}, without an entry`, async () => {
+          await putEntry(["other"], ENTRY_1);
+
+          assert.deepStrictEqual(await times(path), EPOCH);
+        });
+      }
+
+      it("an entry that lacks a time", async () => {
+        await putEntry(["dir"], {modifiedAt: 5000});
+
+        assert.deepStrictEqual(await times("dir"), [5, 5, 0]);
+      });
+
+      it("starts at the working directory of the call's time", async () => {
+        await putEntry(["dir", "sub"], ENTRY_1);
+
+        ERTS.workingDirectory = `${FILES}/dir`;
+        const result = times("sub");
+        ERTS.workingDirectory = "/";
+
+        assert.deepStrictEqual(await result, timesOf(ENTRY_1));
+      });
+
+      it("a file ignores an entry that was left", async () => {
+        opfs.files
+          .get("hologram_files")
+          .set("dated.txt", new File(["a"], "", {lastModified: 7000}));
+
+        await putEntry(["dated.txt"], ENTRY_1);
+
+        assert.deepStrictEqual(await times("dated.txt"), [7, 7, 7]);
+      });
+
+      it("a missing folder whose entry was left", async () => {
+        await putEntry(["gone"], ENTRY_1);
+
+        assert.deepStrictEqual(await FileSystem.info("gone"), error("enoent"));
+      });
+
+      it("folders outside the app's files have none", async () => {
+        putDrops();
+        await putEntry([], ENTRY_1);
+        await putEntry(["id_2", "photos"], ENTRY_1);
+        const calls = afterReads({});
+
+        for (const path of [
+          "/",
+          "/$hologram",
+          DROPS,
+          `${DROPS}/id_2`,
+          `${DROPS}/id_2/photos`,
+        ]) {
+          assert.deepStrictEqual(await times(path), EPOCH);
+        }
+
+        assert.equal(calls.count, 0);
+      });
+
+      describe("that changes while it's read", () => {
+        it("its entry", async () => {
+          await putEntry(["dir"], ENTRY_1);
+          const calls = afterReads({1: () => putEntry(["dir"], ENTRY_2)});
+          const requests = spyOnLocks();
+
+          assert.deepStrictEqual(await times("dir"), timesOf(ENTRY_2));
+          assert.equal(calls.count, 3);
+
+          assert.deepStrictEqual(requests, [
+            ["hologram_files/DIR", {mode: "shared"}],
+          ]);
+        });
+
+        it("its entry, which wasn't there at first", async () => {
+          const calls = afterReads({1: () => putEntry(["dir"], ENTRY_2)});
+
+          assert.deepStrictEqual(await times("dir"), timesOf(ENTRY_2));
+          assert.equal(calls.count, 3);
+        });
+
+        it("deleted after the folder was found", async () => {
+          await putEntry(["dir"], ENTRY_1);
+
+          afterReads({
+            1: async () => {
+              opfs.files.get("hologram_files").delete("dir");
+              await clearEntry(["dir"]);
+            },
+          });
+
+          assert.deepStrictEqual(await FileSystem.info("dir"), error("enoent"));
+        });
+
+        it("deleted before its entry is read for the first time", async () => {
+          const {get} = FileInfoStore.prototype;
+          const files = opfs.files.get("hologram_files");
+
+          // The folder is found long before, as nothing in the stand-in takes this long.
+          sinon
+            .stub(FileInfoStore.prototype, "get")
+            .callsFake(async function (names) {
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              files.delete("dir");
+
+              return get.call(this, names);
+            });
+
+          assert.deepStrictEqual(await FileSystem.info("dir"), error("enoent"));
+        });
+
+        it("replaced with a file", async () => {
+          await putEntry(["dir"], ENTRY_1);
+
+          afterReads({
+            1: async () => {
+              opfs.files
+                .get("hologram_files")
+                .set("dir", new File(["a"], "", {lastModified: 7000}));
+
+              await clearEntry(["dir"]);
+            },
+          });
+
+          assert.deepStrictEqual(await times("dir"), [7, 7, 7]);
+        });
+
+        it("waits for a delete that runs", async () => {
+          await putEntry(["dir"], ENTRY_1);
+
+          const {promise, resolve: release} = Promise.withResolvers();
+          let otherTab;
+
+          afterReads({
+            1: async () => {
+              await clearEntry(["dir"]);
+
+              otherTab = navigator.locks.request(
+                "hologram_files/DIR",
+                async () => {
+                  await promise;
+                  opfs.files.get("hologram_files").delete("dir");
+                },
+              );
+            },
+          });
+
+          const result = FileSystem.info("dir");
+
+          // Time for the locked read to get to the folder, if it doesn't wait.
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          release();
+          await otherTab;
+
+          assert.deepStrictEqual(await result, error("enoent"));
+        });
+
+        it("without locks", async () => {
+          setLocks(undefined);
+          await putEntry(["dir"], ENTRY_1);
+          afterReads({1: () => putEntry(["dir"], ENTRY_2)});
+
+          assert.deepStrictEqual(await times("dir"), timesOf(ENTRY_2));
+        });
+
+        it("made again by another tab during the locked read", async () => {
+          const files = opfs.files.get("hologram_files");
+
+          // The locks don't keep that tab out. It puts the entry first, so a read of the entry that came before
+          // the one of the folder would miss it. The folder is looked up first, and isn't there yet.
+          afterReads({
+            1: () => files.delete("dir"),
+            3: async () => {
+              await putEntry(["dir"], ENTRY_2);
+              files.set("dir", new Map());
+            },
+          });
+
+          assert.deepStrictEqual(await FileSystem.info("dir"), error("enoent"));
+        });
+
+        it("deleted after the browser dropped the locks", async () => {
+          opfs = installOpfs({droppableLocks: true});
+          const files = new Map([["dir", new Map()]]);
+          opfs.files.set("hologram_files", files);
+
+          const calls = afterReads({
+            3: async () => {
+              opfs.dropLocks();
+              files.delete("dir");
+
+              // Time for the loss to be noticed.
+              await new Promise((resolve) => setTimeout(resolve));
+            },
+          });
+
+          assert.deepStrictEqual(await FileSystem.info("dir"), error("enoent"));
+          assert.equal(calls.count, 3);
+        });
+      });
+
+      for (const [label, path, names] of [
+        ["a folder", "dir", ["dir"]],
+        ["the folder of the app's files, which has no lock", FILES, []],
+      ]) {
+        for (const number of [1, 2]) {
+          it(`${label}, when the page is put away for the Back button during read ${number}`, async () => {
+            await putEntry(names, ENTRY_1);
+
+            const {get} = FileInfoStore.prototype;
+            let count = 0;
+
+            sinon.stub(FileInfoStore.prototype, "get").callsFake(function (
+              ...args
+            ) {
+              count += 1;
+              const entry = get.apply(this, args);
+
+              if (count === number) {
+                leaveAndReturn();
+              }
+
+              return entry;
+            });
+
+            assert.deepStrictEqual(await times(path), timesOf(ENTRY_1));
+            assert.equal(count, 3);
+          });
+        }
+      }
+
+      describe("without the database", () => {
+        it("no IndexedDB", async () => {
+          setGlobal("indexedDB", undefined);
+
+          assert.deepStrictEqual(await times("dir"), EPOCH);
+          assert.deepStrictEqual(await times(FILES), EPOCH);
+        });
+
+        it("a file doesn't wait for it", async () => {
+          sinon.stub(FileInfoStore, "open").returns(new Promise(() => {}));
+
+          const [status] = Type.tupleToArray(await FileSystem.info("a.txt"));
+
+          assert.deepStrictEqual(status, Type.atom("ok"));
+        });
+
+        it("a read that fails", async () => {
+          await putEntry(["dir"], ENTRY_1);
+
+          sinon.stub(FDBObjectStore.prototype, "get").callsFake(() => {
+            throw new DOMException("", "UnknownError");
+          });
+
+          assert.deepStrictEqual(await times("dir"), EPOCH);
+        });
+
+        it("deleted while it's open", async () => {
+          await putEntry(["dir"], ENTRY_1);
+          assert.deepStrictEqual(await times("dir"), timesOf(ENTRY_1));
+
+          await deleteDatabase();
+          assert.deepStrictEqual(await times("dir"), EPOCH);
+
+          await putEntry(["dir"], ENTRY_2);
+          assert.deepStrictEqual(await times("dir"), timesOf(ENTRY_2));
+        });
+
+        it("deleted between opening it and the read", async () => {
+          await putEntry(["dir"], ENTRY_1);
+
+          // The connection that the first read gets is closed already.
+          const closed = await FileInfoStore.open();
+          await deleteDatabase();
+          await putEntry(["dir"], ENTRY_2);
+
+          const open = sinon.stub(FileInfoStore, "open");
+          open.onFirstCall().resolves(closed);
+          open.callThrough();
+
+          // Without locks, so the first read got the entry too.
+          const requests = spyOnLocks();
+
+          assert.deepStrictEqual(await times("dir"), timesOf(ENTRY_2));
+          assert.deepStrictEqual(requests, []);
+        });
+      });
     });
   });
 
@@ -3065,6 +3670,313 @@ describe("FileSystem", () => {
 
       assert.equal(raised?.message, "my_error");
       assert.equal(ERTS.workingDirectory, FILES);
+    });
+  });
+
+  describe("the stored times of folders", () => {
+    const NOW = Date.UTC(2026, 10, 11, 12, 13, 14, 555);
+    const NEW_ENTRY = {changedAt: NOW, modifiedAt: NOW};
+
+    const write = (path, text, opts) =>
+      FileSystem.writeFile(path, new TextEncoder().encode(text), opts);
+
+    // Makes each put fail as on a full disk, where the browser aborts the transaction.
+    const fillDisk = () => {
+      const {put} = FDBObjectStore.prototype;
+
+      return sinon.stub(FDBObjectStore.prototype, "put").callsFake(function (
+        ...args
+      ) {
+        const request = put.apply(this, args);
+        this.transaction._abort("QuotaExceededError");
+
+        return request;
+      });
+    };
+
+    // Each with a label, the change, and the contents of the app's files after it.
+    const changes = [
+      [
+        "making a file",
+        () => write("dir/new.txt", "new"),
+        {...TREE, dir: {...TREE.dir, "new.txt": "new"}},
+      ],
+      [
+        "making a directory",
+        () => FileSystem.makeDirectory("dir/new"),
+        {...TREE, dir: {...TREE.dir, new: {}}},
+      ],
+      [
+        "deleting a file",
+        () => FileSystem.deleteFile("dir/b.txt"),
+        {...TREE, dir: {sub: TREE.dir.sub}},
+      ],
+      [
+        "deleting a directory",
+        async () => {
+          opfs.files.get("hologram_files").get("dir").get("sub").clear();
+
+          return FileSystem.deleteDirectory("dir/sub");
+        },
+        {...TREE, dir: {"b.txt": "bb"}},
+      ],
+    ];
+
+    beforeEach(async () => {
+      for (const names of [[], ["dir"], ["dir", "sub"]]) {
+        await putEntry(names, ENTRY_1);
+      }
+
+      sinon.stub(Date, "now").returns(NOW);
+    });
+
+    for (const [label, change] of changes) {
+      it(`${label} sets the ones of the folder it's in only`, async () => {
+        assert.deepStrictEqual(await change(), ok(Type.nil()));
+
+        assert.deepStrictEqual(await getEntry(["dir"]), NEW_ENTRY);
+        assert.deepStrictEqual(await getEntry([]), ENTRY_1);
+      });
+    }
+
+    for (const [label, change] of [
+      ["making a file", () => write("new.txt", "new")],
+      ["making a directory", () => FileSystem.makeDirectory("new")],
+      ["deleting a file", () => FileSystem.deleteFile("a.txt")],
+      ["a path that goes through a folder", () => write("dir/../b.txt", "")],
+    ]) {
+      it(`${label} sets the ones of the app's folder`, async () => {
+        assert.deepStrictEqual(await change(), ok(Type.nil()));
+
+        assert.deepStrictEqual(await getEntry([]), NEW_ENTRY);
+        assert.deepStrictEqual(await getEntry(["dir"]), ENTRY_1);
+      });
+    }
+
+    it("the first write sets the ones of the app's folder", async () => {
+      opfs.files.delete("hologram_files");
+
+      assert.deepStrictEqual(await write("new.txt", "new"), ok(Type.nil()));
+      assert.deepStrictEqual(await getEntry([]), NEW_ENTRY);
+    });
+
+    it("a new folder has them", async () => {
+      await FileSystem.makeDirectory("dir/new");
+
+      assert.deepStrictEqual(await getEntry(["dir", "new"]), NEW_ENTRY);
+
+      const [, info] = Type.tupleToArray(await FileSystem.info("dir/new"));
+      const seconds = Type.integer(Math.floor(NOW / 1000));
+
+      assert.deepStrictEqual(Type.tupleToArray(info).slice(4, 7), [
+        seconds,
+        seconds,
+        seconds,
+      ]);
+    });
+
+    it("the other fields of the folder stay", async () => {
+      await putEntry(["dir"], {...ENTRY_1, other: 1});
+      await write("dir/new.txt", "new");
+
+      assert.deepStrictEqual(await getEntry(["dir"]), {...NEW_ENTRY, other: 1});
+    });
+
+    for (const [label, change, result] of [
+      ["replacing a file", () => write("dir/b.txt", "new"), ok(Type.nil())],
+      [
+        "an append",
+        () => write("dir/b.txt", "new", {append: true}),
+        ok(Type.nil()),
+      ],
+      [
+        "an exclusive write of a file that is there",
+        () => write("dir/b.txt", "new", {exclusive: true}),
+        error("eexist"),
+      ],
+      [
+        "making a directory that is there",
+        () => FileSystem.makeDirectory("dir/sub"),
+        error("eexist"),
+      ],
+      [
+        "deleting a directory with entries",
+        () => FileSystem.deleteDirectory("dir/sub"),
+        error("eexist"),
+      ],
+      [
+        "deleting a missing file",
+        () => FileSystem.deleteFile("dir/missing"),
+        error("enoent"),
+      ],
+      [
+        "a write of a new file that fails",
+        () => {
+          wrapFiles((handle) => ({
+            ...handle,
+            createWritable: () =>
+              Promise.reject(new DOMException("", "QuotaExceededError")),
+          }));
+
+          return write("dir/new.txt", "new");
+        },
+        error("enospc"),
+      ],
+    ]) {
+      it(`${label} changes none`, async () => {
+        assert.deepStrictEqual(await change(), result);
+
+        for (const names of [[], ["dir"], ["dir", "sub"]]) {
+          assert.deepStrictEqual(await getEntry(names), ENTRY_1);
+        }
+      });
+    }
+
+    it("replacing a file keeps what is stored about it", async () => {
+      await putEntry(["a.txt"], ENTRY_2);
+      await write("a.txt", "new");
+
+      assert.deepStrictEqual(await getEntry(["a.txt"]), ENTRY_2);
+    });
+
+    describe("of an earlier file or folder", () => {
+      beforeEach(async () => {
+        opfs.files.get("hologram_files").set("old", new Map());
+        await putEntry(["old"], ENTRY_2);
+        await putEntry(["old", "a.txt"], ENTRY_2);
+      });
+
+      const assertEntries = async (entry) => {
+        assert.deepStrictEqual(await getEntry(["old"]), entry);
+        assert.isNull(await getEntry(["old", "a.txt"]));
+      };
+
+      it("are gone after deleting a folder", async () => {
+        await FileSystem.deleteDirectory("old");
+
+        await assertEntries(null);
+      });
+
+      it("are gone after deleting a file", async () => {
+        opfs.files.get("hologram_files").set("old", "old");
+        await FileSystem.deleteFile("old");
+
+        await assertEntries(null);
+      });
+
+      for (const [label, make, entry] of [
+        ["file", () => write("old", "new"), null],
+        ["folder", () => FileSystem.makeDirectory("old"), NEW_ENTRY],
+      ]) {
+        it(`don't reach a new ${label} when clearing them after the delete failed`, async () => {
+          const clear = sinon
+            .stub(FileInfoStore.prototype, "clear")
+            .rejects(new DOMException("", "UnknownError"));
+
+          assert.deepStrictEqual(
+            await FileSystem.deleteDirectory("old"),
+            ok(Type.nil()),
+          );
+
+          clear.restore();
+          assert.deepStrictEqual(await getEntry(["old"]), ENTRY_2);
+
+          assert.deepStrictEqual(await make(), ok(Type.nil()));
+          await assertEntries(entry);
+        });
+      }
+
+      it("don't reach a new folder when the disk is too full for its own", async () => {
+        opfs.files.get("hologram_files").delete("old");
+        fillDisk();
+
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory("old"),
+          ok(Type.nil()),
+        );
+
+        await assertEntries(null);
+      });
+    });
+
+    describe("without the database", () => {
+      for (const [label, change, contents] of changes) {
+        it(`${label} works without IndexedDB`, async () => {
+          await FileInfoStore.reset();
+          setGlobal("indexedDB", undefined);
+
+          assert.deepStrictEqual(await change(), ok(Type.nil()));
+          assert.deepStrictEqual(await tree(), contents);
+        });
+
+        it(`${label} works when the disk is too full for it`, async () => {
+          const fullPut = fillDisk();
+
+          assert.deepStrictEqual(await change(), ok(Type.nil()));
+          assert.deepStrictEqual(await tree(), contents);
+          assert.isTrue(fullPut.called);
+          assert.deepStrictEqual(await getEntry(["dir"]), ENTRY_1);
+        });
+
+        it(`${label} sets them when the database was deleted after it was opened`, async () => {
+          const closed = await FileInfoStore.open();
+          await deleteDatabase();
+
+          const open = sinon.stub(FileInfoStore, "open");
+          open.onFirstCall().resolves(closed);
+          open.callThrough();
+
+          assert.deepStrictEqual(await change(), ok(Type.nil()));
+          assert.deepStrictEqual(await tree(), contents);
+          assert.deepStrictEqual(await getEntry(["dir"]), NEW_ENTRY);
+        });
+
+        it(`${label} works while the browser keeps another tab suspended`, async () => {
+          await FileInfoStore.open();
+
+          const db = await new Promise((resolve) => {
+            const request = indexedDB.open("hologram_file_info");
+            request.onsuccess = () => resolve(request.result);
+          });
+
+          const suspended = db.transaction(["entries"], "readwrite");
+          const start = suspended._start;
+
+          suspended._start = () => {
+            suspended._started = true;
+          };
+
+          // The time limit passes at once.
+          const setTimeout = sinon
+            .stub(globalThis, "setTimeout")
+            .callsFake((callback) => setImmediate(callback));
+
+          sinon
+            .stub(globalThis, "clearTimeout")
+            .callsFake((timer) => clearImmediate(timer));
+
+          assert.deepStrictEqual(await change(), ok(Type.nil()));
+          assert.deepStrictEqual(await tree(), contents);
+          assert.isTrue(setTimeout.called);
+          assert.isNull(await FileInfoStore.open());
+
+          start.call(suspended);
+          db.close();
+        });
+      }
+
+      it("a change that fails on a closed connection is tried only twice", async () => {
+        const update = sinon
+          .stub(FileInfoStore.prototype, "update")
+          .rejects(new DOMException("", "InvalidStateError"));
+
+        assert.deepStrictEqual(
+          await write("dir/new.txt", "new"),
+          ok(Type.nil()),
+        );
+
+        assert.equal(update.callCount, 2);
+      });
     });
   });
 

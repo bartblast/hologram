@@ -25,6 +25,11 @@ defmodule HologramFeatureTests.FilesTest do
     """)
   end
 
+  # The seconds since the epoch by the clock of the browser, which the times of folders come from.
+  defp browser_time(session) do
+    script_result(session, "return Math.floor(Date.now() / 1000);")
+  end
+
   defp click_with_path(session, label, path) do
     session
     |> fill_in(css("#path"), with: path)
@@ -35,6 +40,20 @@ defmodule HologramFeatureTests.FilesTest do
     session
     |> fill_in(css("#content"), with: content)
     |> click_with_path(label, path)
+  end
+
+  # Deletes the database with the times of folders, like a user who clears only a part of the site's data.
+  defp delete_file_info(session) do
+    script_result(session, """
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.deleteDatabase("hologram_file_info");
+
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve();
+    });
+    """)
+
+    session
   end
 
   # Drops real files and folders on the drop zone, given by their paths on the disk. A DataTransfer
@@ -61,6 +80,25 @@ defmodule HologramFeatureTests.FilesTest do
       "return document.querySelector('#dropped').textContent.split('\\n').filter(Boolean).length;",
       length(paths)
     )
+  end
+
+  # Gives the folder's time of modification. The result on the page must be the one of another action, as
+  # the one of an earlier call for the same folder would be taken for the new one.
+  defp folder_time(session, path) do
+    prefix = "{:get_time, #{inspect(path)}, {:ok, "
+
+    text =
+      session
+      |> click_with_path("Get time", path)
+      |> assert_text(css("#result"), prefix)
+      |> Browser.text(css("#result"))
+
+    {time, "}}"} =
+      text
+      |> String.replace_prefix(prefix, "")
+      |> Integer.parse()
+
+    time
   end
 
   # Holds the next write of a file in this tab open right before its end, until release_write/1 lets it go.
@@ -340,6 +378,77 @@ defmodule HologramFeatureTests.FilesTest do
       )
       |> click_with_path("List folder", ".")
       |> assert_result({:list_folder, ".", {:ok, []}})
+    end
+
+    feature "the time of a folder", %{session: session} do
+      session = visit(session, WritePage)
+      first_tab = tab_handle(session)
+      start_time = browser_time(session)
+
+      made_at =
+        session
+        |> click_with_path("Make folders", "docs")
+        |> assert_result({:make_folders, "docs", :ok})
+        |> folder_time("docs")
+
+      assert made_at in start_time..browser_time(session)
+
+      session
+      |> mark_document()
+      |> reload()
+      |> wait_for_unmarked_document()
+      |> assert_page(WritePage)
+
+      assert folder_time(session, "docs") == made_at
+
+      open_tab(session, WritePage)
+
+      assert folder_time(session, "docs") == made_at
+
+      # The times are in whole seconds.
+      changed_at =
+        session
+        |> await_script("return Date.now() >= #{(made_at + 1) * 1_000};")
+        |> click_with_path_and_content("Write file", "docs/a.txt", "aaa")
+        |> assert_result({:write_file, "docs/a.txt", :ok})
+        |> focus_tab(first_tab)
+        |> click_with_path("List folder", "docs")
+        |> assert_result({:list_folder, "docs", {:ok, ["a.txt"]}})
+        |> folder_time("docs")
+
+      assert changed_at in (made_at + 1)..browser_time(session)
+    end
+
+    feature "the time of a folder after the stored times got lost", %{session: session} do
+      session = visit(session, WritePage)
+      start_time = browser_time(session)
+
+      made_at =
+        session
+        |> click_with_path("Make folders", "docs")
+        |> assert_result({:make_folders, "docs", :ok})
+        |> click_with_path_and_content("Write file", "docs/a.txt", "aaa")
+        |> assert_result({:write_file, "docs/a.txt", :ok})
+        |> folder_time("docs")
+
+      assert made_at >= start_time
+
+      lost_time =
+        session
+        |> delete_file_info()
+        |> click_with_path("List folder", "docs")
+        |> assert_result({:list_folder, "docs", {:ok, ["a.txt"]}})
+        |> folder_time("docs")
+
+      assert lost_time == 0
+
+      changed_at =
+        session
+        |> click_with_path_and_content("Write file", "docs/b.txt", "bbb")
+        |> assert_result({:write_file, "docs/b.txt", :ok})
+        |> folder_time("docs")
+
+      assert changed_at in start_time..browser_time(session)
     end
 
     feature "changing what is read-only", %{session: session} do
