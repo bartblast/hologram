@@ -178,13 +178,11 @@ describe("Erlang_Ets", () => {
   beforeEach(() => {
     ERTS.etsTables.reset();
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
   });
 
   afterEach(() => {
     ERTS.etsTables.reset();
     Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   // The Elixir tests look only at their own tables, since the VM has others.
@@ -1148,23 +1146,6 @@ describe("Erlang_Ets", () => {
         assertRaises(table, deadPid(), [1, message]);
         assertRaises(table, a, [1, message], [2, "not a pid"]);
       }
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("always raises in a build without the scheduler", () => {
-      const {process} = runInProcess(() => null);
-      ERTS.scheduler = null;
-      const table = newTable();
-
-      assertRaises(table, process.pid, [
-        2,
-        "the pid refers to a terminated process",
-      ]);
-
-      assertRaises(table, ERTS.INIT_PID, [
-        2,
-        "the process is already the owner of the table",
-      ]);
     });
   });
 

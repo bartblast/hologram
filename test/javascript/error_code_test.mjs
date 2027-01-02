@@ -10,7 +10,6 @@ import {
 import App from "../../assets/js/app.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import ErrorCode from "../../assets/js/error_code.mjs";
 import Erlang_Persistent_Term from "../../assets/js/erlang/persistent_term.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
@@ -1179,18 +1178,13 @@ describe("ErrorCode", () => {
 
     describe("called from pausable code", () => {
       const nextBlock = () => null;
-      let originalScheduler, state;
+      const state = Scheduler.state;
 
       beforeEach(() => {
-        originalScheduler = ERTS.scheduler;
-        state = {stack: ["below", nextBlock], x: [1, 2, 3]};
-        ERTS.scheduler = {state};
+        state.stack = ["below", nextBlock];
+        state.x.push(1, 2, 3);
 
         ErrorCode.defineStubs({my_module: ["my_fun/2"]});
-      });
-
-      afterEach(() => {
-        ERTS.scheduler = originalScheduler;
       });
 
       const enter = () => globalThis.Erlang_My_Module["my_fun/2"].entry();

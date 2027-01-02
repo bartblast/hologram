@@ -18,10 +18,8 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
-  alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
-  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module11
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module2
@@ -672,7 +670,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                normalize_newlines("""
                (() => {
                const m = "pausable_test";
-               const $ = Interpreter.scheduler(), X = $.state.x;
+               const $ = ERTS.scheduler, X = $.state.x;
                const c0 = Type.atom("a_constant");
                const f0 = Interpreter.definePausableFunction(m, "a", 1, function p(S, label = 2) {
                let x0 = X[0];
@@ -730,7 +728,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       js =
         source
         |> read_source()
-        |> compile(Enum.uniq([Receives | families()]),
+        |> compile(families(),
           pausable_mfas: mfas,
           stacktraces?: false
         )
@@ -760,10 +758,91 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
 
     test "gives the same output for an empty set and for a set of other modules' functions" do
-      js = compile_source(@source, [])
+      compile_with = &compile_source(@source, [{:functions, @functions} | &1])
+      js = compile_with.([])
 
-      assert compile_source(@source, pausable_mfas: MapSet.new()) == js
-      assert compile_source(@source, pausable_mfas: MapSet.new([{:other, :a, 1}])) == js
+      assert compile_with.(pausable_mfas: MapSet.new()) == js
+      assert compile_with.(pausable_mfas: MapSet.new([{:other, :a, 1}])) == js
+    end
+
+    # Each source is a function named f.
+    test "raises for a function that can pause and isn't in the set" do
+      sources = [
+        "f(F) -> {F(1)}.",
+        "f(F) -> F(1).",
+        "f(M, F) -> {M:F(1)}.",
+        "f(M, F) -> M:F(1).",
+        "f(F, Args) -> {apply(F, Args)}.",
+        "f(F, Args) -> apply(F, Args).",
+        "f(M, F, Args) -> {apply(M, F, Args)}.",
+        "f(M, F, Args) -> apply(M, F, Args).",
+        "f() -> receive X -> X end.",
+        "f() -> receive X -> X after 5 -> ok end.",
+        "f() -> receive X -> X after 0 -> ok end.",
+        "f() -> receive after infinity -> ok end.",
+        "f() -> receive after 5 -> ok end.",
+        "f() -> receive after 0 -> ok end.",
+        "f() -> {erlang:hibernate()}.",
+        "f() -> erlang:hibernate(m, g, []).",
+        "f() -> {erlang:yield()}.",
+        "f() -> erlang:yield()."
+      ]
+
+      for source <- sources do
+        [args] = Regex.run(~r/^f\((.*?)\) ->/, source, capture: :all_but_first)
+        arity = length(String.split(args, ",", trim: true))
+
+        beam_file =
+          "-module(bytecode_test_pausing).\n-export([f/#{arity}]).\n#{source}"
+          |> compile_erlang()
+          |> BeamFile.read()
+
+        message = ":bytecode_test_pausing.f/#{arity} can pause, so it has to be in :pausable_mfas"
+
+        assert_raise ArgumentError, message, fn -> compile(beam_file) end
+
+        opts = [pausable_mfas: MapSet.new([{:bytecode_test_pausing, :f, arity}])]
+        assert compile(beam_file, families(), opts) =~ "definePausableFunction"
+      end
+    end
+
+    test "raises for each instruction that calls a fun" do
+      for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
+        function = %{
+          name: :f,
+          arity: 2,
+          entry: 2,
+          fail: 1,
+          location: nil,
+          body: [instruction, :return]
+        }
+
+        beam_file = %BeamFile{
+          module: :m,
+          exports: MapSet.new([{:f, 2}]),
+          functions: [function]
+        }
+
+        assert_raise ArgumentError,
+                     ":m.f/2 can pause, so it has to be in :pausable_mfas",
+                     fn -> compile(beam_file) end
+      end
+    end
+
+    test "doesn't raise for a function that can pause and isn't compiled" do
+      beam_file =
+        """
+        -module(bytecode_test_pausing_left_out).
+        -export([f/1, g/1, h/1]).
+        f(F) -> F(1).
+        g(X) -> h(X).
+        h(X) -> [X].
+        """
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      assert compile(beam_file, families(), functions: MapSet.new(g: 1)) =~ ~s/"h", 1/
+      assert compile(beam_file, families(), skip: MapSet.new(f: 1)) =~ ~s/"h", 1/
     end
 
     test "raises for a skipped function" do
@@ -922,7 +1001,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                normalize_newlines("""
                (() => {
                const m = "group_test";
-               const $ = Interpreter.scheduler(), X = $.state.x;
+               const $ = ERTS.scheduler, X = $.state.x;
                const c0 = Type.atom("done");
                const f0g = function p(S, label) {
                let x0 = X[0], x1 = X[1];
@@ -1026,6 +1105,33 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert Enum.sort(cases) == ["2", "3", "5", "6"]
     end
 
+    test "lists the functions that go on at a label of a split call, with the first one of each" do
+      js =
+        compile_groups("""
+        -module(group_test).
+        -export([a/1, b/1, c/1, id/1]).
+        a(X) -> [b(id(X)), id(X)].
+        b(X) -> c(X).
+        c(X) -> [a(id(X))].
+        id(X) -> X.
+        """)
+
+      # Each function has the labels from its first one up to the next one's. b/1 has none.
+      assert [_match, a_label, c_label] =
+               Regex.run(~r/^f0g\.members = \[\[(\d+), f0\], \[(\d+), f2\]\];$/m, js)
+
+      [_before, after_c] = String.split(js, ~r/^case #{c_label}:$/m)
+      [_start, rest] = String.split(js, ~r/^case #{a_label}:$/m)
+
+      assert rest =~ "case #{c_label}:"
+      refute after_c =~ "case #{a_label}:"
+      assert String.to_integer(a_label) < String.to_integer(c_label)
+    end
+
+    test "has no list when no function goes on at a label of a split call" do
+      refute compile_groups(@source) =~ "members"
+    end
+
     test "leaves them apart with client stacktraces on" do
       js = compile_groups(@source, stacktraces?: true)
 
@@ -1113,13 +1219,14 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     @location_marks ["Interpreter.setFrameLocation(", "Interpreter.markTailCall(", ".erl"]
 
-    # Compiled with every family, since a send needs the one builds use only with pausable
-    # execution on.
+    # run/2 calls a fun, so it's always pausable.
     defp compile_locations(opts) do
+      opts = Keyword.put_new(opts, :pausable_mfas, MapSet.new([{:location_test, :run, 2}]))
+
       @source
       |> compile_erlang()
       |> BeamFile.read()
-      |> compile(BytecodeRunner.families(), opts)
+      |> compile(families(), opts)
     end
 
     defp location_marks(js), do: Enum.filter(@location_marks, &String.contains?(js, &1))
@@ -1700,6 +1807,25 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "the function proc_lib:hibernate/3 wakes up in" do
       assert stdlib_calls(:proc_lib)[{:hibernate, 3}] ==
                MapSet.new([{:erlang, :hibernate, 3}, {:proc_lib, :wake_up, 3}])
+    end
+
+    test "functions that can pause" do
+      assert calls("""
+             -export([applies/3, calls_fun/1, hibernates/0, receives/1, waits/1, yields/0]).
+             applies(M, F, Args) -> lists:reverse(apply(M, F, Args)).
+             calls_fun(F) -> lists:reverse(F(1)).
+             hibernates() -> erlang:hibernate(), lists:reverse([1]).
+             receives(X) -> receive {X, Y} -> lists:reverse(Y) after 0 -> lists:max(X) end.
+             waits(T) -> receive after T -> lists:max([T]) end.
+             yields() -> erlang:yield(), lists:max([1]).
+             """) == %{
+               {:applies, 3} => [{:erlang, :apply, 3}, {:lists, :reverse, 1}],
+               {:calls_fun, 1} => [{:lists, :reverse, 1}],
+               {:hibernates, 0} => [{:erlang, :hibernate, 0}, {:lists, :reverse, 1}],
+               {:receives, 1} => [{:lists, :max, 1}, {:lists, :reverse, 1}],
+               {:waits, 1} => [{:lists, :max, 1}],
+               {:yields, 0} => [{:erlang, :yield, 0}, {:lists, :max, 1}]
+             }
     end
 
     test "fun call" do

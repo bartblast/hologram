@@ -51,15 +51,9 @@ describe("GlobalNames", () => {
 
   beforeEach(() => {
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
 
     pid1 = spawnWaiting();
     pid2 = spawnWaiting();
-  });
-
-  afterEach(() => {
-    Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   it("is available as ERTS.globalNames", () => {
@@ -263,6 +257,13 @@ describe("GlobalNames", () => {
       assert.deepStrictEqual(GlobalNames.namesOf(pid1), [name2, name1]);
     });
 
+    it("gives a name to the root process, also given a copy of its PID", () => {
+      GlobalNames.register(name1, copyPid(ERTS.INIT_PID));
+
+      assert.strictEqual(GlobalNames.lookup(name1), ERTS.INIT_PID);
+      assert.deepStrictEqual(GlobalNames.namesOf(ERTS.INIT_PID), [name1]);
+    });
+
     it("keeps nothing for a PID that no live process of this client has", () => {
       for (const pid of deadAndForeignPids()) {
         GlobalNames.register(name1, pid);
@@ -418,26 +419,6 @@ describe("GlobalNames", () => {
       GlobalNames.unregister(name2);
 
       assert.deepStrictEqual(GlobalNames.names(), [name1]);
-    });
-  });
-
-  describe("without a scheduler", () => {
-    beforeEach(() => {
-      ERTS.scheduler = null;
-    });
-
-    it("the root process can have names", () => {
-      GlobalNames.register(name1, copyPid(ERTS.INIT_PID));
-
-      assert.strictEqual(GlobalNames.lookup(name1), ERTS.INIT_PID);
-      assert.deepStrictEqual(GlobalNames.namesOf(ERTS.INIT_PID), [name1]);
-    });
-
-    it("no other process can", () => {
-      GlobalNames.register(name1, pid1);
-
-      assert.isNull(GlobalNames.lookup(name1));
-      assert.strictEqual(GlobalNames.byPid.size, 0);
     });
   });
 });

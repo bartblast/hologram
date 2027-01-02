@@ -11,10 +11,6 @@ defmodule Hologram.Test.StdlibPageTest do
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.StdlibSuite
 
-  # JS that runs before the calls, for the page with pausable execution on, where the steps run in
-  # processes, and off, where they run in the root process.
-  @page_modes ["", "ERTS.scheduler = null;"]
-
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
@@ -315,19 +311,13 @@ defmodule Hologram.Test.StdlibPageTest do
 
       calls = [["openScope", "my_group"], ["runCase", "my_case"], ["closeScope", "my_group"]]
 
-      for scheduler_js <- @page_modes do
-        assert run_calls(
-                 tmp_dir,
-                 calls,
-                 [init_per_group: 2, end_per_group: 2],
-                 functions_js,
-                 helpers_js: scheduler_js <> helpers_js
-               ) == [
-                 %{},
-                 %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
-                 %{"end" => {:ok, {:fail, {[init: {0, 0, 0}], {0, 0, 0}}}}}
-               ]
-      end
+      callbacks = [init_per_group: 2, end_per_group: 2]
+
+      assert run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js: helpers_js) == [
+               %{},
+               %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
+               %{"end" => {:ok, {:fail, {[init: {0, 0, 0}], {0, 0, 0}}}}}
+             ]
     end
   end
 
@@ -484,15 +474,60 @@ defmodule Hologram.Test.StdlibPageTest do
         "end" => {:ok, {:fail, {1, 2, 1}}}
       }
 
-      for scheduler_js <- @page_modes do
-        assert run_cases(
-                 tmp_dir,
-                 [:my_case, :my_case],
-                 callbacks,
-                 functions_js,
-                 scheduler_js <> helpers_js
-               ) == [answer, answer]
-      end
+      assert run_cases(tmp_dir, [:my_case, :my_case], callbacks, functions_js, helpers_js) ==
+               [answer, answer]
+    end
+
+    test "reports what running the on_exit callbacks of an ExUnit test gave, unless it's :ok",
+         %{tmp_dir: tmp_dir} do
+      # The handler's answer depends on the test that ran last.
+      helpers_js = """
+      #{ex_unit_js()}
+
+      const map = (object) =>
+        Type.map(Object.entries(object).map(([key, value]) => [Type.atom(key), value]));
+
+      const define = (name, arity, fun) =>
+        Interpreter.defineErlangFunction("stdlib_page_test_suite", name, arity, fun);
+
+      const names = ["passes", "fails", "raises", "in_setup"];
+      const tests = names.map((name) => map({name: Type.atom(name), tags: map({})}));
+      let current = null;
+
+      define("__ex_unit__", 0, () => map({tests: Type.list(tests)}));
+      define("__ex_unit__", 1, () => map({"async?": Type.boolean(false), group: Type.nil()}));
+
+      define("__ex_unit__", 2, (_kind, context) => {
+        current = Type.atomToString(Type.mapGet(context, Type.atom("test")));
+        return current === "in_setup" ? Type.atom("no_context") : context;
+      });
+
+      for (const name of names) {
+        define(name, 1, () => Type.atom("ran"));
+      }
+
+      Interpreter.defineErlangFunction("Elixir.ExUnit.OnExitHandler", "run", 2, (_pid, timeout) => {
+        if (current === "passes") return Type.atom("ok");
+        if (current === "raises") Interpreter.raiseArgumentError("my message");
+        return Type.tuple([Type.atom("exit"), timeout, Type.list()]);
+      });
+      """
+
+      calls = for name <- ["passes", "fails", "raises", "in_setup"], do: ["runCase", name]
+
+      assert [
+               %{"case" => {:ok, :ran}} = passed,
+               %{"case" => {:ok, :ran}, "end" => {:ok, {:exit, :infinity, []}}},
+               %{"case" => {:ok, :ran}, "end" => {:error, :error, %ArgumentError{}, _stacktrace}},
+               %{"init" => {:ok, :no_context}} = failed_setup
+             ] =
+               run_calls(tmp_dir, calls, [], "",
+                 helpers_js: helpers_js,
+                 run_js: ~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}'
+               )
+
+      assert Map.keys(passed) == ["case"]
+      assert Map.keys(failed_setup) == ["init"]
     end
 
     test "gives an ExUnit test the path of an empty folder for its tmp_dir tag", %{
@@ -502,6 +537,7 @@ defmodule Hologram.Test.StdlibPageTest do
       # test gives the path and what is in the folder of the app's files, and then writes to its own folder.
       helpers_js = """
       #{opfs_js()}
+      #{ex_unit_js()}
 
       const module = "stdlib_page_test_suite";
       const tags = {
@@ -545,8 +581,6 @@ defmodule Hologram.Test.StdlibPageTest do
           return Type.tuple([path, Type.bitstring(before)]);
         });
       }
-
-      Interpreter.defineErlangFunction("rand", "seed", 2, () => Type.nil());
       """
 
       calls =
@@ -564,7 +598,7 @@ defmodule Hologram.Test.StdlibPageTest do
       answers =
         run_calls(tmp_dir, calls, [], "",
           helpers_js: helpers_js,
-          run_js: ~s'{configs: [Type.map()], kind: "elixir"}'
+          run_js: ~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}'
         )
 
       dir = "tmp/stdlib_page_test_suite"
@@ -645,6 +679,16 @@ defmodule Hologram.Test.StdlibPageTest do
       ["defineErlangFunction", "definePausableFunction"],
       &defined_in_minified?(js, &1, module, name, arity)
     )
+  end
+
+  # Defines the functions the page calls around an ExUnit test, which do nothing.
+  defp ex_unit_js do
+    """
+    Interpreter.defineErlangFunction("rand", "seed", 2, () => Type.nil());
+    Interpreter.defineErlangFunction("gen_server", "start", 4, () => Type.atom("ok"));
+    Interpreter.defineErlangFunction("Elixir.ExUnit.OnExitHandler", "register", 1, () => Type.atom("ok"));
+    Interpreter.defineErlangFunction("Elixir.ExUnit.OnExitHandler", "run", 2, () => Type.atom("ok"));
+    """
   end
 
   # Puts OPFS in place, and defines paths(), which gives what is in the directory of the app's files.

@@ -12,6 +12,7 @@ import OsEnv from "./erts/os_env.mjs";
 import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
+import Scheduler from "./erts/scheduler.mjs";
 import StandardDevices from "./erts/standard_devices.mjs";
 import SystemFlags from "./erts/system_flags.mjs";
 import GraphemeUnicode from "./erts/unicode/grapheme_unicode.mjs";
@@ -100,7 +101,7 @@ export default class ERTS {
   // the data layer, and null in a build without it. See structFieldNames().
   static entityFieldNames = null;
 
-  // Lazy getter for the same reason as regex: ets tables -> interpreter -> erts is a module cycle.
+  // Lazy getter for the same reason as scheduler: ets tables -> interpreter -> erts is a module cycle.
   static get etsTables() {
     return EtsTables;
   }
@@ -190,19 +191,9 @@ export default class ERTS {
     granularity: "grapheme",
   });
 
-  // The PID of the current process's group leader. Without the scheduler there is only the root process,
-  // and the standard output devices keep its group leader.
+  // The PID of the current process's group leader.
   static get groupLeader() {
-    return $.scheduler === null
-      ? $.standardDevices.groupLeader
-      : $.scheduler.current().groupLeader;
-  }
-
-  static set groupLeader(pid) {
-    const owner =
-      $.scheduler === null ? $.standardDevices : $.scheduler.current();
-
-    owner.groupLeader = pid;
+    return $.scheduler.current().groupLeader;
   }
 
   // The offset :erlang.time_offset/0 gives, in nanoseconds, or null before its first call. Kept because
@@ -248,14 +239,15 @@ export default class ERTS {
     low: Utils.randomUint32(),
   };
 
-  // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file of a build with
-  // pausable execution on and null otherwise. Public because the entry file sets it. Ported Erlang
-  // functions reach it here through Interpreter.scheduler(). Not imported in this file, which would
-  // put it in every build.
-  static scheduler = null;
+  // The scheduler's class.
+  // Lazy getter, because scheduler -> erts is a module cycle: the class isn't defined yet when this
+  // module runs before the scheduler's.
+  static get scheduler() {
+    return Scheduler;
+  }
 
   // The standard output devices, user and standard_error.
-  // Lazy getter for the same reason as regex: standard devices -> interpreter -> erts is a module
+  // Lazy getter for the same reason as scheduler: standard devices -> interpreter -> erts is a module
   // cycle.
   static get standardDevices() {
     return StandardDevices;
@@ -268,13 +260,13 @@ export default class ERTS {
   static structFields = {};
 
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
-  // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
+  // Lazy getter for the same reason as scheduler: string unicode -> type -> erts is a module cycle.
   static get StringUnicode() {
     return StringUnicode;
   }
 
   // What :erlang.system_flag/2 changes, but for the backtrace depth, which callStack keeps.
-  // Lazy getter for the same reason as regex: system flags -> type -> erts is a module cycle.
+  // Lazy getter for the same reason as scheduler: system flags -> type -> erts is a module cycle.
   static get systemFlags() {
     return SystemFlags;
   }
@@ -394,6 +386,11 @@ export default class ERTS {
     return result;
   }
 
+  // The call stack frame of the call that the init process was spawned with, as on the BEAM.
+  static initCall() {
+    return CallStack.newFrame("erl_init", "start", 2);
+  }
+
   // Whether the Task struct is one that registerPromise() made for a JS promise, also when its promise
   // was taken already. Any other task was made in Elixir, like with Task.async/1, and never had one.
   static isPromiseTask(taskStruct) {
@@ -414,12 +411,9 @@ export default class ERTS {
     );
   }
 
-  // The PID registered under the name (an atom), or null when nobody has it. Without the scheduler only
-  // the standard output devices have names.
+  // The PID registered under the name (an atom), or null when nobody has it.
   static lookupName(name) {
-    return $.scheduler === null
-      ? $.standardDevices.lookup(name)
-      : $.scheduler.whereis(name);
+    return $.scheduler.whereis(name);
   }
 
   // Erlang's monotonic time in milliseconds, see :erlang.monotonic_time/0. It stands still while this
@@ -459,7 +453,7 @@ export default class ERTS {
 
     // The owner is this thread's root process, whichever process made the JS call. So only the root's code
     // passes the owner checks of Elixir's Task functions. Awaiting the task in a process checks no owner.
-    const owner = $.scheduler?.rootProcess().pid ?? $.INIT_PID;
+    const owner = $.scheduler.rootProcess().pid;
 
     return Type.taskStruct($.#TASK_MFA, owner, ref);
   }

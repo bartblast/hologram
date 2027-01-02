@@ -170,6 +170,36 @@ defmodule Hologram.Compiler.Bytecode.PauseTargetsTest do
     end
   end
 
+  describe "pauses?/1" do
+    test "is true when an instruction can pause" do
+      for instruction <- [
+            {:call_fun, 1},
+            {:wait, {:f, 1}},
+            {:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}},
+            {:call_ext, 0, {:extfunc, :erlang, :yield, 0}}
+          ] do
+        assert pauses?([{:call, 1, {:m, :g, 1}}, instruction, :return])
+      end
+    end
+
+    test "is false when no instruction can pause" do
+      refute pauses?([{:call, 1, {:m, :g, 1}}, {:call_ext, 1, {:extfunc, :n, :h, 1}}, :return])
+    end
+
+    test "is false for the dispatching function of a protocol, which list/1 gives as pausing" do
+      beam_file =
+        Protocol2
+        |> CompiledErlang.beam_path()
+        |> File.read!()
+        |> BeamFile.read()
+
+      run = Enum.find(beam_file.functions, &(&1.name == :run))
+
+      refute pauses?(run.body)
+      assert list(beam_file)[{:run, 1}] == :pauses
+    end
+  end
+
   defp body_targets(body) do
     function = %{name: :f, arity: 1, body: body}
 

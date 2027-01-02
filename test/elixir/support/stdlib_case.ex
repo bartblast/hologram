@@ -22,7 +22,7 @@ defmodule Hologram.Test.StdlibCase do
   alias Hologram.Test.StdlibSuite
 
   # Entries for cases, grouped by the reason they're listed for. An entry covers the case in all the
-  # groups it's in.
+  # groups it's in, or with all the parameter sets of its ExUnit module.
   @type case_list :: [{String.t(), [StdlibRunner.case_entry()]}]
 
   # Where a suite comes from: Elixir's own tests, the tests of OTP's emulator (ERTS) or the ones of
@@ -171,10 +171,11 @@ defmodule Hologram.Test.StdlibCase do
 
   @doc """
   Returns a message for each case that failed without being listed, case listed as failing that timed
-  out, case listed as failing that has a result but didn't fail in any of its groups, name listed
-  without its module that several modules have, listed entry that isn't a case, and case listed more
-  than once, and one for a suite without cases. A failed callback of the suite, of a group or
-  of an ExUnit module always gets a message, since the lists hold only cases. Takes the suite's
+  out, case listed as failing that has a result but didn't fail in any of its groups or with any of
+  its parameter sets, name listed without its module that several modules have, listed entry that
+  isn't a case, and case listed more than once, and one for a suite without cases. A failed callback
+  of the suite, of a group or of an ExUnit module always gets a message, since the lists hold only
+  cases. Takes the suite's
   cases, the results of the run, and the lists as in `assert_suite_passes/3`.
   """
   @spec problems([StdlibSuite.suite_case()], [StdlibRunner.result()],
@@ -309,8 +310,8 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   # Names a case's module only when several modules have a case of that name, and its groups only when
-  # they tell apart its places, for a case that is in several. A callback's module is named whenever the
-  # suite has several.
+  # they tell apart its places, for a case that is in several or runs with several parameter sets. A
+  # callback's module is named whenever the suite has several.
   defp label(%{callback?: true, module: module, name: name, groups: groups}, cases) do
     modules = Enum.uniq_by(cases, & &1.module)
     module_part = if length(modules) > 1, do: [module], else: []

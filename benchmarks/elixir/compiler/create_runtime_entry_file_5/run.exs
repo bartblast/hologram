@@ -2,6 +2,7 @@ alias Hologram.Commons.FileUtils
 alias Hologram.Commons.PLT
 alias Hologram.Compiler
 alias Hologram.Compiler.CallGraph
+alias Hologram.Compiler.PausableFunctions
 alias Hologram.Reflection
 
 Benchee.run(
@@ -22,7 +23,7 @@ Benchee.run(
     module_info_plt = CallGraph.module_info_plt(call_graph)
 
     mfa_sets = %{
-      pausable_mfas: MapSet.new(),
+      pausable_mfas: PausableFunctions.list(call_graph.erlang_info_plt),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 

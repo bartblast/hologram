@@ -16,6 +16,7 @@ defmodule Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module4 
   # Calls a function that only the server can run.
   def fun_1(x), do: {:gen_tcp.close(x)}
 
-  # Calls a function that the client can run.
-  def fun_2(x), do: {:calendar.gregorian_seconds_to_datetime(x)}
+  # Calls a function that the client can run. It can't pause in any OTP version, since a call to one that
+  # can makes a longer function.
+  def fun_2(x), do: {:calendar.seconds_to_time(x)}
 end

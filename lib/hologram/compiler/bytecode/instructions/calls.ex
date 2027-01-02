@@ -28,8 +28,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
   # The hand-ported functions that can pause the process, with the names of the scheduler's blocks for
-  # them, which pausable code enters instead of calling the ports. The BEAM implements the ones of
-  # erlang in C. The others aren't C functions: they wait for a task or an output device, or call a
+  # them, which pausable code enters instead of calling the ports. On the BEAM
+  # erlang:hibernate/3 is implemented in C, and a call of erlang:hibernate/0 or erlang:yield/0 is an
+  # instruction. The others are compiled there: they wait for a task or an output device, or call a
   # function that can wait.
   @scheduler_blocks %{
     {ErlangError, :normalize, 2} => "normalizeError",
@@ -44,6 +45,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {String, :replace, 3} => "replaceString",
     {Task, :await, 1} => "awaitTask",
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",
+    {:erlang, :hibernate, 0} => "hibernateInPlace",
     {:erlang, :hibernate, 3} => "hibernate",
     {:erlang, :yield, 0} => "yield",
     {:error_handler, :undefined_function, 3} => "undefinedFunction",
@@ -178,6 +180,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when arity in [2, 3],
       do: encode_tail_apply(context, erlang_apply(context, arity))
 
+  # On the BEAM a call of hibernate/0 or yield/0 is an instruction of the function that makes it: in
+  # erlang.beam both only call themselves, and the loader replaces each call of them. The caller returns
+  # after the instruction, so the process waits in the caller. The stack frame is gone by then, so no y
+  # register is kept.
+  def encode(
+        {:call_ext_only, arity, {:extfunc, :erlang, name, 0} = mfa},
+        %Context{mode: :pausable} = context
+      )
+      when name in [:hibernate, :yield] do
+    {call_js, call_context} = encode({:call_ext, arity, mfa}, %{context | frame_size: 0})
+    {return_js, new_context} = encode(:return, call_context)
+    {[call_js, "\n", return_js], new_context}
+  end
+
   def encode(
         {:call_ext_only, _arity, {:extfunc, module, name, arity}},
         %Context{mode: :pausable} = context
@@ -201,7 +217,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   # The hand-written apply/3 gives the BEAM's badarg and undef errors and checks exports. It's called
-  # through Interpreter.applySync.
+  # through Interpreter.applySync, for a function that can't pause.
   def encode({:apply, arity}, context), do: encode_apply(context, apply_call(context, arity))
 
   def encode({:apply_last, arity, _dealloc}, context),
@@ -536,12 +552,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  # The call whose function is known only at run time is given as the JS of the plain call, and the
-  # name and the args of the scheduler function that makes it in pausable code.
-  defp encode_apply(
-         %Context{mode: :pausable} = context,
-         {plain_js, {name, args_js}, call_context}
-       ) do
+  # The call whose function is known only at run time is given as the JS of the plain call, for a
+  # target that can't pause, and the name and the args of the scheduler function that makes it.
+  defp encode_apply(context, {plain_js, {name, args_js}, call_context}) do
     target_js = %{
       call: "$.#{name}(#{args_js})",
       entry: "$.#{name}Entry(#{args_js})",
@@ -552,20 +565,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {[Context.location_js(context), js], new_context}
   end
 
-  defp encode_apply(context, {plain_js, _scheduler_call, call_context}) do
-    {x0, new_context} = Context.register(call_context, {:x, 0})
-    {[Context.location_js(context), x0, " = ", plain_js, ";"], new_context}
-  end
-
   # The BEAM drops the caller's frame whatever apply calls, a BIF included.
-  defp encode_tail_apply(
-         %Context{mode: :pausable} = context,
-         {_plain_js, {name, args_js}, new_context}
-       ),
-       do: {[Context.tail_call_js(context), "return $.#{name}Last(#{args_js});"], new_context}
-
-  defp encode_tail_apply(context, {plain_js, _scheduler_call, new_context}),
-    do: {[Context.tail_call_js(context), Context.return_js(context, plain_js)], new_context}
+  defp encode_tail_apply(context, {_plain_js, {name, args_js}, new_context}),
+    do: {[Context.tail_call_js(context), "return $.#{name}Last(#{args_js});"], new_context}
 
   # The args are in x0..x(n-1), the module in x(n) and the function in x(n+1).
   defp apply_call(context, arity) do

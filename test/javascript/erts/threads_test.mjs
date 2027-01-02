@@ -22,7 +22,6 @@ defineRuntimeGlobals();
 describe("Threads", () => {
   const originalHandlers = Threads.handlers;
   const originalLastNowMicroseconds = ERTS.lastNowMicroseconds;
-  const originalScheduler = ERTS.scheduler;
 
   // What the handlers were given, oldest first, each as [slot, peerSlot, name of the body].
   let handled;
@@ -131,7 +130,6 @@ describe("Threads", () => {
     Threads.handlers = {entry: handler, message: handler, spawn: handler};
 
     ERTS.lastNowMicroseconds = 0n;
-    ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
   });
 
@@ -148,7 +146,6 @@ describe("Threads", () => {
     ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
     ERTS.lastNowMicroseconds = originalLastNowMicroseconds;
-    ERTS.scheduler = originalScheduler;
     ERTS.threads = null;
   });
 

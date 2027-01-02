@@ -5,9 +5,8 @@ defmodule Hologram.Compiler.LibraryIR do
   # call graph an edge that their compiled code may not show (see
   # Hologram.Compiler.CallGraph.build_beam_module/4), and when asked for, the clause heads of the other
   # functions, which error reports show. Those edges are the calls that Hologram.Compiler.DynamicCallSites
-  # finds, and with pausable execution on, also the children, the start functions and the servers that
-  # Hologram.Compiler.OtpChildren finds. The functions are picked whether pausable execution is on or not,
-  # so library IR doesn't depend on that setting.
+  # finds, and the children, the start functions and the servers that Hologram.Compiler.OtpChildren
+  # finds.
   #
   # The functions are picked in the debug info, before the slow steps that turn it into IR. The rule
   # looks for what each of those edges needs, and doesn't check that the edge is there: a function kept

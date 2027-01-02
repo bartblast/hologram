@@ -219,16 +219,6 @@ defmodule Hologram do
     Process.whereis(Mix.ProjectStack) != nil and Mix.Project.get() != nil
   end
 
-  # Whether the client runs compiled code on the scheduler (see assets/js/erts/scheduler.mjs), which
-  # the runtime bundle ships only then. On by default, and only tests turn it off. Read when called,
-  # not at compile time, so that they can change it.
-  # TODO: in #2305, remove this setting with the way compiled code runs without the scheduler.
-  @doc false
-  @spec pausable_execution?() :: boolean
-  def pausable_execution? do
-    Application.get_env(:hologram, :pausable_execution, true)
-  end
-
   # Does nothing on the server, where there is no page to run the action on. Implemented in JavaScript
   # for the client.
   @doc false
@@ -258,8 +248,7 @@ defmodule Hologram do
     Application.get_env(:hologram, :share_page_code, false)
   end
 
-  # Whether the runtime bundle ships the pool of web workers (see assets/js/erts/worker_pool.mjs), which
-  # it does only with pausable execution on, as the workers run their calls on the scheduler. Off by
+  # Whether the runtime bundle ships the pool of web workers (see assets/js/erts/worker_pool.mjs). Off by
   # default, and only tests turn it on. Read when called, not at compile time, so that they can change it.
   # TODO: in #2314, turn it on.
   @doc false

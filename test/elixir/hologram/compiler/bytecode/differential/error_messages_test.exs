@@ -341,9 +341,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
     other_modules = opts[:other_modules] ++ @other_modules ++ elixir_modules
     ported = CallGraph.manually_ported_elixir_mfas() ++ opts[:ported]
 
+    caller = BytecodeRunner.compile_erlang(@caller_source, [:debug_info])
+
     [
-      caller: BytecodeRunner.compile_erlang(@caller_source, [:debug_info]),
-      prepared_other_modules: prepare_other_modules(other_modules, ported: ported)
+      caller: caller,
+      prepared_other_modules: prepare_other_modules(other_modules, main: caller, ported: ported)
     ]
   end
 

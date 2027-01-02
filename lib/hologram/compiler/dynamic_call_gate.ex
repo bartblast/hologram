@@ -14,23 +14,22 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # anything else opens it. Anything the walk cannot see opens it too: an entry (a function the
   # runtime's JavaScript calls), a function no reached function calls, a module vertex among the callers
   # (the runtime calls a component's functions), and a caller whose code shows no call that names the
-  # function (a capture, a protocol dispatch, a call the graph was given by hand). With pausable
-  # execution on, a child spec that names the function as its start function, such as
-  # `%{id: 1, start: {Worker, :start_link, [x]}}`, is such a call too, with the args in the spec (see
+  # function (a capture, a protocol dispatch, a call the graph was given by hand). A child spec that
+  # names the function as its start function, such as `%{id: 1, start: {Worker, :start_link, [x]}}`, is
+  # such a call too, with the args in the spec (see
   # Hologram.Compiler.DynamicCallSites.child_start_args/2), and so is a start function written
   # anywhere else, like in a variable or in the args of a helper that builds the child spec, when
   # its name starts with "start" (see Hologram.Compiler.OtpChildren). A supervisor can add args to
   # the ones in the spec, so it's a call of the function of the same name with more parameters too,
   # and there each argument can be anything, which opens. A function that runs only on the server,
   # like a page's init/3, is an exception, as in the graph: only a start with exactly as many
-  # written args as it takes is a call of it. With it off, the graph has no edge for them, so none
-  # is read: it would explain an edge that comes from something else.
+  # written args as it takes is a call of it.
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). With pausable execution on, so is the
-  # start function of a child spec that isn't written out, such as `{mod, :start_link, [x]}`, and one
-  # written anywhere else without its args list, such as `child(Worker, :start_link, args)` (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). So is the start function of a
+  # child spec that isn't written out, such as `{mod, :start_link, [x]}`, and one written anywhere else
+  # without its args list, such as `child(Worker, :start_link, args)` (see
   # Hologram.Compiler.DynamicCallSites.list_indirect_child_starts/1). When the callers the graph has
   # keep a call closed, the reached indirect calls that can land on the function are followed too:
   # those with its name and arity, or with an argument list the code does not write out, on its module
@@ -93,11 +92,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # What the gate is given besides the page's reach: what the runtime's own dynamic calls open and
   # its indirect calls (see Hologram.Compiler.CallGraph.runtime_dynamic_calls/3), and the IR PLT the
   # callers' code is read from, where a module it does not hold yet is put once read.
-  # pausable_execution? is the setting the graph was built with, which decides whether start functions
-  # count.
   @type t :: %{
           ir_plt: PLT.t(),
-          pausable_execution?: boolean,
           runtime: CallGraph.runtime_dynamic_calls()
         }
 
@@ -112,7 +108,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
   module that is not its function's parameter, those a dynamic call makes on a parameter some
   caller can pass anything else than a module written in the code, those the runtime opens, and
   those of a runtime function's closed dynamic call that a reached caller of the runtime function
-  can open (see runtime_dynamic_calls/4). With no gate, every reflection function is open, which is
+  can open (see runtime_dynamic_calls/3). With no gate, every reflection function is open, which is
   what the compiler did before it had one.
 
   The callers of a function are the reached ones the graph has. In an Elixir module, they are also
@@ -142,7 +138,6 @@ defmodule Hologram.Compiler.DynamicCallGate do
       indirect_calls: index_indirect_calls(reached_vertices, runtime_indirect_calls),
       ir_plt: gate.ir_plt,
       module_callers?: false,
-      pausable_execution?: gate.pausable_execution?,
       reached: MapSet.new(reached_vertices)
     }
 
@@ -170,9 +165,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   @doc """
   Returns what the runtime's own dynamic calls open for every page, and the runtime's indirect
-  calls, from the graph that still holds the runtime's MFAs, the lists of them, the IR PLT the callers'
-  code is read from, and whether the graph was built with pausable execution on. A function's callers are
-  found as in open_functions/4:
+  calls, from the graph that still holds the runtime's MFAs, the lists of them, and the IR PLT the
+  callers' code is read from. A function's callers are found as in open_functions/4:
 
     * `:indirect_calls` - the indirect calls of the runtime's functions, each once, sorted, which
       can land on a page's function. A runtime function's parameter counts as `:other` in them,
@@ -185,9 +179,9 @@ defmodule Hologram.Compiler.DynamicCallGate do
     * `:page_callers` - the callers of each exposed function that are not the runtime's shared
       MFAs, taken here because the pages graph has those and their edges taken out.
   """
-  @spec runtime_dynamic_calls(Digraph.t(), CallGraph.runtime_lists(), PLT.t(), boolean) ::
+  @spec runtime_dynamic_calls(Digraph.t(), CallGraph.runtime_lists(), PLT.t()) ::
           CallGraph.runtime_dynamic_calls()
-  def runtime_dynamic_calls(graph, runtime_lists, ir_plt, pausable_execution?) do
+  def runtime_dynamic_calls(graph, runtime_lists, ir_plt) do
     %{mfas: runtime_mfas, shared_mfas: shared_mfas} = runtime_lists
     runtime = MapSet.new(runtime_mfas)
 
@@ -200,7 +194,6 @@ defmodule Hologram.Compiler.DynamicCallGate do
       indirect_calls: index_indirect_calls(callees, []),
       ir_plt: ir_plt,
       module_callers?: true,
-      pausable_execution?: pausable_execution?,
       reached: runtime
     }
 
@@ -343,7 +336,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   # The indirect calls among the given vertices and the given ones of the runtime, by the name and
   # the arity they call, which is nil when the code does not show it. The caller of a runtime's call
-  # is nil: none of its arguments is a parameter (see runtime_dynamic_calls/4), so none needs it.
+  # is nil: none of its arguments is a parameter (see runtime_dynamic_calls/3), so none needs it.
   defp index_indirect_calls(vertices, runtime_indirect_calls) do
     runtime_index =
       Enum.group_by(
@@ -400,25 +393,16 @@ defmodule Hologram.Compiler.DynamicCallGate do
     end
   end
 
-  # The calls in the given clause that name the function, those of its start functions included when
-  # they count.
-  defp list_named_calls(clause, module, function, context) do
-    child_starts =
-      if context.pausable_execution?,
-        do: DynamicCallSites.child_start_args(clause, function),
-        else: []
-
-    DynamicCallSites.call_args(clause, module, function) ++ child_starts
+  # The calls in the given clause that name the function, those of its start functions included.
+  defp list_named_calls(clause, module, function) do
+    DynamicCallSites.call_args(clause, module, function) ++
+      DynamicCallSites.child_start_args(clause, function)
   end
 
-  # Like list_named_calls/4, for the calls that only might run the function.
-  defp list_possible_calls(clause, module, function, context) do
-    child_starts =
-      if context.pausable_execution?,
-        do: DynamicCallSites.possible_child_start_args(clause, function),
-        else: []
-
-    DynamicCallSites.possible_call_args(clause, module, function) ++ child_starts
+  # Like list_named_calls/3, for the calls that only might run the function.
+  defp list_possible_calls(clause, module, function) do
+    DynamicCallSites.possible_call_args(clause, module, function) ++
+      DynamicCallSites.possible_child_start_args(clause, function)
   end
 
   # The clauses of each function of the module, read from its IR.
@@ -487,10 +471,10 @@ defmodule Hologram.Compiler.DynamicCallGate do
     {code_functions, new_state} = code_functions(caller, context, state)
 
     named_calls =
-      call_arg_kinds(code_functions, index, &list_named_calls(&1, module, function, context))
+      call_arg_kinds(code_functions, index, &list_named_calls(&1, module, function))
 
     possible_calls =
-      call_arg_kinds(code_functions, index, &list_possible_calls(&1, module, function, context))
+      call_arg_kinds(code_functions, index, &list_possible_calls(&1, module, function))
 
     # A call that only might run the function doesn't explain why the graph has this caller.
     if named_calls == [] do

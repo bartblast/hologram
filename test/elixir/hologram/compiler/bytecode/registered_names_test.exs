@@ -124,7 +124,7 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
       assert_runs_like_beam(source, calls, tmp_dir, other_modules: object_codes([Process]))
     end
 
-    # The child gets its message before it runs in plain mode, where it couldn't wait for one.
+    # The child gets its message before it runs, so it never has to wait for one.
     test "register/2 with a taken name", %{tmp_dir: tmp_dir} do
       source = """
       -module(registered_names_test_taken).

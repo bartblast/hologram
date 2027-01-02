@@ -867,7 +867,6 @@ describe("Scheduler", () => {
     });
 
     it("spawn() in a web worker puts the worker's slot in the PID, as spawner and home", () => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -880,14 +879,12 @@ describe("Scheduler", () => {
         assert.strictEqual(ProcessNumber.homeSlot(process1.id), 2);
         assert.strictEqual(ProcessNumber.spawnerSlot(process1.id), 2);
       } finally {
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Threads.reset();
       }
     });
 
     it("lookup() finds a web worker's process by the PID list_to_pid/1 reads back", () => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -899,7 +896,6 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(pid, process.pid);
         assert.strictEqual(Scheduler.lookup(pid), process);
       } finally {
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Threads.reset();
       }
@@ -945,10 +941,8 @@ describe("Scheduler", () => {
 
   describe("in a web worker", () => {
     const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
-    const originalScheduler = ERTS.scheduler;
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
     });
@@ -956,7 +950,6 @@ describe("Scheduler", () => {
     afterEach(() => {
       Scheduler.reset();
       Threads.reset();
-      ERTS.scheduler = originalScheduler;
       ERTS.threads = null;
     });
 
@@ -3272,6 +3265,74 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("takesPriorityMessages()", () => {
+    function spawnPaused() {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    it("is false for a process with no alias, link or monitor", () => {
+      assert.isFalse(Scheduler.takesPriorityMessages(spawnPaused()));
+    });
+
+    it("is true while the process has an alias made with the priority option", () => {
+      const process = spawnPaused();
+      Scheduler.alias(process, ERTS.uniqueReference(), "reply", false);
+      assert.isFalse(Scheduler.takesPriorityMessages(process));
+
+      const ref = ERTS.uniqueReference();
+      Scheduler.alias(process, ref, "explicit_unalias", true);
+      assert.isTrue(Scheduler.takesPriorityMessages(process));
+
+      Scheduler.unalias(process, ref);
+      assert.isFalse(Scheduler.takesPriorityMessages(process));
+    });
+
+    it("is true while the process has its side of a link made with the priority option", () => {
+      const process = spawnPaused();
+      const linked = spawnPaused();
+
+      Scheduler.link(process, linked, true);
+      assert.isTrue(Scheduler.takesPriorityMessages(process));
+      assert.isFalse(Scheduler.takesPriorityMessages(linked));
+
+      Scheduler.link(process, linked);
+      assert.isFalse(Scheduler.takesPriorityMessages(process));
+    });
+
+    it("is false for a link made with the priority option that is being unlinked", () => {
+      const process = spawnPaused();
+      Scheduler.link(process, spawnPaused(), true);
+
+      // The unlink waits for the answer of a process on another slot.
+      const [link] = process.links.values();
+      link.unlinkId = 1;
+
+      assert.isFalse(Scheduler.takesPriorityMessages(process));
+    });
+
+    it("is true while the process has a monitor made with the priority option", () => {
+      const owner = spawnPaused();
+      const target = spawnPaused();
+      const ref = ERTS.uniqueReference();
+
+      Scheduler.monitor(owner, target, ref, Type.atom("process"), target.pid, {
+        alias: "explicit_unalias",
+        priority: true,
+      });
+
+      assert.isTrue(Scheduler.takesPriorityMessages(owner));
+      assert.isFalse(Scheduler.takesPriorityMessages(target));
+
+      // The alias stays, but without the priority
+      Scheduler.demonitor(owner, ref);
+      assert.strictEqual(owner.aliases.size, 1);
+      assert.isFalse(Scheduler.takesPriorityMessages(owner));
+    });
+  });
+
   describe("registered names", () => {
     const message = Type.atom("my_message");
     const name = Type.atom("my_name");
@@ -3494,16 +3555,8 @@ describe("Scheduler", () => {
       );
     });
 
-    it("the root process starts with the one of the standard output devices", () => {
-      StandardDevices.groupLeader = pid1;
-      assert.strictEqual(Scheduler.current().groupLeader, pid1);
-
-      StandardDevices.groupLeader = pid2;
-      assert.strictEqual(Scheduler.current().groupLeader, pid1);
-    });
-
     it("the standard output devices have the user device", () => {
-      StandardDevices.groupLeader = pid1;
+      Scheduler.current().groupLeader = pid1;
 
       for (const pid of [
         StandardDevices.userPid,
@@ -4171,6 +4224,7 @@ describe("Scheduler", () => {
 
   for (const [nameText, trapsExits] of [
     ["elixir_config", false],
+    ["elixir_sup", true],
     ["erl_signal_server", true],
     ["global_name_server", true],
     ["kernel_sup", true],
@@ -4213,7 +4267,7 @@ describe("Scheduler", () => {
       });
 
       it("isn't there when its module doesn't have the function that starts it", () => {
-        Interpreter.definePausableFunction("hologram_kernel", "run", 0, pauser);
+        Interpreter.definePausableFunction("hologram_kernel", "run", 2, pauser);
 
         assert.isNull(Scheduler.lookupName(name));
         assert.isFalse(Scheduler.sendToName(name, message));
@@ -4370,6 +4424,7 @@ describe("Scheduler", () => {
   it("each server started on demand starts while the others live", () => {
     const names = [
       "elixir_config",
+      "elixir_sup",
       "erl_signal_server",
       "global_name_server",
       "kernel_sup",
@@ -4946,6 +5001,65 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "done");
       assertJsError(process.result.caught, "TypeError", "my error");
       assert.isFalse(deferring);
+    });
+
+    it("gives the continuation that catches an error of the promise's own then() its label, with its saved values on the stack", () => {
+      let caught = null;
+
+      const catcher = (stack, label, thrown) => {
+        caught = {label, saved: stack.pop(), error: thrown};
+        return stack.pop();
+      };
+
+      catcher.catches = true;
+
+      class MyPromise extends Promise {
+        then() {
+          throw error;
+        }
+      }
+
+      const process = Scheduler.spawn(
+        buildCaller(awaiter(new MyPromise(() => {})), catcher, ["saved"]),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(caught, {
+        label: CATCHER_LABEL,
+        saved: "saved",
+        error,
+      });
+    });
+
+    it("takes the waiting function's frame off the call stack when the promise's own then() throws", () => {
+      globalThis.Hologram.config.stacktraces = true;
+      let frames = null;
+
+      const catcher = (stack) => {
+        frames = CallStack.frames().length;
+        return stack.pop();
+      };
+
+      catcher.catches = true;
+
+      class MyPromise extends Promise {
+        then() {
+          throw error;
+        }
+      }
+
+      const entry = Scheduler.tracedEntry(
+        CallStack.newFrame("my_module", "my_fun", 0),
+        awaiter(new MyPromise(() => {})),
+      );
+
+      Scheduler.spawn(buildCaller(entry, catcher), []);
+      Scheduler.run();
+
+      assert.strictEqual(frames, 0);
     });
 
     it("goes on when the promise's own then() calls back before it returns, with what it gave first", () => {
@@ -5558,8 +5672,6 @@ describe("Scheduler", () => {
     }
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-
       for (const functionName of ["undefined_function", "undefined_lambda"]) {
         Interpreter.defineErlangFunction("aaa_handler", functionName, 3, () =>
           Type.atom("asked"),
@@ -5571,7 +5683,6 @@ describe("Scheduler", () => {
       delete globalThis.Erlang_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Handler;
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("waits for an exported function that waits", async () => {
@@ -6010,6 +6121,35 @@ describe("Scheduler", () => {
         sinon.assert.notCalled(finish);
         assert.deepStrictEqual(CallStack.frames(), []);
       });
+    });
+
+    it("catchLevel() leaves out the runtime's function that settles a WaitingCall", async () => {
+      const levels = [];
+
+      const logLevel = () =>
+        levels.push(Scheduler.catchLevel(Scheduler.current()));
+
+      const waitingCall = new WaitingCall(
+        (scheduler) => {
+          logLevel();
+
+          return scheduler.awaitPromise(Promise.resolve(1), (stack) => {
+            logLevel();
+            return stack.pop();
+          });
+        },
+        () => term,
+        () => term,
+      );
+
+      sinon.stub(globalThis.Elixir_IO, "inspect/1").returns(waitingCall);
+
+      assert.deepStrictEqual(await startBlock("inspect1", [term]), {
+        returned: term,
+      });
+
+      // The one that counts is the block's caller
+      assert.deepStrictEqual(levels, [1, 1]);
     });
 
     describe("a WaitingCall with a recover", () => {
@@ -6519,6 +6659,37 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(depths, [[1, 0]]);
     });
 
+    it("is the call the process is at only while it sleeps", () => {
+      const seen = [];
+
+      Interpreter.definePausableFunction("hibernate_test", "woken", 0, () => {
+        const {restingCall, hibernating} = Scheduler.current();
+        seen.push(restingCall, hibernating);
+
+        return state.stack.pop();
+      });
+
+      const process = Scheduler.spawn(
+        buildHibernator([module, fun, Type.list()]),
+        [],
+      );
+
+      assert.isFalse(process.hibernating);
+      Scheduler.run();
+
+      assert.isTrue(process.hibernating);
+
+      assert.deepStrictEqual(
+        process.restingCall,
+        CallStack.newFrame("erlang", "hibernate", 3),
+      );
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.deepStrictEqual(seen, [null, false]);
+    });
+
     it("runs the function at once when a message waits, and leaves the messages", () => {
       let messages;
 
@@ -6694,6 +6865,256 @@ describe("Scheduler", () => {
           assert.strictEqual(process.result, "finished");
         });
       }
+    });
+  });
+
+  describe("hibernateInPlace()", () => {
+    const a = Type.atom("a");
+    const ok = Type.atom("ok");
+
+    // Returns a block that calls erlang:hibernate/0 with a frame on the call stack, and then returns the
+    // result with the saved value and what the process looks like.
+    function buildHibernator() {
+      return buildCaller(
+        () => {
+          CallStack.push(buildFrame("caller"));
+          return Scheduler.hibernateInPlace;
+        },
+        (stack) => {
+          const {hibernating, mailbox} = Scheduler.current();
+          x[0] = [x[0], stack.pop(), hibernating, mailbox.toArray()];
+
+          return stack.pop();
+        },
+        ["saved"],
+      );
+    }
+
+    it("sleeps with its stacks until a message arrives, which it leaves", () => {
+      const process = Scheduler.spawn(buildHibernator(), []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.isTrue(process.hibernating);
+      assert.isNull(process.restingCall);
+      assert.strictEqual(process.frames.length, 1);
+      assert.include(process.stack, "saved");
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, [ok, "saved", false, [a]]);
+    });
+
+    it("returns at once when a message waits", () => {
+      const pauseSpy = sinon.spy(Scheduler, "pause");
+
+      const process = Scheduler.spawn(buildHibernator(), []);
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.result, [ok, "saved", false, [a]]);
+      sinon.assert.notCalled(pauseSpy);
+    });
+
+    it("stays asleep when it goes on without a message", () => {
+      const process = Scheduler.spawn(buildHibernator(), []);
+      Scheduler.run();
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.isTrue(process.hibernating);
+    });
+  });
+
+  describe("spawn()", () => {
+    it("keeps the parent, and the initial call of a process spawned with a fun", () => {
+      const applyCall = CallStack.newFrame("erlang", "apply", 2);
+      let child = null;
+
+      const process = Scheduler.spawn((stack) => {
+        child = Scheduler.spawn(() => null, []);
+        return stack.pop();
+      }, []);
+
+      assert.strictEqual(process.parent, ERTS.INIT_PID);
+      assert.deepStrictEqual(process.initialCall, applyCall);
+
+      Scheduler.run();
+
+      assert.strictEqual(child.parent, process.pid);
+      assert.deepStrictEqual(child.initialCall, applyCall);
+    });
+
+    it("has the process at its initial call until it runs", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      assert.strictEqual(process.restingCall, process.initialCall);
+
+      Scheduler.run();
+
+      assert.isNull(process.restingCall);
+      assert.isNotNull(process.initialCall);
+    });
+  });
+
+  describe("stackFrames()", () => {
+    const first = CallStack.newFrame("my_module", "first", 0);
+    const second = CallStack.newFrame("my_module", "second", 1);
+
+    function buildCode(frame) {
+      const code = () => null;
+      code.frame = frame;
+
+      return code;
+    }
+
+    // The JS function of a group whose two members have the labels 5 to 7 and from 8 on.
+    function buildGroup() {
+      const group = () => null;
+
+      group.members = [
+        [5, {frame: first}],
+        [8, {frame: second}],
+      ];
+
+      return group;
+    }
+
+    // Returns a waiting process with the entries on its stack, which goes on at the given block.
+    function buildProcess(entries, next = () => null) {
+      const process = Scheduler.spawn((stack) => {
+        stack.push(...entries);
+        return Scheduler.pause(next);
+      }, []);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    it("gives the functions on the stack, innermost first, and skips the other entries", () => {
+      const process = buildProcess([
+        Type.atom("a"),
+        buildCode(first),
+        3,
+        () => null,
+        buildCode(second),
+      ]);
+
+      assert.deepStrictEqual(Scheduler.stackFrames(process), [second, first]);
+    });
+
+    it("gives the member of a group that the label above it belongs to", () => {
+      const group = buildGroup();
+
+      for (const [label, frame] of [
+        [5, first],
+        [7, first],
+        [8, second],
+        [20, second],
+      ]) {
+        assert.deepStrictEqual(
+          Scheduler.stackFrames(buildProcess([group, label])),
+          [frame],
+        );
+      }
+    });
+
+    it("gives the member of a group that the process waits in", () => {
+      const process = buildProcess([buildGroup()], 9);
+
+      assert.deepStrictEqual(Scheduler.stackFrames(process), [second]);
+    });
+
+    it("gives the member of a group that waited for a promise that has settled", async () => {
+      const process = Scheduler.spawn((stack) => {
+        stack.push(buildGroup(), 9);
+
+        return Scheduler.awaitPromise(Promise.resolve(1), stack.pop());
+      }, []);
+
+      Scheduler.run();
+      assert.deepStrictEqual(Scheduler.stackFrames(process), [second]);
+
+      // Suspended, so that it doesn't run when the promise settles.
+      Scheduler.suspend(Scheduler.current(), process);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      assert.strictEqual(process.status, "runnable");
+      assert.deepStrictEqual(Scheduler.stackFrames(process), [second]);
+    });
+
+    it("gives the member of a group that waits for a promise, in the promise's own then()", () => {
+      globalThis.Hologram.config.stacktraces = false;
+      const answers = [];
+
+      // Asks directly, and in a function that JS calls in the process.
+      const ask = (stack) => {
+        answers.push(
+          Scheduler.stackFrames(Scheduler.current()),
+          Erlang["process_info/2"](
+            Scheduler.current().pid,
+            Type.atom("current_function"),
+          ),
+        );
+
+        return stack.pop();
+      };
+
+      class MyPromise extends Promise {
+        then() {
+          ask([]);
+          Scheduler.callEntry(ask, []);
+        }
+      }
+
+      const process = Scheduler.spawn((stack) => {
+        stack.push(buildGroup(), 9);
+
+        return Scheduler.awaitPromise(new MyPromise(() => {}), stack.pop());
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+
+      const info = Type.tuple([
+        Type.atom("current_function"),
+        Type.atom("undefined"),
+      ]);
+
+      assert.deepStrictEqual(answers, [
+        [null, second],
+        info,
+        [null, second],
+        info,
+      ]);
+    });
+
+    it("starts with null for a running process, whose function isn't on the stack", () => {
+      let frames = null;
+
+      const process = Scheduler.spawn((stack) => {
+        stack.push(buildCode(first), 2);
+        frames = Scheduler.stackFrames(process);
+        stack.length -= 2;
+
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(frames, [null, first]);
+    });
+
+    it("is empty without compiled functions on the stack", () => {
+      assert.deepStrictEqual(Scheduler.stackFrames(buildProcess([])), []);
+      assert.deepStrictEqual(Scheduler.stackFrames(Scheduler.current()), []);
     });
   });
 
@@ -6888,6 +7309,80 @@ describe("Scheduler", () => {
 
       assert.strictEqual(process.status, "done");
       assert.strictEqual(process.result, 1_000);
+    });
+  });
+  describe("yieldWithFrame()", () => {
+    const frame = CallStack.newFrame("erlang", "yield", 0);
+
+    // Spawns a process that yields and then returns what it got. Returns the process, and its frames on
+    // the call stack and the scheduler's stackFrames() of it while it's out of its turn.
+    function runYielding() {
+      const process = Scheduler.spawn((stack) => {
+        stack.push((stack) => {
+          x[0] = {result: x[0], frames: CallStack.frames().length};
+          return stack.pop();
+        });
+
+        return Scheduler.yieldWithFrame;
+      }, []);
+
+      let seen = null;
+
+      Scheduler.spawn((stack) => {
+        seen = {
+          status: process.status,
+          callStack: [...process.frames],
+          stackFrames: Scheduler.stackFrames(process),
+        };
+
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      return {process, seen};
+    }
+
+    it("has a frame on the call stack until it returns, with client stacktraces on", () => {
+      globalThis.Hologram.config.stacktraces = true;
+      const {process, seen} = runYielding();
+
+      assert.strictEqual(seen.status, "runnable");
+      assert.deepStrictEqual(seen.callStack, [frame]);
+
+      assert.deepStrictEqual(process.result, {
+        result: Type.boolean(true),
+        frames: 0,
+      });
+    });
+
+    it("is on the process's stack until it returns, with client stacktraces off", () => {
+      globalThis.Hologram.config.stacktraces = false;
+      const {process, seen} = runYielding();
+
+      assert.strictEqual(seen.status, "runnable");
+      assert.deepStrictEqual(seen.stackFrames, [frame]);
+
+      assert.deepStrictEqual(process.result, {
+        result: Type.boolean(true),
+        frames: 0,
+      });
+    });
+
+    it("calls the port in code that can't pause", () => {
+      const result = Type.atom("my_result");
+      const port = sinon.stub(Erlang, "yield/0").returns(result);
+
+      try {
+        assert.strictEqual(
+          Scheduler.callEntry(Scheduler.yieldWithFrame, []),
+          result,
+        );
+
+        sinon.assert.calledOnceWithExactly(port);
+      } finally {
+        port.restore();
+      }
     });
   });
 
@@ -9372,6 +9867,23 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("catchLevel()", () => {
+    it("is 0 for the root process", () => {
+      assert.strictEqual(Scheduler.catchLevel(Scheduler.current()), 0);
+    });
+
+    it("is the number of functions on the process's stack that catch errors", () => {
+      const process = Scheduler.spawn((stack) => {
+        stack.push(buildCatcher(), identity, buildCatcher());
+        return Scheduler.pause(() => stack.pop());
+      }, []);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(Scheduler.catchLevel(process), 2);
+    });
+  });
+
   describe("error reports", () => {
     const frame = {...buildFrame("my_fun"), file: "lib/my_module.ex", line: 11};
     const struct = Type.errorStruct("MyError", "my message");
@@ -10650,7 +11162,7 @@ describe("Scheduler", () => {
         it("gives the scheduler's block for a capture of erlang:yield/0", () => {
           const fun = buildCapture("yield", 0, Type.atom("erlang"));
 
-          assert.strictEqual(getEntry(fun, []), Scheduler.yield);
+          assert.strictEqual(getEntry(fun, []), Scheduler.yieldWithFrame);
         });
 
         it("gives the scheduler's block for a capture of erlang:hibernate/3", () => {
@@ -10840,9 +11352,15 @@ describe("Scheduler", () => {
           Type.list(),
         ];
 
-        assert.strictEqual(Scheduler.applyEntry(...yieldArgs), Scheduler.yield);
+        assert.strictEqual(
+          Scheduler.applyEntry(...yieldArgs),
+          Scheduler.yieldWithFrame,
+        );
 
-        assert.strictEqual(applyApplyEntry(...yieldArgs), Scheduler.yield);
+        assert.strictEqual(
+          applyApplyEntry(...yieldArgs),
+          Scheduler.yieldWithFrame,
+        );
       });
 
       it("gives the scheduler's block for erlang:hibernate/3, with the args loaded", () => {
@@ -11104,13 +11622,11 @@ describe("Scheduler", () => {
           };
 
           beforeEach(() => {
-            ERTS.scheduler = Scheduler;
             globalThis.Hologram.config.stacktraces = true;
           });
 
           afterEach(() => {
             globalThis.Hologram.config.stacktraces = false;
-            ERTS.scheduler = null;
           });
 
           for (const [handlerKind, define] of [
@@ -11222,14 +11738,9 @@ describe("Scheduler", () => {
           );
         }
 
-        beforeEach(() => {
-          ERTS.scheduler = Scheduler;
-        });
-
         afterEach(() => {
           delete globalThis.Erlang_Aaa_Handler;
           Scheduler.reset();
-          ERTS.scheduler = null;
         });
 
         it("gives the entry of undefined_function/3 for a missing function", () => {
@@ -11791,7 +12302,7 @@ describe("Scheduler", () => {
     it("apply() enters the scheduler's block for erlang:yield/0", () => {
       const args = [Type.atom("erlang"), Type.atom("yield"), Type.list()];
 
-      assert.strictEqual(Scheduler.apply(...args), Scheduler.yield);
+      assert.strictEqual(Scheduler.apply(...args), Scheduler.yieldWithFrame);
     });
 
     it("callFunLast() hides the caller's frame while a plain fun runs, unlike callFun()", () => {
@@ -11806,6 +12317,18 @@ describe("Scheduler", () => {
 
       Scheduler.callFunLast(fun, [c]);
       assert.deepStrictEqual(x, [a]);
+    });
+
+    it("callFunLast() hides the caller's frame when the fun's code isn't on the page, unlike callFun()", () => {
+      const fun = buildCompiledFun(1, [], Interpreter.PENDING_LAMBDA);
+
+      enterCaller();
+
+      assert.throw(() => Scheduler.callFun(fun, [a]));
+      assert.isFalse(CallStack.peek().hidden);
+
+      assert.throw(() => Scheduler.callFunLast(fun, [a]));
+      assert.isTrue(CallStack.peek().hidden);
     });
   });
 
@@ -11916,15 +12439,6 @@ describe("Scheduler", () => {
     const name1 = Type.atom("my_name_1");
     const name2 = Type.atom("my_name_2");
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Spawns a process that takes both names and then runs the given block.
     function spawnNamed(next) {
       return Scheduler.spawn(() => {
@@ -11990,15 +12504,6 @@ describe("Scheduler", () => {
     const requester2 = Type.atom("my_requester_2");
     const resource = Type.atom("my_resource");
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Spawns a process that takes the lock and then runs the given block.
     function spawnLocking(next) {
       return Scheduler.spawn(() => {
@@ -12053,15 +12558,6 @@ describe("Scheduler", () => {
   describe("ETS tables of ended processes", () => {
     const data = Type.atom("my_data");
     const tableName = Type.atom("my_table");
-
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     function createTable(options = {}) {
       return EtsTables.create({
@@ -12800,8 +13296,6 @@ describe("Scheduler", () => {
   });
 
   describe("limit per turn of the event loop", () => {
-    const originalScheduler = ERTS.scheduler;
-
     let log, now;
 
     // Takes the given number of milliseconds, and logs the name.
@@ -12897,8 +13391,6 @@ describe("Scheduler", () => {
     beforeEach(() => {
       log = [];
       now = 1_000;
-
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       sinon.stub(performance, "now").callsFake(() => now);
     });
@@ -12906,8 +13398,6 @@ describe("Scheduler", () => {
     afterEach(() => {
       Scheduler.reset();
       Threads.reset();
-
-      ERTS.scheduler = originalScheduler;
       ERTS.threads = null;
     });
 
@@ -13884,7 +14374,6 @@ describe("Scheduler", () => {
         });
 
         it("is thrown by a pausable function JS code calls, and ends the process", () => {
-          ERTS.scheduler = Scheduler;
           Interpreter.definePausableFunction(
             "call_entry_test",
             "exit_self",
@@ -13912,7 +14401,6 @@ describe("Scheduler", () => {
             assert.throws(() => module["exit_self/0"](), ProcessExit);
           } finally {
             delete globalThis[Interpreter.moduleJsName("call_entry_test")];
-            ERTS.scheduler = null;
           }
         });
       });
@@ -14014,8 +14502,6 @@ describe("Scheduler", () => {
     });
 
     it("starts the process here with the worker pool when no other slot is set", () => {
-      const originalScheduler = ERTS.scheduler;
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
 
       try {
@@ -14024,7 +14510,6 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(pid, clientPid(3));
         assert.strictEqual(Scheduler.lookup(pid).status, "runnable");
       } finally {
-        ERTS.scheduler = originalScheduler;
         ERTS.threads = null;
       }
     });
@@ -14038,6 +14523,45 @@ describe("Scheduler", () => {
 
       assert.deepStrictEqual(process.groupLeader, clientPid(100));
       assert.strictEqual(process.origin, origin);
+    });
+
+    it("gives the process its parent", () => {
+      let child = null;
+
+      const pid = Scheduler.spawnDescribed(
+        funEntry(() => {
+          child = Scheduler.lookup(Scheduler.spawnDescribed(entry));
+          return normal;
+        }),
+      );
+
+      assert.strictEqual(Scheduler.lookup(pid).parent, ERTS.INIT_PID);
+
+      Scheduler.run();
+
+      assert.strictEqual(child.parent, pid);
+    });
+
+    it("gives a process that runs a fun the initial call erlang:apply/2", () => {
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(funEntry(() => normal)),
+      );
+
+      const call = CallStack.newFrame("erlang", "apply", 2);
+      assert.deepStrictEqual(process.initialCall, call);
+      assert.strictEqual(process.restingCall, process.initialCall);
+    });
+
+    it("gives a process that applies a function its call as the initial call", () => {
+      const process = Scheduler.lookup(
+        Scheduler.spawnDescribed(
+          applyEntry("+", Type.integer(1), Type.integer(2)),
+        ),
+      );
+
+      const call = CallStack.newFrame("erlang", "+", 2);
+      assert.deepStrictEqual(process.initialCall, call);
+      assert.strictEqual(process.restingCall, process.initialCall);
     });
 
     it("gives the process no flags, links or monitors by default", () => {
@@ -15148,8 +15672,6 @@ describe("Scheduler", () => {
       });
 
       it("keeps linked processes and ETS tables after a turn, until the process crashes", () => {
-        ERTS.scheduler = Scheduler;
-
         try {
           let linked;
           let table;
@@ -15186,7 +15708,6 @@ describe("Scheduler", () => {
           assert.strictEqual(EtsTables.owned.size, 0);
         } finally {
           Scheduler.reset();
-          ERTS.scheduler = null;
         }
       });
 

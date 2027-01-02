@@ -16,7 +16,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.EnumTest do
 
     [
       first_half: first_half,
-      prepared_other_modules: prepare_other_modules(elixir_modules(Enum)),
+      prepared_other_modules: prepare_other_modules(elixir_modules(Enum), main: Enum),
       second_half: second_half
     ]
   end

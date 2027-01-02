@@ -67,7 +67,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileTest do
     empty_opts_args = Enum.map(paths, &[&1, []])
     otp_opts = BytecodeRunner.otp_module_opts([:file])
 
-    # A function that waits raises in code that can't.
     assert_module_runs_like_beam(File, tmp_dir,
       args:
         Map.new(only, fn
@@ -77,7 +76,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.FileTest do
         end),
       only: only,
       other_modules: @other_modules,
-      pausable: :listed,
       ported: Keyword.fetch!(otp_opts, :ported),
       setup_js: BytecodeRunner.files_js(dir)
     )

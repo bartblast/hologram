@@ -7,7 +7,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.KeyErrorTest do
   setup_all do
     [
       prepared_other_modules:
-        prepare_other_modules([:elixir_utils, Exception | elixir_modules(KeyError)])
+        prepare_other_modules(
+          [:elixir_utils, Exception | elixir_modules(KeyError)],
+          main: KeyError
+        )
     ]
   end
 

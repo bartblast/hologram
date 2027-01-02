@@ -186,7 +186,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
              |> File.exists?()
     end
 
-    test "raises for a parameterized module, and unloads the suite", %{
+    test "gives the cases of a parameterized module once per parameter set, set by set", %{
       beam_dir: beam_dir,
       tmp_dir: tmp_dir
     } do
@@ -194,17 +194,32 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       File.write!(path, """
       defmodule #{inspect(FirstByName)} do
-        use ExUnit.Case, parameterize: [%{a: 1}, %{a: 2}]
-        test "only one", do: :ok
+        use ExUnit.Case, parameterize: [%{b: :x, a: 1}, %{a: 2}]
+        test "first", do: :ok
+        test "second", do: :ok
+      end
+
+      defmodule #{inspect(SecondByName)} do
+        use ExUnit.Case
+        test "first", do: :ok
+      end
+
+      defmodule #{inspect(Evaluated)} do
+        use ExUnit.Case, parameterize: []
+        test "never runs", do: :ok
       end
       """)
 
-      expected_message =
-        "#{inspect(FirstByName)} in #{path} is parameterized, which isn't supported"
+      first_set = %{id: 1, name: :"%{a: 1, b: :x}"}
+      second_set = %{id: 2, name: :"%{a: 2}"}
 
-      assert_raise RuntimeError, expected_message, fn -> compile_elixir!(path, beam_dir) end
-
-      refute Code.ensure_loaded?(FirstByName)
+      assert compile_elixir!(path, beam_dir).cases == [
+               %{module: FirstByName, name: :"test first", groups: [first_set]},
+               %{module: FirstByName, name: :"test second", groups: [first_set]},
+               %{module: FirstByName, name: :"test first", groups: [second_set]},
+               %{module: FirstByName, name: :"test second", groups: [second_set]},
+               %{module: SecondByName, name: :"test first", groups: []}
+             ]
     end
 
     test "raises with the compile error", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do

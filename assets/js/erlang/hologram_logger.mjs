@@ -202,12 +202,6 @@ const Erlang_Hologram_Logger = {
   // End _format_gen_server_terminate/2
   // Deps: [:hologram_logger._format_gen_server_reason/1, Exception.format_stacktrace/1]
 
-  // Without the scheduler spawn/3 throws an error that compiled code can't catch.
-  // Start can_spawn/0
-  "can_spawn/0": () => Type.boolean(ERTS.scheduler !== null),
-  // End can_spawn/0
-  // Deps: []
-
   // The text of the report of a gen_server that ended, as a binary.
   // Start format_gen_server_terminate/2
   "format_gen_server_terminate/2": (report, primaryLevel) => {

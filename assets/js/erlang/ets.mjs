@@ -3092,7 +3092,6 @@ const Erlang_Ets = {
 
     const [table, newOwner] = check();
 
-    // The root process can't give a table to itself, so without the scheduler nothing gets here.
     const isGiven = ERTS.etsTables.giveAway(
       table,
       ERTS.scheduler.lookup(newOwner),
