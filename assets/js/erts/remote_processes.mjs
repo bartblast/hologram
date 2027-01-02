@@ -42,7 +42,7 @@ const serialize = (term) => Serializer.serialize(term, "client");
 //   Once the process has ended, which can be before this arrives, its slot answers with a "timerEvent".
 // - "unwatchTimer": that timer has expired or was cancelled. An expired one's "message" comes after it.
 // - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
-//   "paused" when it was suspended, or "resumed".
+//   "paused" when it was suspended or paused, or "resumed".
 //
 // These are about links, monitors and exit signals (see the header of Scheduler). number is the process
 // they're for, and from the number of the one that they come from:
@@ -365,7 +365,7 @@ export default class RemoteProcesses {
   }
 
   // Asks the slot of the process with the number to tell the timer with the key, on the given slot, when the
-  // process ends, is suspended or goes on. Returns the function that sends the timer's message to the
+  // process ends, is held back or goes on. Returns the function that sends the timer's message to the
   // process, or null when no process can have the number. Raises when the message can't be written.
   static watchTimer(number, key, message, slot) {
     const homeSlot = ProcessNumber.homeSlot(number);

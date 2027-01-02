@@ -89,6 +89,7 @@ describe("Elixir_Hologram", () => {
       sinon.assert.calledOnce(dispatchStub);
       assert.strictEqual(dispatchStub.firstCall.args[0], action);
       assert.strictEqual(dispatchStub.firstCall.args[1], origin);
+      assert.isNull(dispatchStub.firstCall.args[2]);
     });
 
     it("works in a process spawned by code outside the processes", () => {
@@ -98,14 +99,30 @@ describe("Elixir_Hologram", () => {
       );
 
       assert.deepStrictEqual(process.result, Type.atom("ok"));
-      sinon.assert.calledOnceWithExactly(dispatchStub, action, pageOrigin);
+      sinon.assert.calledOnce(dispatchStub);
+      assert.strictEqual(dispatchStub.firstCall.args[0], action);
+      assert.strictEqual(dispatchStub.firstCall.args[1], pageOrigin);
+      assert.strictEqual(dispatchStub.firstCall.args[2], process);
     });
 
     it("works in a callback JavaScript calls, for the page of its maker", () => {
       const callback = Scheduler.start(makeCallback, [], {origin: origin});
 
       assert.isNull(callback());
-      sinon.assert.calledOnceWithExactly(dispatchStub, action, origin);
+      sinon.assert.calledOnceWithExactly(dispatchStub, action, origin, null);
+    });
+
+    it("gives no process for a callback that JavaScript calls during a spawned process", () => {
+      const callback = Scheduler.start(makeCallback, [], {origin: origin});
+
+      Scheduler.spawn((stack) => {
+        callback();
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      sinon.assert.calledOnceWithExactly(dispatchStub, action, origin, null);
     });
 
     it("raises outside the processes, with the name of the place", () => {

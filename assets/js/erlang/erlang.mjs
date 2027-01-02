@@ -9274,7 +9274,8 @@ const Erlang = {
   // runs processes in the order they became runnable, whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
-    const process = ERTS.scheduler.current();
+    const scheduler = ERTS.scheduler;
+    const process = scheduler.current();
 
     const raiseBadarg = (cause) =>
       Interpreter.raiseBifError(
@@ -9339,7 +9340,7 @@ const Erlang = {
       }
 
       const oldValue = process.trapExit;
-      process.trapExit = Type.isTrue(value);
+      scheduler.setTrapExit(process, Type.isTrue(value));
 
       return Type.boolean(oldValue);
     }

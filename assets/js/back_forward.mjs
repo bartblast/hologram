@@ -8,6 +8,7 @@ import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
+import ComponentProcesses from "./component_processes.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
@@ -334,6 +335,7 @@ export default class BackForward {
       // otherwise an action armed before this point would settle against state that has been
       // replaced underneath it.
       PageEpochs.beginInRegistry();
+      ComponentProcesses.followPage();
       PageUser.noteMountEpochStart(PageEpochs.registryEpoch);
       Client.abortBinding();
     } finally {

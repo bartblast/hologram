@@ -591,6 +591,33 @@ describe("RemoteProcesses", () => {
       assert.deepStrictEqual(process.result, pid);
     });
 
+    it("gives the process the spawner as its parent", async () => {
+      const {process} = await arrival(spawnOn(1, entry));
+
+      assert.deepStrictEqual(process.parent, ERTS.INIT_PID);
+    });
+
+    it("isn't paused with a held resident on another slot that it's linked to", async () => {
+      adoptSlot(1);
+
+      const origin = {epoch: 1, actorKeyChanges: 0};
+      const resident = Scheduler.createResident(() => {});
+      const process = Scheduler.withOrigin(origin, () => startOn(1));
+      assert.isTrue(process.worksForPage);
+
+      actingFor(0, () => Scheduler.linkPid(resident, process.pid));
+      await settle(0, 1);
+      await settle(1, 0);
+      assert.strictEqual(resident.links.size, 1);
+      assert.strictEqual(process.links.size, 1);
+
+      Scheduler.holdResidents([resident]);
+
+      assert.isTrue(resident.isPaused);
+      assert.isNull(process.exitReason);
+      assert.isFalse(process.isPaused);
+    });
+
     it("calls a function with its args", async () => {
       const {process} = await arrival(
         spawnOn(1, applyEntry("+", Type.integer(1), Type.integer(2))),
@@ -4398,6 +4425,26 @@ describe("RemoteProcesses", () => {
 
         clock.tick(1_000);
         assert.strictEqual(Scheduler.readTimer(ref), 100);
+      });
+
+      it("stand still while it's paused because of a held resident", async () => {
+        // Stands in for a resident, which pauses like the processes linked to it.
+        Scheduler.holdResidents([process]);
+
+        Scheduler.startTimer(ref, process.pid, a, 100);
+        await settleBoth();
+        clock.tick(1_000);
+        assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+        Scheduler.holdResidents([]);
+        await settleBoth();
+        clock.tick(40);
+        assert.strictEqual(Scheduler.readTimer(ref), 60);
+
+        Scheduler.holdResidents([process]);
+        await settleBoth();
+        clock.tick(1_000);
+        assert.strictEqual(Scheduler.readTimer(ref), 60);
       });
     });
   });

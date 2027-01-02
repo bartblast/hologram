@@ -330,7 +330,7 @@ import WaitingCall from "./waiting_call.mjs";
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
 // timer to a name belongs to no process, since the name is looked up only when the timer expires. A
 // timer lives on the slot that set it, also one to a process on another slot, which tells it when the
-// process ends, is suspended or goes on (see erts/remote_processes.mjs).
+// process ends, is held back or goes on (see erts/remote_processes.mjs).
 //
 // suspend() keeps another process from running until unsuspend() has taken the suspend away. A
 // process can suspend another one more than once, and several processes can suspend the same one: it
@@ -353,6 +353,33 @@ import WaitingCall from "./waiting_call.mjs";
 // stops only the message timers to them, since the loop doesn't run their code. The root's code still
 // runs, and a device still answers a message sent to it at once. The root never ends, so its suspends
 // last until its code takes them away or reset() runs.
+//
+// holdResidents() is given the resident processes (see below) whose page isn't there, the held ones, and
+// pauses them along with the processes linked to them. The other residents are the going ones. A paused
+// process is held back just like a suspended one, and its timers stop the same way, but no Elixir code can
+// see or undo a pause. One that is suspended too goes on when both are over.
+//
+// A held resident pauses the processes that its end would take down. Those are the ones reached from it by
+// links, going on through each process reached. A process that traps exits is reached only from its parent,
+// the process that spawned it. So a supervisor that the resident started is paused with everything below it,
+// while one of the whole app isn't, when it's linked to a task that the resident started under it. Never
+// reached are other residents, the root process, the standard output devices, processes that work for no page
+// and the ones on other slots. A process that is reached from a going resident as well goes on.
+// TODO: in #2314, pause the processes in web workers too.
+//
+// updatePauses() works out who has to be paused from scratch, by a walk over the links: first the processes
+// reached from the held residents, then backwards from those, to find the going residents they are reached
+// from as well. So it takes longer the bigger the left pages are, however big the one on screen is.
+//
+// holdResidents() walks at once. A link made or taken away, an end and a changed trap_exit flag count before
+// the next process runs, unless the last walk was a big one, which looked at more than WALK_FREE links. That
+// one is followed by a rest of WALK_REST times as long as it took, but at most MAX_REST, and the changes made
+// meanwhile count when it's over: in the loop, or in a timeout when no loop runs. So the walks take about a
+// tenth of the time at most, however the processes are linked, or more only when a single one takes longer than
+// a tenth of MAX_REST. A pause or its end can come as much later as the rest lasts, and no Elixir code can tell.
+// Nothing is walked while no resident is held.
+//
+// The running process is never paused, since updatePauses() runs only when none is switched in.
 //
 // A process waits for a JS promise with Scheduler.awaitPromise(promise, next), while the other processes
 // go on. When the promise settles, the process goes on at next with the boxed value in x[0], or the
@@ -418,8 +445,8 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // An error, an exit (also a normal one) or an exit signal during a turn ends a resident process like any
 // other, and an exit signal ends it between turns too. stopResident() ends it from outside, whether it
-// traps exits or not, once the turn it's in is over. A turn given to a suspended process waits until its
-// last suspend is gone.
+// traps exits or not, once the turn it's in is over. A turn given to a suspended or paused process waits
+// until nothing holds it back.
 //
 // The outcome of a call is fixed when the turn or the process ends, so what happens to a resident process
 // between that and the microtask of the promise doesn't change it.
@@ -526,6 +553,15 @@ const YIELD_FRAME = {
 // For how many milliseconds processes run in one turn of the event loop (see the header).
 const RUN_LIMIT = 5;
 
+// How many links a walk of updatePauses() can look at without a rest after it (see the header).
+const WALK_FREE = 256;
+
+// How many times as long as the walk the rest after it is.
+const WALK_REST = 10;
+
+// The longest rest, in milliseconds. A clock with a low resolution can make a walk look long.
+const MAX_REST = 100;
+
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes and the standard output devices by their number. The root process isn't
@@ -570,8 +606,29 @@ let activeSignals = null;
 // The id of the last unlink of a process on another slot (see the header).
 let lastUnlinkId = 0;
 
+// The live residents given to holdResidents().
+const heldResidents = new Set();
+
+// The live processes with isPaused set.
+const pausedProcesses = new Set();
+
+// Something changed that can decide who has to be paused, and updatePauses() hasn't walked since.
+let pausesAreStale = false;
+
+// When the rest after the last walk ends, in performance.now() milliseconds. 0 when there is none.
+let restEnd = 0;
+
+// The ID of the JS timeout that walks when the rest is over, or null when none is set.
+let restTimeoutId = null;
+
+// How many links the walk in progress has looked at.
+let walkedLinks = 0;
+
 // A callEntry() is in progress.
 let calling = false;
+
+// The process that runs a callback JavaScript called (see Scheduler.withOrigin()), or null when none does.
+let callbackProcess = null;
 
 // A run() is scheduled, on a microtask or at the end of the turn, and hasn't started yet.
 let drainScheduled = false;
@@ -723,11 +780,7 @@ function dropSuspender(target, process) {
   }
 
   target.suspendedBy = null;
-  resumeTimers(target);
-
-  if (target.status === "runnable") {
-    enqueue(target);
-  }
+  letGoOn(target);
 }
 
 // Drops every timer of a process that this thread has, for when it ends: the one of its current receive
@@ -781,6 +834,14 @@ function assertCanMonitor(process) {
   }
 }
 
+// Takes back what makes updatePauses() walk, now or after the rest.
+function clearPendingWalk() {
+  pausesAreStale = false;
+  restEnd = 0;
+  clearTimeout(restTimeoutId);
+  restTimeoutId = null;
+}
+
 // Ends a process that isn't switched in, with the reason term it ended for, drops everything that holds the
 // process, and adds to the given list what tells the timers on other slots, then the messages to the heirs
 // of its ETS tables, then the exit signals to the processes it was linked to, then the DOWN signals of the
@@ -829,6 +890,11 @@ function closeProcess(process, status, reason, signals) {
     process.aliases = null;
   }
 
+  // Before the process is taken out of heldResidents, so the end of the last one counts too.
+  if (process.links !== null || process.isResident) {
+    notePauseChange(process);
+  }
+
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
     const homeSlot = slotOfProcess(process);
@@ -864,6 +930,14 @@ function closeProcess(process, status, reason, signals) {
     }
 
     process.links = null;
+  }
+
+  process.isPaused = false;
+  pausedProcesses.delete(process);
+
+  // Without a held resident there is nothing left to walk, so no rest holds up the ones that go on.
+  if (heldResidents.delete(process) && heldResidents.size === 0) {
+    restEnd = 0;
   }
 
   if (process.monitoredBy !== null) {
@@ -1152,6 +1226,7 @@ function createProcess(
   process.flags = flags;
   process.groupLeader = groupLeader;
   process.origin = origin;
+  process.worksForPage = origin !== null;
   processTable.set(number, process);
   process.stack.push(exitBlock);
 
@@ -1181,13 +1256,20 @@ function describedCall({type, module, name, args}) {
 
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
 // run, as start() does, or when the loop threw. enqueue() left them to this loop, or run() took over
-// their microtask, so they get a new run() here. Then reports the messages dropped meanwhile. Never
-// throws.
+// their microtask, so they get a new run() here. So does what goes on because of a change that the process
+// run last made to the pauses. Then reports the messages dropped meanwhile. Never throws.
 function endLoop() {
   running = false;
   state.process = null;
   state.stack = null;
   state.x.length = 0;
+
+  updatePauses();
+
+  // Not yet, because of the rest after the last walk, and no loop may run when that is over.
+  if (pausesAreStale && restTimeoutId === null) {
+    restTimeoutId = setTimeout(endRest, restEnd - performance.now());
+  }
 
   if (queueHead < queue.length) {
     scheduleDrain();
@@ -1196,16 +1278,23 @@ function endLoop() {
   reportDroppedMessages();
 }
 
+// Runs when the rest after a walk is over and nothing has walked since.
+function endRest() {
+  // By performance.now(), a timeout can come a little early.
+  restEnd = 0;
+  updatePauses();
+}
+
 // Runs when the message of startTurn() arrives. What the last turn left in the queue starts a new one.
 function endTurn() {
   turnEndPosted = false;
   drain();
 }
 
-// Puts a runnable process in the queue. Does nothing for one that is there already, and for a
-// suspended one, which dropSuspender() queues later.
+// Puts a runnable process in the queue. Does nothing for one that is there already, and for one that is
+// held back, which letGoOn() queues later.
 function enqueue(process) {
-  if (process.isQueued || process.suspendedBy !== null) {
+  if (process.isQueued || isHeldBack(process)) {
     return;
   }
 
@@ -1339,6 +1428,11 @@ function installDevices() {
     processTable.set(process.id, process);
     Scheduler.register(name, process);
   }
+}
+
+// Whether the process mustn't run, and its timers are stopped: it's suspended or paused (see the header).
+function isHeldBack(process) {
+  return process.suspendedBy !== null || process.isPaused;
 }
 
 // Whether this thread is a web worker, and not the page.
@@ -1899,6 +1993,36 @@ function handleReceiveTimeout(process) {
   Scheduler.resume(process);
 }
 
+// Lets a process go on that is suspended or paused no more, unless the other of the two still holds it back.
+function letGoOn(process, now = performance.now()) {
+  if (isHeldBack(process)) {
+    return;
+  }
+
+  resumeTimers(process, now);
+
+  if (process.status === "runnable") {
+    enqueue(process);
+  }
+}
+
+// Returns the live process that the link, an entry of process.links, is to, when a walk can go over the link.
+// Returns null when that process works for no page (see erts/process.mjs), so for the root process, an output
+// device and a server started on demand, or lives on another slot.
+function linkedProcess(process, {pid}) {
+  walkedLinks++;
+
+  const homeSlot = slotOfProcess(process);
+
+  if (slotOfPid(pid, homeSlot) !== homeSlot) {
+    return null;
+  }
+
+  const linked = findProcess(processNumber(pid));
+
+  return linked.worksForPage ? linked : null;
+}
+
 // Returns the number of the next process that the acting slot starts on itself.
 function nextLocalNumber() {
   const slot = ownSlot();
@@ -1926,17 +2050,43 @@ function nocatchReason(value) {
   return Type.tuple([Type.atom("nocatch"), value]);
 }
 
+// Called when something changes that can decide who has to be paused: a link between the given processes, or the
+// trap_exit flag or the end of the one given. Has updatePauses() run before another process does.
+function notePauseChange(...processes) {
+  if (
+    heldResidents.size === 0 ||
+    !processes.every((process) => process.worksForPage)
+  ) {
+    return;
+  }
+
+  pausesAreStale = true;
+
+  // The loop does it on its own.
+  if (!running) {
+    scheduleDrain();
+  }
+}
+
 // In a web worker, the PID of the page's output device with the name (an atom), or null for any other name.
 // Always null in the page, which has the devices among its processes.
 function pageDevicePid(name) {
   return isInWorker() ? ERTS.standardDevices.lookup(name) : null;
 }
 
-// Pauses the timers of a process, for its first suspend: the one of its current receive and the
-// message timers set to send to it.
-function pauseTimers(process) {
-  const now = performance.now();
+// Pauses a process that isn't switched in (see the header).
+function pauseProcess(process, now) {
+  if (!isHeldBack(process)) {
+    pauseTimers(process, now);
+  }
 
+  process.isPaused = true;
+  pausedProcesses.add(process);
+}
+
+// Pauses the timers of a process that gets held back: the one of its current receive and the message timers
+// set to send to it.
+function pauseTimers(process, now = performance.now()) {
   if (process.timers !== null) {
     for (const entry of process.timers) {
       entry.timer.pause(now);
@@ -1963,9 +2113,74 @@ function outcomeResult({status, result, error, exitReason}) {
   }
 }
 
+// Returns the set of the processes that have to be paused now (see the header).
+function processesToPause() {
+  const reached = reachedFrom(heldResidents);
+
+  // The processes that one in reached is reached from, each with the ones it leads to directly. Every way from
+  // a going resident to one in reached is made of these.
+  const nextProcesses = new Map();
+
+  // Goes over the ones added on the way too. Nothing leads to a resident.
+  const found = new Set(
+    [...reached].filter((process) => !heldResidents.has(process)),
+  );
+
+  for (const process of found) {
+    for (const source of sourcesOf(process)) {
+      if (nextProcesses.has(source)) {
+        nextProcesses.get(source).push(process);
+      } else {
+        nextProcesses.set(source, [process]);
+      }
+
+      if (!source.isResident) {
+        found.add(source);
+      }
+    }
+  }
+
+  // The going residents among them, and then everything they lead to.
+  const going = new Set(
+    [...nextProcesses.keys()].filter(
+      (process) => process.isResident && !heldResidents.has(process),
+    ),
+  );
+
+  for (const process of going) {
+    reached.delete(process);
+    nextProcesses.get(process)?.forEach((next) => going.add(next));
+  }
+
+  return reached;
+}
+
 // Raises for code that canPause() is false for. The action is what it can't do.
 function raiseCantPause(action) {
   Interpreter.raiseCantWaitHereError(action);
+}
+
+// Returns the set of the given residents and the processes reached from them (see the header).
+function reachedFrom(residents) {
+  const reached = new Set(residents);
+
+  // Goes over the ones added on the way too.
+  for (const process of reached) {
+    for (const link of process.links?.values() ?? []) {
+      const linked = linkedProcess(process, link);
+
+      if (
+        linked !== null &&
+        !linked.isResident &&
+        (!linked.trapExit ||
+          Interpreter.isStrictlyEqual(linked.parent, process.pid))
+      ) {
+        reached.add(linked);
+      }
+    }
+  }
+
+  return reached;
 }
 
 // Calls a function that runs the app's JS in a block, and returns its result. Elixir code can catch
@@ -1985,7 +2200,7 @@ function callBlock(fun, args) {
 
 // Runs a process that is ready to run its first block for JS code outside the loop, until it ends, ends its
 // turn or first pauses. Returns the result or throws the error when it's over, and otherwise returns a
-// promise of them. A suspended process isn't run: dropSuspender() queues it later. The options are the ones
+// promise of them. A process that is held back isn't run: letGoOn() queues it later. The options are the ones
 // of Scheduler.start().
 function runForCaller(
   process,
@@ -2005,7 +2220,7 @@ function runForCaller(
   process.switchIn = switchIn;
   process.switchOut = switchOut;
 
-  if (process.suspendedBy === null) {
+  if (!isHeldBack(process)) {
     running = true;
 
     try {
@@ -2216,9 +2431,7 @@ function runProcess(process) {
 
 // Lets the timers paused by pauseTimers(), and the ones set since, go on. When a message timer and the
 // receive have the same time left, the message comes first, so the receive can still take it.
-function resumeTimers(process) {
-  const now = performance.now();
-
+function resumeTimers(process, now = performance.now()) {
   if (process.timers !== null) {
     for (const entry of process.timers) {
       entry.timer.resume(now);
@@ -2461,10 +2674,26 @@ function startOnDemand(nameText) {
   process.trapExit = server.trapExit;
   process.groupLeader = ERTS.standardDevices.userPid;
   process.origin = null;
+  process.worksForPage = false;
+  process.parent = null;
   Scheduler.register(Type.atom(nameText), process);
   onDemandProcesses.set(nameText, process);
 
   return process;
+}
+
+// Returns the processes that a walk can come from to the given one, which isn't a resident (see the header).
+function sourcesOf(process) {
+  // Only its parent leads to one that traps exits, so its other links aren't looked at. They can be all the
+  // tasks of the app.
+  const links = process.trapExit
+    ? [process.links.get(Type.encodeMapKey(process.parent))]
+    : [...process.links.values()];
+
+  return links
+    .filter((link) => link !== undefined)
+    .map((link) => linkedProcess(process, link))
+    .filter((source) => source !== null);
 }
 
 // Starts the limit of this turn of the event loop, and posts the message that ends the turn.
@@ -2565,6 +2794,48 @@ function unwind(process, error, base) {
   }
 
   return null;
+}
+
+// Pauses the processes that have to be paused now, and lets the ones go on that don't any more, when something
+// has changed and the rest after the last walk is over (see the header). Runs no code of the app. No process
+// may be switched in.
+function updatePauses() {
+  if (!pausesAreStale) {
+    return;
+  }
+
+  // One time for all of them, see Timer.pause().
+  const now = performance.now();
+
+  if (now < restEnd) {
+    return;
+  }
+
+  clearPendingWalk();
+
+  // Each held resident counts as a link, since going over them takes time too.
+  walkedLinks = heldResidents.size;
+
+  const toPause = processesToPause();
+
+  for (const process of pausedProcesses) {
+    if (!toPause.has(process)) {
+      process.isPaused = false;
+      pausedProcesses.delete(process);
+      letGoOn(process, now);
+    }
+  }
+
+  for (const process of toPause) {
+    if (!process.isPaused) {
+      pauseProcess(process, now);
+    }
+  }
+
+  if (walkedLinks > WALK_FREE) {
+    const end = performance.now();
+    restEnd = end + Math.min((end - now) * WALK_REST, MAX_REST);
+  }
 }
 
 export default class Scheduler {
@@ -2934,6 +3205,7 @@ export default class Scheduler {
 
     const process = createProcess(null, []);
     process.isResident = true;
+    process.worksForPage = true;
     process.onDroppedMessage = onDroppedMessage;
     process.status = "idle";
     process.x = null;
@@ -3371,6 +3643,34 @@ export default class Scheduler {
     return next;
   }
 
+  // For JS code: pauses the given resident processes and the ones linked to them (see the header), and lets go
+  // on what was paused because of residents that aren't given any more. Skips the ones that have ended. One
+  // that is in a turn stays in it until it's let go on, also when stopResident() has asked for its end.
+  static holdResidents(residents) {
+    const held = new Set(
+      [...residents].filter((process) => process.exitReason === null),
+    );
+
+    if (
+      held.size === heldResidents.size &&
+      [...held].every((process) => heldResidents.has(process))
+    ) {
+      return;
+    }
+
+    heldResidents.clear();
+    held.forEach((process) => heldResidents.add(process));
+
+    // No rest holds this up.
+    pausesAreStale = true;
+    restEnd = 0;
+
+    // Otherwise the loop does it once the running process is switched out.
+    if (!running) {
+      updatePauses();
+    }
+  }
+
   // Puts the standard output devices in the process table, unless they are there already.
   static installDevices() {
     installDevices();
@@ -3380,6 +3680,18 @@ export default class Scheduler {
   // be called. It's always false again in a microtask.
   static isBusy() {
     return running || calling;
+  }
+
+  // Whether the running code is a callback that JavaScript called. It can run in any process, when that
+  // process's own code called the JavaScript.
+  static isCallbackRunning() {
+    return callbackProcess === Scheduler.current();
+  }
+
+  // Whether the process is linked to one of the residents in the way that pauses it when they are held, directly
+  // or through other processes (see the header).
+  static isLinkedToAny(process, residents) {
+    return reachedFrom(residents).has(process);
   }
 
   // Whether the PID is of this page load, so of a process that lives, ended or never existed here.
@@ -3415,6 +3727,8 @@ export default class Scheduler {
     if (!process2.links?.has(Type.encodeMapKey(process1.pid))) {
       setLink(process2, process1.pid, false);
     }
+
+    notePauseChange(process1, process2);
   }
 
   // Links the live process, which makes the link, to the one with the PID, on whichever slot that lives.
@@ -3769,7 +4083,12 @@ export default class Scheduler {
       // queue one from before, and an exit signal can still end a suspended one.
       process.suspending = null;
       process.suspendedBy = null;
+      process.isPaused = false;
     }
+
+    heldResidents.clear();
+    pausedProcesses.clear();
+    clearPendingWalk();
 
     // The ones left are to the root process and to names.
     for (const entry of messageTimers.values()) {
@@ -3887,12 +4206,19 @@ export default class Scheduler {
     drainScheduled = false;
 
     try {
-      while (queueHead < queue.length) {
+      for (;;) {
+        // First, since it can queue processes, and keep one that is queued from running.
+        updatePauses();
+
+        if (queueHead === queue.length) {
+          break;
+        }
+
         const process = takeFromQueue();
 
         // A block can resume its own process and then throw or end it, which leaves a finished
-        // process in the queue. A suspended process is queued again when its last suspend is gone.
-        if (process.status !== "runnable" || process.suspendedBy !== null) {
+        // process in the queue. One that is held back is queued again by letGoOn().
+        if (process.status !== "runnable" || isHeldBack(process)) {
           continue;
         }
 
@@ -3910,7 +4236,7 @@ export default class Scheduler {
 
   // For JS code outside the loop: runs the JS function with the args (a JS array of terms) as the next turn
   // of an idle resident process. Everything else is as in start(), but a turn that returns leaves the
-  // process idle, and one given to a suspended process returns a promise. Raises when isBusy() and when
+  // process idle, and one given to a process that is held back returns a promise. Raises when isBusy() and when
   // the process isn't idle, so also when it has ended.
   static runIn(process, fun, args, opts = {}) {
     if (Scheduler.isBusy()) {
@@ -3988,6 +4314,18 @@ export default class Scheduler {
   // false when nobody has the name.
   static sendToName(name, message) {
     return sendToNameFrom(ownSlot(), name, message);
+  }
+
+  // Sets whether the live process traps exits.
+  static setTrapExit(process, isTrapping) {
+    if (process.trapExit === isTrapping) {
+      return;
+    }
+
+    process.trapExit = isTrapping;
+
+    // It decides which links lead to the process.
+    notePauseChange(process);
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
@@ -4136,7 +4474,14 @@ export default class Scheduler {
 
     const {block, values} = callBlock(fun, args);
 
-    return runForCaller(createProcess(block, values), opts);
+    const {origin = Scheduler.originForSpawn()} = opts;
+
+    const process = createProcess(block, values, {
+      ...spawnFields(),
+      origin,
+    });
+
+    return runForCaller(process, opts);
   }
 
   // Starts a process that runs the described entry (see spawnDescribed()), with the given fields (see
@@ -4165,8 +4510,8 @@ export default class Scheduler {
   // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the
   // deadline has passed. The deadline is in performance.now() milliseconds, and ref is the reference
   // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive. One
-  // for a suspended process starts paused. One for a process on another slot is dropped or paused as soon
-  // as that slot says so. Raises, with no timer set, when the message can't be written for that slot.
+  // for a process that is held back starts paused. One for a process on another slot is dropped or paused as
+  // soon as that slot says so. Raises, with no timer set, when the message can't be written for that slot.
   static startTimer(ref, dest, message, deadline) {
     const slot = ownSlot();
     const isName = Type.isAtom(dest);
@@ -4216,7 +4561,7 @@ export default class Scheduler {
       process.timers ??= new Set();
       process.timers.add(entry);
 
-      if (process.suspendedBy !== null) {
+      if (isHeldBack(process)) {
         entry.timer.pause();
       }
     }
@@ -4258,11 +4603,11 @@ export default class Scheduler {
     process.suspending ??= new Map();
     process.suspending.set(target, (process.suspending.get(target) ?? 0) + 1);
 
-    if (target.suspendedBy === null) {
-      target.suspendedBy = new Set();
+    if (!isHeldBack(target)) {
       pauseTimers(target);
     }
 
+    target.suspendedBy ??= new Set();
     target.suspendedBy.add(process);
   }
 
@@ -4392,6 +4737,7 @@ export default class Scheduler {
   static unlink(process1, process2) {
     process1.links?.delete(Type.encodeMapKey(process2.pid));
     process2.links?.delete(Type.encodeMapKey(process1.pid));
+    notePauseChange(process1, process2);
   }
 
   // Takes the link of the process to the one with the PID away, on whichever slot that lives. An exit signal
@@ -4531,7 +4877,7 @@ export default class Scheduler {
     process.remoteTimers ??= new Map();
     process.remoteTimers.set(key, timerSlot);
 
-    if (process.suspendedBy !== null) {
+    if (isHeldBack(process)) {
       remoteProcesses.tellTimers(timerSlot, [key], "paused", homeSlot);
     }
   }
@@ -4548,12 +4894,16 @@ export default class Scheduler {
   static withOrigin(origin, callable) {
     const process = Scheduler.current();
     const outerOrigin = process.origin;
+    const outerCallbackProcess = callbackProcess;
+
     process.origin = origin;
+    callbackProcess = process;
 
     try {
       return callable();
     } finally {
       process.origin = outerOrigin;
+      callbackProcess = outerCallbackProcess;
     }
   }
 

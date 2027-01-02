@@ -36360,6 +36360,33 @@ describe("Erlang", () => {
       assert.isFalse(Scheduler.current().trapExit);
     });
 
+    // Client-only: only the client pauses the processes of a left page.
+    it("works out again whether the process is paused when it sets trap_exit", () => {
+      const origin = {epoch: 1, actorKeyChanges: 0};
+      const going = Scheduler.createResident(() => null);
+      const held = Scheduler.createResident(() => null);
+
+      const [process, linked] = Scheduler.withOrigin(origin, () => [
+        Scheduler.spawn(() => {
+          process_flag(trapExit, Type.boolean(true));
+          return Scheduler.pause(() => null);
+        }, []),
+        Scheduler.spawn(() => Scheduler.pause(() => null), []),
+      ]);
+
+      // The going resident keeps both going, until the one between it and the other traps exits.
+      Scheduler.link(going, process);
+      Scheduler.link(process, linked);
+      Scheduler.link(held, linked);
+      Scheduler.holdResidents([held]);
+      assert.isFalse(linked.isPaused);
+
+      Scheduler.run();
+
+      assert.isFalse(process.isPaused);
+      assert.isTrue(linked.isPaused);
+    });
+
     it("sets the other flags and gives their old values", () => {
       const cases = [
         ["async_dist", Type.boolean(false), Type.boolean(true)],
@@ -38057,6 +38084,30 @@ describe("Erlang", () => {
         }
       });
 
+      // Client-only: only the client pauses the processes of a left page.
+      it("a process paused because of a held resident, waiting or ready to run", () => {
+        const resident = Scheduler.createResident(() => null);
+
+        const processes = Scheduler.withOrigin(
+          {epoch: 1, actorKeyChanges: 0},
+          () => [
+            spawnWaiting(),
+            Scheduler.spawn(() => Scheduler.state.stack.pop(), []),
+          ],
+        );
+
+        for (const process of processes) {
+          Scheduler.link(resident, process);
+        }
+
+        Scheduler.holdResidents([resident]);
+
+        for (const process of processes) {
+          assert.isTrue(process.isPaused);
+          assertInfo(process.pid, "status", Type.atom(process.status));
+        }
+      });
+
       // Client-only: only the root process can run while it's suspended.
       it("the root process while it's suspended", () => {
         const suspender = spawnWaiting();
@@ -39715,6 +39766,22 @@ describe("Erlang", () => {
 
       assertInvalid(process.pid, notSuspendedMsg);
       assert.isNotNull(process.suspendedBy);
+    });
+
+    // Client-only: only the client pauses the processes of a left page.
+    it("raises ArgumentError if the process is only paused because of a held resident", () => {
+      const resident = Scheduler.createResident(() => null);
+
+      const process = Scheduler.withOrigin(
+        {epoch: 1, actorKeyChanges: 0},
+        spawnWaiting,
+      );
+
+      Scheduler.link(resident, process);
+      Scheduler.holdResidents([resident]);
+
+      assertInvalid(process.pid, notSuspendedMsg);
+      assert.isTrue(process.isPaused);
     });
 
     it("raises ArgumentError if the PID is of the caller", () => {

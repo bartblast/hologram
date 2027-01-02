@@ -9,7 +9,9 @@ import Type from "../type.mjs";
 // process works for (see the origin in erts/process.mjs). A process of a server the whole app shares
 // has none, and neither has the code outside the processes, unless JavaScript calls it back.
 const scheduleAction = (action) => {
-  const {origin} = ERTS.scheduler.current();
+  const scheduler = ERTS.scheduler;
+  const process = scheduler.current();
+  const {origin} = process;
 
   // Only the root process has it undefined, which runs the code outside the processes.
   if (origin === undefined) {
@@ -30,7 +32,15 @@ const scheduleAction = (action) => {
     );
   }
 
-  ActionScheduler.dispatchFromProcess(action, origin);
+  // A callback works for its maker's page, whichever process is the current one when JavaScript calls it.
+  const isSpawned =
+    scheduler.isSpawnedProcessRunning() && !scheduler.isCallbackRunning();
+
+  ActionScheduler.dispatchFromProcess(
+    action,
+    origin,
+    isSpawned ? process : null,
+  );
 
   return Type.atom("ok");
 };

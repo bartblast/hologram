@@ -12,6 +12,7 @@ import BackForward from "../../assets/js/back_forward.mjs";
 import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
@@ -39,6 +40,213 @@ describe("ComponentProcesses", () => {
     PendingActions.lists.clear();
     ComponentProcesses.reset();
     Scheduler.reset();
+  });
+
+  describe("followPage()", () => {
+    const setEpochs = (domEpoch, registryEpoch = domEpoch) => {
+      PageEpochs.domEpoch = domEpoch;
+      PageEpochs.registryEpoch = registryEpoch;
+    };
+
+    const follow = (domEpoch, registryEpoch) => {
+      setEpochs(domEpoch, registryEpoch);
+      ComponentProcesses.followPage();
+    };
+
+    const finish = async (process, promise) => {
+      Scheduler.send(process.pid, Type.atom("go_on"));
+      await promise;
+    };
+
+    let originalDomEpoch, originalRegistryEpoch;
+
+    beforeEach(() => {
+      originalDomEpoch = PageEpochs.domEpoch;
+      originalRegistryEpoch = PageEpochs.registryEpoch;
+    });
+
+    afterEach(() => setEpochs(originalDomEpoch, originalRegistryEpoch));
+
+    it("holds the processes of a left page and not those of the page that's there", () => {
+      const left1 = ComponentProcesses.take(1, cid1, module1);
+      const left2 = ComponentProcesses.take(1, cid2, module1);
+      const there = ComponentProcesses.take(2, cid1, module1);
+
+      follow(2);
+
+      assert.isTrue(left1.isPaused);
+      assert.isTrue(left2.isPaused);
+      assert.isFalse(there.isPaused);
+    });
+
+    it("holds what is linked to the processes too", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      const spawned = Scheduler.spawn(() => Scheduler.waitForMessage(null), []);
+      spawned.worksForPage = true;
+      Scheduler.link(process, spawned);
+
+      follow(2);
+
+      assert.isTrue(spawned.isPaused);
+
+      follow(1);
+
+      assert.isFalse(spawned.isPaused);
+    });
+
+    it("holds the processes of all pages while the epochs aren't settled", () => {
+      const process1 = ComponentProcesses.take(1, cid1, module1);
+      const process2 = ComponentProcesses.take(2, cid1, module1);
+
+      follow(2, 1);
+
+      assert.isTrue(process1.isPaused);
+      assert.isTrue(process2.isPaused);
+
+      follow(1, 2);
+
+      assert.isTrue(process1.isPaused);
+      assert.isTrue(process2.isPaused);
+    });
+
+    it("lets the processes of a restored page go on", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      follow(2);
+      PendingActions.restore(3, PendingActions.list(1));
+
+      follow(2, 3);
+      assert.isTrue(process.isPaused);
+
+      follow(3);
+      assert.isFalse(process.isPaused);
+    });
+
+    it("lets the processes of a left page go on until the action of one component is over", async () => {
+      const process1 = ComponentProcesses.take(1, cid1, module1);
+      const process2 = ComponentProcesses.take(1, cid2, module1);
+      const otherPage = ComponentProcesses.take(2, cid1, module1);
+      const promise = runWaitingTurn(process1);
+
+      follow(3);
+
+      assert.isFalse(process1.isPaused);
+      assert.isFalse(process2.isPaused);
+      assert.isTrue(otherPage.isPaused);
+
+      await finish(process1, promise);
+      ComponentProcesses.followPage();
+
+      assert.isTrue(process1.isPaused);
+      assert.isTrue(process2.isPaused);
+    });
+
+    it("holds the rest of the page when the process with the action was killed", async () => {
+      const process1 = ComponentProcesses.take(1, cid1, module1);
+      const process2 = ComponentProcesses.take(1, cid2, module1);
+      const promise = runWaitingTurn(process1).catch(() => null);
+      follow(2);
+
+      kill(process1);
+      await promise;
+      ComponentProcesses.followPage();
+
+      assert.isTrue(process2.isPaused);
+    });
+
+    it("counts the action of a process that was retired meanwhile", async () => {
+      const process1 = ComponentProcesses.take(1, cid1, module1);
+      const process2 = ComponentProcesses.take(1, cid2, module1);
+      const promise = runWaitingTurn(process1);
+
+      ComponentProcesses.retire(1, cid1);
+      follow(2);
+
+      assert.isFalse(process1.isPaused);
+      assert.isFalse(process2.isPaused);
+
+      await finish(process1, promise);
+      ComponentProcesses.followPage();
+
+      assert.deepStrictEqual(process1.exitReason, Type.atom("shutdown"));
+      assert.isTrue(process2.isPaused);
+    });
+
+    it("counts the action of a process that was retired with its whole page", async () => {
+      const process1 = ComponentProcesses.take(1, cid1, module1);
+      const process2 = ComponentProcesses.take(1, cid2, module1);
+      const promise = runWaitingTurn(process1);
+
+      ComponentProcesses.retireAll();
+      assert.deepStrictEqual(process2.exitReason, Type.atom("shutdown"));
+
+      // The page is still on screen, so its components get new processes.
+      const newProcess = ComponentProcesses.take(1, cid2, module1);
+      follow(2);
+
+      assert.isFalse(newProcess.isPaused);
+
+      await finish(process1, promise);
+      ComponentProcesses.followPage();
+
+      assert.isTrue(newProcess.isPaused);
+    });
+
+    it("does nothing when no component has had a process", () => {
+      const holdSpy = sinon.spy(Scheduler, "holdResidents");
+
+      follow(2);
+
+      sinon.assert.notCalled(holdSpy);
+    });
+  });
+
+  describe("isLinked()", () => {
+    let process, spawned;
+
+    beforeEach(() => {
+      process = ComponentProcesses.take(1, cid1, module1);
+      spawned = Scheduler.spawn(() => Scheduler.waitForMessage(null), []);
+      spawned.worksForPage = true;
+    });
+
+    it("is true for a process linked to a component of the page", () => {
+      Scheduler.link(process, spawned);
+
+      assert.isTrue(ComponentProcesses.isLinked(1, spawned));
+    });
+
+    it("is true for the epoch of the page's restore", () => {
+      Scheduler.link(process, spawned);
+      PendingActions.restore(2, PendingActions.list(1));
+
+      assert.isTrue(ComponentProcesses.isLinked(2, spawned));
+    });
+
+    it("is true when the component's process was retired during its action", async () => {
+      Scheduler.link(process, spawned);
+      const promise = runWaitingTurn(process);
+      ComponentProcesses.retire(1, cid1);
+
+      assert.isTrue(ComponentProcesses.isLinked(1, spawned));
+
+      Scheduler.send(process.pid, Type.atom("go_on"));
+      await promise;
+    });
+
+    it("is false for a process that isn't linked", () => {
+      assert.isFalse(ComponentProcesses.isLinked(1, spawned));
+    });
+
+    it("is false for a process linked to a component of another page", () => {
+      ComponentProcesses.take(2, cid1, module1);
+      Scheduler.link(process, spawned);
+
+      assert.isFalse(ComponentProcesses.isLinked(2, spawned));
+    });
+
+    it("is false when no component of the page has had a process", () => {
+      assert.isFalse(ComponentProcesses.isLinked(2, spawned));
+    });
   });
 
   it("reset()", () => {

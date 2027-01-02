@@ -2,6 +2,7 @@
 
 import ActionScheduler from "./action_scheduler.mjs";
 import Client from "./client.mjs";
+import ComponentProcesses from "./component_processes.mjs";
 import Debouncer from "./debouncer.mjs";
 import Deserializer from "./deserializer.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
@@ -109,6 +110,7 @@ export default class PageTransition {
     // level. What the destination's script dispatches from here on carries that epoch and waits
     // for the mount, while everything armed before this line belongs to the page being left.
     PageEpochs.beginOnScreen();
+    ComponentProcesses.followPage();
     PageUser.noteMountEpochStart(PageEpochs.domEpoch);
     Client.abortBinding();
 

@@ -344,6 +344,7 @@ export default class PageMount {
       // left page's markup happened before this frame and carries its own epoch. A navigation
       // started since may have moved the displayed epoch further on, and keeps it.
       PageEpochs.show(epoch);
+      ComponentProcesses.followPage();
 
       // A restored page replaces the markup of the page left only here. Before the render, as in
       // PageTransition.show.

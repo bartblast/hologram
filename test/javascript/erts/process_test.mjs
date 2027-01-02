@@ -42,6 +42,7 @@ describe("Process", () => {
     assert.isNull(process.aliases);
     assert.isNull(process.suspending);
     assert.isNull(process.suspendedBy);
+    assert.isFalse(process.isPaused);
     assert.deepStrictEqual(process.mailbox, new Mailbox());
     assert.isFalse(process.waitingForMessage);
     assert.isNull(process.awaiting);
@@ -49,7 +50,9 @@ describe("Process", () => {
     assert.isNull(process.timeoutNext);
     assert.isNull(process.timers);
     assert.isNull(process.registeredName);
+    assert.isNull(process.parent);
     assert.isNull(process.origin);
+    assert.isFalse(process.worksForPage);
     assert.deepStrictEqual(process.frames, []);
     assert.isNull(process.dictionary);
     assert.isNull(process.handler);

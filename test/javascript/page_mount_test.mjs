@@ -2482,6 +2482,21 @@ describe("PageMount", () => {
         assert.strictEqual(takeProcess(), process);
       });
 
+      it("are paused until the page is restored and on screen", async () => {
+        const historyId = await mountPage("PageA");
+        const process = takeProcess();
+        assert.isFalse(process.isPaused);
+
+        await mountPage("PageB");
+        assert.isTrue(process.isPaused);
+
+        await goTo(historyId);
+        assert.isTrue(process.isPaused);
+
+        runFrame();
+        assert.isFalse(process.isPaused);
+      });
+
       it("end at the next page's mount when the page has no snapshot", async () => {
         await mountPage("PageA");
         const process = takeProcess();
