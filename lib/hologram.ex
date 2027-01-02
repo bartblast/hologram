@@ -80,7 +80,7 @@ defmodule Hologram do
   browser can paint between two of them:
 
       def action(:import, _params, component) do
-        spawn(fn ->
+        spawn_link(fn ->
           for percent <- 1..100 do
             Process.sleep(50)
             Hologram.dispatch_action("page", :show_progress, percent: percent)
@@ -101,6 +101,11 @@ defmodule Hologram do
   action waits for the user to go back to it, and is dropped with a warning if the page can't be
   restored. In an app that uses the data layer, it's also dropped when the logged-in user has
   changed since the process started.
+
+  Start the process in an action with `spawn_link` or `start_link`, so that it pauses while the page
+  is left and goes on once the page is restored. One that isn't linked to a component of the page in a
+  way that pauses it keeps running. The browser console then shows a warning when it runs an action on
+  the left page, once for each process, unless the action is dropped.
 
   A cid no component of the page has had gives an uncaught error when the action would run. The
   process goes on.
