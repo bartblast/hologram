@@ -1,5 +1,8 @@
 "use strict";
 
+import DroppedFileReader from "./dropped_file_reader.mjs";
+import OpenFile from "./open_file.mjs";
+
 // Given by the runtime (see provideDeps()). This class is in a script of its own, and imports of
 // them would put a second copy of the runtime's state in it.
 let Bitstring = null;
@@ -32,7 +35,7 @@ let Type = null;
 export default class FileSystem {
   // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
   // AbortError for a file, and Chrome a NotFoundError.
-  static #DELETED_ERRORS = ["AbortError", "NotFoundError"];
+  static #DELETED_ERRORS = DroppedFileReader.DELETED_ERRORS;
 
   // The directory in /$hologram with what was dropped on the page.
   static #DROPS_NAME = "drops";
@@ -154,19 +157,7 @@ export default class FileSystem {
     const absolutePath = $.#absolutePath(path);
 
     return $.#attempt(async () => {
-      let status = await $.#status(absolutePath);
-
-      // Chrome and Safari can give an empty File for a file that was removed, or replaced with a directory,
-      // after it was looked up. So an empty one is looked up once more, and that answer counts.
-      if (
-        status.file &&
-        status.size === 0 &&
-        status.names[1] === $.#FILES_NAME
-      ) {
-        status = await $.#status(absolutePath);
-      }
-
-      const {file, lastModified, names, size} = status;
+      const {file, lastModified, names, size} = await $.#status(absolutePath);
       const readOnly = names[1] !== $.#FILES_NAME;
       const mode = file ? 0o100644 : 0o40755;
 
@@ -252,14 +243,84 @@ export default class FileSystem {
     });
   }
 
+  // Opens a file for reading its parts, or with directory a directory, whose content can't be read. Gives
+  // {ok, OpenFile}, where OpenFile is the JS object (see OpenFile).
+  static openFile(path, {directory = false} = {}) {
+    const absolutePath = $.#absolutePath(path);
+
+    return $.#attempt(async () => {
+      const {file, handle, names} = await $.#locate(absolutePath);
+
+      // Without the directories that the path only went through, as they can be deleted in the meantime.
+      const directPath = `/${names.join("/")}`;
+
+      if (file && directory) {
+        throw $.#error("enotdir");
+      }
+
+      if (!file && !directory) {
+        throw $.#error("eisdir");
+      }
+
+      const isDropped = names[1] === $.#DROPS_NAME;
+
+      if (!file) {
+        await handle.checkFolder?.();
+      } else if (isDropped) {
+        // A browser can give a File for a deleted file too, and only a read shows that it can't be read.
+        await $.#readDroppedNow(handle, $.#checkDroppedFile);
+      }
+
+      const readAt = async (from, to) => {
+        if (!file) {
+          throw $.#error("eisdir");
+        }
+
+        if (!isDropped) {
+          return $.#readCurrent(directPath, handle, (content) =>
+            content.slice(from, to).arrayBuffer(),
+          );
+        }
+
+        return $.#readDroppedNow(handle, async (content) => {
+          const part = await $.#readDroppedFile(content.slice(from, to));
+
+          // Chrome can give an empty part for a file that was deleted.
+          if (part.byteLength === 0) {
+            await $.#checkDroppedFile(content);
+          }
+
+          return part;
+        });
+      };
+
+      const reader =
+        file && isDropped
+          ? new DroppedFileReader(() => handle.getFile())
+          : null;
+
+      return new OpenFile({
+        close: () => reader?.close(),
+        error: $.#error,
+        guard: $.#guard,
+        info: () => $.info(directPath),
+        read: reader
+          ? (from, to) => $.#readDropped(() => reader.read(from, to))
+          : readAt,
+        readAt,
+        size: async () => (await $.#status(directPath)).size,
+      });
+    });
+  }
+
   // Gives the class the runtime's classes it uses, before its first use.
   static provideDeps(deps) {
     ({Bitstring, DroppedFileRegistry, ERTS, Type} = deps);
+    OpenFile.provideDeps(deps);
   }
 
-  // Gives the content of a file as a whole, never a part of an old and a part of a new one. A read doesn't
-  // wait for the changes of files, unless it couldn't notice one (see #readUnchanged()). When one changed
-  // the file in the meantime, the file is read once more, from the start of its path, while no change runs.
+  // Gives the content of a file as a whole, never a part of an old and a part of a new one (see
+  // #readCurrent()).
   static readFile(path) {
     const absolutePath = $.#absolutePath(path);
 
@@ -269,15 +330,9 @@ export default class FileSystem {
       const buffer =
         names[1] === $.#DROPS_NAME
           ? await $.#readDroppedFile(await handle.getFile())
-          : ((await $.#readUnchanged(handle)) ??
-            (await $.#withLock("shared", async (whileLocked) => {
-              const {handle: currentHandle} = await $.#locateFile(absolutePath);
-              const file = await currentHandle.getFile();
-              const content = await file.arrayBuffer();
-
-              // Without the lock, a change could have got in the way of this read too.
-              return whileLocked(() => content);
-            })));
+          : await $.#readCurrent(absolutePath, handle, (file) =>
+              file.arrayBuffer(),
+            );
 
       return Bitstring.fromBytes(new Uint8Array(buffer));
     });
@@ -430,18 +485,11 @@ export default class FileSystem {
     });
   }
 
-  // Throws "enoent" for a dropped file that was deleted. Firefox still gives a File for it, with the size
-  // and time from the drop, and only reading it fails, so this reads the first byte. A file that was
-  // empty has no byte to read, so in Firefox it's still there after it was deleted.
-  static async #checkDroppedFile(file) {
-    try {
-      await $.#readDroppedFile(file.slice(0, 1));
-    } catch (error) {
-      // A file that can't be read for another reason, like its permissions, is there.
-      if (!(error instanceof DOMException)) {
-        throw error;
-      }
-    }
+  // Throws "enoent" for a dropped file that was deleted, and the browser's error for one that can't be read
+  // for another reason. Firefox still gives a File for a deleted file, with the size and time from the drop,
+  // and so does Chrome for one without an entry, with the size 0. Only reading it fails.
+  static #checkDroppedFile(file) {
+    return $.#readDropped(() => DroppedFileReader.check(file));
   }
 
   // Throws "enoent" for a dropped folder that was deleted. The entry from the drop is kept, so only reading
@@ -487,19 +535,10 @@ export default class FileSystem {
     }
   }
 
-  static async #attempt(operation) {
-    try {
-      return Type.tuple([Type.atom("ok"), await operation()]);
-    } catch (error) {
-      // An error of our own code isn't one of the file system.
-      if (!error.reason && !(error instanceof DOMException)) {
-        throw error;
-      }
-
-      const reason = error.reason ?? $.#REASONS[error.name] ?? "eio";
-
-      return Type.tuple([Type.atom("error"), Type.atom(reason)]);
-    }
+  static #attempt(operation) {
+    return $.#guard(async () =>
+      Type.tuple([Type.atom("ok"), await operation()]),
+    );
   }
 
   // Gives the handle of a dropped file or folder, or of one inside a dropped folder. A file is given
@@ -654,6 +693,22 @@ export default class FileSystem {
         yield* (await $.#folderEntries(folder)).map(({name}) => name);
       },
     };
+  }
+
+  // Gives the term the operation gives, or the {error, Reason} of the file system's error it throws.
+  static async #guard(operation) {
+    try {
+      return await operation();
+    } catch (error) {
+      // An error of our own code isn't one of the file system.
+      if (!error.reason && !(error instanceof DOMException)) {
+        throw error;
+      }
+
+      const reason = error.reason ?? $.#REASONS[error.name] ?? "eio";
+
+      return Type.tuple([Type.atom("error"), Type.atom(reason)]);
+    }
   }
 
   // Gives the bytes compressed with gzip.
@@ -864,12 +919,47 @@ export default class FileSystem {
     return handle.open ? handle.open(options) : handle;
   }
 
-  // Gives the content of a dropped file, or of a part of it.
-  static async #readDroppedFile(blob) {
+  // Gives what the function reads from the File of a file of OPFS. A read doesn't wait for the changes of
+  // files, unless it couldn't notice one (see #readUnchanged()). When one changed the file in the meantime,
+  // it's read once more, from the start of its path, while no change runs.
+  static async #readCurrent(absolutePath, handle, read) {
+    return (
+      (await $.#readUnchanged(handle, read)) ??
+      (await $.#withLock("shared", async (whileLocked) => {
+        const {handle: currentHandle} = await $.#locateFile(absolutePath);
+        const content = await read(await currentHandle.getFile());
+
+        // Without the lock, a change could have got in the way of this read too.
+        return whileLocked(() => content);
+      }))
+    );
+  }
+
+  // Runs an operation that reads a dropped file. Throws "enoent" when the file was deleted.
+  static async #readDropped(operation) {
     try {
-      return await blob.arrayBuffer();
+      return await operation();
     } catch (error) {
       throw $.#DELETED_ERRORS.includes(error.name) ? $.#error("enoent") : error;
+    }
+  }
+
+  // Gives the content of a dropped file, or of a part of it.
+  static #readDroppedFile(blob) {
+    return $.#readDropped(() => blob.arrayBuffer());
+  }
+
+  // Gives what the function reads from the File of a dropped file. Chrome can't read a File when the file was
+  // changed after it was given, as a log can be at any time, so the read is tried once more with a new one.
+  static async #readDroppedNow(handle, read) {
+    try {
+      return await read(await handle.getFile());
+    } catch (error) {
+      if (error.name !== "NotReadableError") {
+        throw error;
+      }
+
+      return read(await handle.getFile());
     }
   }
 
@@ -886,9 +976,9 @@ export default class FileSystem {
     }
   }
 
-  // Gives the content of a file of OPFS, or null when the file changed before the read was done, or a
-  // change could go unnoticed.
-  static async #readUnchanged(handle) {
+  // Gives what the function reads from the File of a file of OPFS, or null when the file changed before the
+  // read was done, or a change could go unnoticed.
+  static async #readUnchanged(handle, read) {
     try {
       const file = await handle.getFile();
       // Taken before the read, as the time of a File in Safari is always the one the file has now.
@@ -903,14 +993,14 @@ export default class FileSystem {
         return null;
       }
 
-      const buffer = await file.arrayBuffer();
+      const content = await read(file);
 
       // Chrome and Firefox fail to read a file that was replaced, but Safari gives the new content, cut to
       // the old size.
       const current = await handle.getFile();
 
       return current.lastModified === lastModified && current.size === size
-        ? buffer
+        ? content
         : null;
     } catch (error) {
       if (!(error instanceof DOMException)) {
@@ -991,6 +1081,16 @@ export default class FileSystem {
   // Gives whether the path leads to a file, the names on the way there, and the size and the modification
   // time, which are 0 for a directory.
   static async #status(path) {
+    const status = await $.#statusOnce(path);
+
+    // Chrome and Safari can give an empty File for a file that was removed, or replaced with a directory,
+    // after it was looked up. So an empty one is looked up once more, and that answer counts.
+    return status.file && status.size === 0 && status.names[1] === $.#FILES_NAME
+      ? $.#statusOnce(path)
+      : status;
+  }
+
+  static async #statusOnce(path) {
     const {file, handle, names} = await $.#locate(path);
 
     if (!file) {
@@ -1002,7 +1102,14 @@ export default class FileSystem {
     const content = await handle.getFile();
 
     if (names[1] === $.#DROPS_NAME) {
-      await $.#checkDroppedFile(content);
+      try {
+        await $.#checkDroppedFile(content);
+      } catch (error) {
+        // A file that can't be read for another reason, like its permissions, is there.
+        if (!(error instanceof DOMException)) {
+          throw error;
+        }
+      }
     }
 
     const {lastModified, size} = content;

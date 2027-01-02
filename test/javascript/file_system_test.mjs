@@ -2248,6 +2248,468 @@ describe("FileSystem", () => {
     }
   });
 
+  describe("openFile()", () => {
+    const NOW = Date.UTC(2026, 0, 1, 12, 0, 0);
+
+    const binary = (text) =>
+      ok(Bitstring.fromBytes(new TextEncoder().encode(text)));
+
+    const eof = Type.atom("eof");
+    const files = () => opfs.files.get("hologram_files");
+
+    const open = async (path, opts) => {
+      const result = await FileSystem.openFile(path, opts);
+      assert.equal(Type.atomToString(Type.tupleGet(result, 0)), "ok");
+
+      return Type.tupleGet(result, 1);
+    };
+
+    const position = (value) => ok(Type.integer(value));
+
+    const put = (text, lastModified = 1001) =>
+      files().set("a.txt", new File([text], "a.txt", {lastModified}));
+
+    // Makes the File tell the sizes of its parts that are read, and refuse to be read as a whole.
+    const trackParts = (file, sizes) => {
+      const slice = file.slice.bind(file);
+
+      file.arrayBuffer = () => assert.fail("read as a whole");
+
+      file.slice = (...args) => {
+        const part = slice(...args);
+        const read = part.arrayBuffer.bind(part);
+
+        part.arrayBuffer = () => {
+          sizes.push(part.size);
+
+          return read();
+        };
+
+        return part;
+      };
+
+      return file;
+    };
+
+    // Calls the function once, before or after the first read of a part.
+    const aroundFirstRead = (moment, change) => {
+      let isFirst = true;
+
+      wrapFiles((handle) => ({
+        ...handle,
+        getFile: async () => {
+          const file = await handle.getFile();
+          const slice = file.slice;
+
+          file.slice = (...args) => {
+            const part = slice(...args);
+            const read = part.arrayBuffer;
+
+            part.arrayBuffer = async () => {
+              const isChanged = isFirst;
+              isFirst = false;
+
+              if (isChanged && moment === "before") {
+                change();
+              }
+
+              const buffer = await read();
+
+              if (isChanged && moment === "after") {
+                change();
+              }
+
+              return buffer;
+            };
+
+            return part;
+          };
+
+          return file;
+        },
+      }));
+    };
+
+    beforeEach(() => put("abcdef"));
+
+    describe("errors", () => {
+      for (const [path, opts, reason] of [
+        ["nope.txt", {}, "enoent"],
+        ["nope", {directory: true}, "enoent"],
+        ["a.txt/", {}, "enotdir"],
+        ["a.txt", {directory: true}, "enotdir"],
+        ["dir", {}, "eisdir"],
+        ["/", {}, "eisdir"],
+        [DROPS, {}, "eisdir"],
+      ]) {
+        it(`${path} with ${JSON.stringify(opts)} gives ${reason}`, async () => {
+          assert.deepStrictEqual(
+            await FileSystem.openFile(path, opts),
+            error(reason),
+          );
+        });
+      }
+
+      it("without OPFS", async () => {
+        setStorage(undefined);
+
+        assert.deepStrictEqual(
+          await FileSystem.openFile("a.txt"),
+          error("enotsup"),
+        );
+      });
+    });
+
+    it("reads a file in parts up to its end", async () => {
+      const file = await open("a.txt");
+
+      assert.deepStrictEqual(await file.read(4n), binary("abcd"));
+      assert.deepStrictEqual(await file.read(4n), binary("ef"));
+      assert.deepStrictEqual(await file.read(4n), eof);
+    });
+
+    it("reads an empty file", async () => {
+      put("");
+      const file = await open("a.txt");
+
+      assert.deepStrictEqual(await file.read(4n), eof);
+      assert.deepStrictEqual(await file.readAt(0n, 4n), eof);
+    });
+
+    it("takes no more bytes of a file of the app than asked for", async () => {
+      const sizes = [];
+
+      wrapFiles((handle) => ({
+        ...handle,
+        getFile: async () => trackParts(await handle.getFile(), sizes),
+      }));
+
+      const file = await open("a.txt");
+
+      await file.read(2n);
+      await file.readAt(3n, 1n);
+      await file.seek("eof", -1n);
+      await file.read(5n);
+
+      assert.deepStrictEqual(sizes, [2, 1, 1]);
+    });
+
+    it("keeps the path when the working directory changes", async () => {
+      const file = await open("a.txt");
+      ERTS.workingDirectory = "/";
+
+      // An empty file is looked up again under the lock.
+      put("");
+      assert.deepStrictEqual(await file.read(1n), eof);
+
+      put("new");
+      assert.deepStrictEqual(await file.seek("eof", 0n), position(3n));
+    });
+
+    it("doesn't need the directories that the path only went through", async () => {
+      const file = await open("dir/../a.txt");
+      files().delete("dir");
+
+      assert.deepStrictEqual(await file.read(2n), binary("ab"));
+      assert.deepStrictEqual(await file.seek("eof", 0n), position(6n));
+      assert.deepStrictEqual(await file.info(), await FileSystem.info("a.txt"));
+
+      // An empty file is looked up again under the lock.
+      put("");
+      assert.deepStrictEqual(await file.readAt(0n, 1n), eof);
+    });
+
+    it("gives the info of the file", async () => {
+      const file = await open("a.txt");
+
+      assert.deepStrictEqual(await file.info(), await FileSystem.info("a.txt"));
+    });
+
+    it("a directory can't be read", async () => {
+      for (const path of ["dir", FILES, DROPS, "/"]) {
+        const directory = await open(path, {directory: true});
+
+        assert.deepStrictEqual(await directory.read(1n), error("eisdir"));
+        assert.deepStrictEqual(await directory.readAt(0n, 1n), error("eisdir"));
+        assert.deepStrictEqual(await directory.seek("bof", 2n), position(2n));
+
+        assert.deepStrictEqual(
+          await directory.info(),
+          await FileSystem.info(path),
+        );
+      }
+    });
+
+    describe("a file that changes while it's open", () => {
+      let file;
+
+      beforeEach(async () => {
+        file = await open("a.txt");
+        await file.read(2n);
+      });
+
+      it("replaced, is read as the new one from the same position", async () => {
+        put("ABCDEFGH", 2001);
+
+        assert.deepStrictEqual(await file.read(9n), binary("CDEFGH"));
+        assert.deepStrictEqual(await file.seek("eof", 0n), position(8n));
+      });
+
+      it("replaced with a shorter one, is at its end", async () => {
+        put("A", 2001);
+
+        assert.deepStrictEqual(await file.read(1n), eof);
+        assert.deepStrictEqual(await file.seek("cur", 0n), position(2n));
+      });
+
+      it("deleted, isn't there", async () => {
+        files().delete("a.txt");
+
+        assert.deepStrictEqual(await file.read(1n), error("enoent"));
+        assert.deepStrictEqual(await file.readAt(0n, 1n), error("enoent"));
+        assert.deepStrictEqual(await file.seek("eof", 0n), error("enoent"));
+        assert.deepStrictEqual(await file.info(), error("enoent"));
+      });
+
+      it("replaced with a directory, can't be read", async () => {
+        files().set("a.txt", new Map());
+
+        assert.deepStrictEqual(await file.read(1n), error("eisdir"));
+      });
+    });
+
+    for (const [browser, opts] of [
+      ["Chrome", {}],
+      ["Safari", {readReplacedFiles: true}],
+    ]) {
+      for (const moment of ["before", "after"]) {
+        it(`a file replaced ${moment} a part is read is read again, as in ${browser}`, async () => {
+          opfs = installOpfs(opts);
+          opfs.files.set("hologram_files", new Map());
+          put("abcdef", 1000);
+
+          aroundFirstRead(moment, () => put("ABCDEFGH", 2000));
+          const file = await open("a.txt");
+
+          // Safari cuts the new content to the old size when it's read only once.
+          assert.deepStrictEqual(await file.read(9n), binary("ABCDEFGH"));
+          assert.deepStrictEqual(await file.read(9n), eof);
+        });
+      }
+    }
+
+    it("waits for a change that could go unnoticed", async () => {
+      const originalNow = Date.now;
+      Date.now = () => NOW;
+
+      try {
+        put("abcdef", NOW);
+        const file = await open("a.txt");
+        const {promise, resolve: release} = Promise.withResolvers();
+
+        const otherTab = navigator.locks.request("hologram_files", async () => {
+          await promise;
+          put("ABCDEF", NOW);
+        });
+
+        const result = file.read(3n);
+
+        // Time for the read to get to the file, if it doesn't wait.
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        release();
+        await otherTab;
+
+        assert.deepStrictEqual(await result, binary("ABC"));
+      } finally {
+        Date.now = originalNow;
+      }
+    });
+
+    describe("what was dropped on the page", () => {
+      const path = `${DROPS}/id_1/notes.txt`;
+
+      it("holds at most one chunk of a file, as an entry or a File", async () => {
+        const sizes = [];
+        const notes = trackParts(new File(["notes"], "notes.txt"), sizes);
+        let chunkCount = 0;
+        let isCancelled = false;
+
+        notes.stream = () => {
+          const chunks = ["no", "te", "s"];
+          chunkCount = 0;
+
+          return new ReadableStream(
+            {
+              cancel: () => {
+                isCancelled = true;
+              },
+              pull: (controller) => {
+                if (chunks.length === 0) {
+                  controller.close();
+                } else {
+                  chunkCount += 1;
+                  controller.enqueue(new TextEncoder().encode(chunks.shift()));
+                }
+              },
+            },
+            {highWaterMark: 0},
+          );
+        };
+
+        for (const value of [notes, droppedFile(notes)]) {
+          DroppedFileRegistry.put("id_1", value);
+          const file = await open(path);
+
+          // Opening a file reads its first byte, to find out whether it can be read.
+          assert.deepStrictEqual(sizes.splice(0), [1]);
+
+          assert.deepStrictEqual(await file.read(1n), binary("n"));
+          assert.equal(chunkCount, 1);
+          assert.deepStrictEqual(await file.read(2n), binary("ot"));
+          assert.equal(chunkCount, 2);
+
+          // A read from another position leaves the stream as it is.
+          assert.deepStrictEqual(await file.readAt(1n, 2n), binary("ot"));
+          assert.deepStrictEqual(sizes.splice(0), [2]);
+
+          assert.deepStrictEqual(await file.read(1n), binary("e"));
+          assert.equal(chunkCount, 2);
+
+          isCancelled = false;
+          file.close();
+          assert.isTrue(isCancelled);
+        }
+      });
+
+      it("reads on from where it was moved to", async () => {
+        DroppedFileRegistry.put(
+          "id_1",
+          droppedFile(new File(["notes"], "notes.txt")),
+        );
+
+        const file = await open(path);
+
+        assert.deepStrictEqual(await file.read(4n), binary("note"));
+        assert.deepStrictEqual(await file.seek("bof", 1n), position(1n));
+        assert.deepStrictEqual(await file.read(2n), binary("ot"));
+        assert.deepStrictEqual(await file.seek("eof", -1n), position(4n));
+        assert.deepStrictEqual(await file.read(9n), binary("s"));
+        assert.deepStrictEqual(await file.read(9n), eof);
+      });
+
+      for (const errorName of ["AbortError", "NotFoundError"]) {
+        it(`a file deleted before or after it's opened, with ${errorName}`, async () => {
+          const notes = new File(["notes"], "notes.txt");
+          DroppedFileRegistry.put("id_1", droppedFile(notes));
+
+          const file = await open(path);
+          const fail = () => Promise.reject(new DOMException("", errorName));
+
+          notes.slice = () => ({arrayBuffer: fail});
+          // Chrome and Firefox give this for a stream that fails for any reason.
+          notes.stream = () =>
+            new ReadableStream({
+              pull: () => Promise.reject(new TypeError("network error")),
+            });
+
+          assert.deepStrictEqual(await file.read(1n), error("enoent"));
+          assert.deepStrictEqual(await file.readAt(0n, 1n), error("enoent"));
+          assert.deepStrictEqual(await file.seek("eof", 0n), error("enoent"));
+
+          assert.deepStrictEqual(
+            await FileSystem.openFile(path),
+            error("enoent"),
+          );
+        });
+      }
+
+      it("a deleted file without an entry, with the size 0 as in Chrome", async () => {
+        const notes = new File(["notes"], "notes.txt");
+        DroppedFileRegistry.put("id_1", notes);
+
+        const file = await open(path);
+
+        // Only the whole file gives an error then, a part of it is empty.
+        Object.defineProperty(notes, "size", {value: 0});
+        notes.slice = () => ({arrayBuffer: async () => new ArrayBuffer(0)});
+
+        notes.arrayBuffer = () =>
+          Promise.reject(new DOMException("", "NotFoundError"));
+
+        notes.stream = () =>
+          new ReadableStream({
+            pull: () => Promise.reject(new TypeError("network error")),
+          });
+
+        const enoent = error("enoent");
+
+        assert.deepStrictEqual(await file.read(1n), enoent);
+        assert.deepStrictEqual(await file.readAt(0n, 1n), enoent);
+        assert.deepStrictEqual(await file.seek("eof", 0n), enoent);
+        assert.deepStrictEqual(await file.info(), enoent);
+        assert.deepStrictEqual(await FileSystem.info(path), enoent);
+        assert.deepStrictEqual(await FileSystem.openFile(path), enoent);
+      });
+
+      it("a file that changed after Chrome gave the File is read from a new one", async () => {
+        const entry = droppedFile(new File(["notes"], "notes.txt"));
+        const changed = new File(["note"], "notes.txt");
+
+        changed.slice = () => ({
+          arrayBuffer: () =>
+            Promise.reject(new DOMException("", "NotReadableError")),
+        });
+
+        const files = [];
+        const {file: currentFile} = entry;
+
+        entry.file = (resolve) =>
+          files.length > 0 ? resolve(files.shift()) : currentFile(resolve);
+
+        DroppedFileRegistry.put("id_1", entry);
+
+        files.push(changed);
+        const file = await open(path);
+        assert.lengthOf(files, 0);
+
+        files.push(changed);
+        assert.deepStrictEqual(await file.readAt(1n, 2n), binary("ot"));
+        assert.lengthOf(files, 0);
+      });
+
+      it("a file that can't be read isn't opened", async () => {
+        const notes = new File(["notes"], "notes.txt");
+
+        notes.slice = () => ({
+          arrayBuffer: () =>
+            Promise.reject(new DOMException("", "NotReadableError")),
+        });
+
+        DroppedFileRegistry.put("id_1", droppedFile(notes));
+
+        assert.deepStrictEqual(await FileSystem.openFile(path), error("eio"));
+      });
+
+      it("a folder", async () => {
+        putDrops();
+        const folderPath = `${DROPS}/id_2/photos`;
+        const folder = await open(folderPath, {directory: true});
+
+        assert.deepStrictEqual(await folder.read(1n), error("eisdir"));
+
+        DroppedFileRegistry.entries.get("id_2").createReader = () => ({
+          readEntries: (_resolve, reject) =>
+            reject(new DOMException("", "NotFoundError")),
+        });
+
+        assert.deepStrictEqual(
+          await FileSystem.openFile(folderPath, {directory: true}),
+          error("enoent"),
+        );
+      });
+    });
+  });
+
   describe("readFile()", () => {
     const content = (text) =>
       ok(Bitstring.fromBytes(new TextEncoder().encode(text)));

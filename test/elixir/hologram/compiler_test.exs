@@ -709,8 +709,8 @@ defmodule Hologram.CompilerTest do
   end
 
   # Bundles the given script and returns the names of the files in the bundle whose paths have the
-  # given text, sorted. The script's entry file has to be the only other one: the runtime's classes
-  # come from the runtime.
+  # given text, or one of the given texts, sorted. The script's entry file has to be the only other
+  # one: the runtime's classes come from the runtime.
   defp script_bundle_sources(js, own_path_text, opts) do
     entry_file_path = Path.join(opts[:tmp_dir], "chunk-00000001.entry.js")
     File.write!(entry_file_path, js)
@@ -9655,15 +9655,18 @@ defmodule Hologram.CompilerTest do
              )
     end
 
-    test "its bundle holds the class's file only, with no second copy of the runtime's classes" do
+    test "its bundle holds the files of the file system only, with no second copy of the runtime's classes" do
       opts = bundling_opts("build_file_system_js_1_bundle")
 
       sources =
         @js_dir
         |> build_file_system_js()
-        |> script_bundle_sources("/file_system.mjs", opts)
+        |> script_bundle_sources(
+          ["/dropped_file_reader.mjs", "/file_system.mjs", "/open_file.mjs"],
+          opts
+        )
 
-      assert sources == ["file_system.mjs"]
+      assert sources == ["dropped_file_reader.mjs", "file_system.mjs", "open_file.mjs"]
     end
   end
 
