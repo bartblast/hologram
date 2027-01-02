@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {assert, sinon} from "../support/helpers.mjs";
 
 import DragEvent from "../../../assets/js/events/drag_event.mjs";
 import DropEvent from "../../../assets/js/events/drop_event.mjs";
-
-defineRuntimeGlobals();
 
 describe("DropEvent", () => {
   it("isDefaultAllowed", () => {

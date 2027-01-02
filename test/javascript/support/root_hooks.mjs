@@ -7,6 +7,8 @@ import ERTS from "../../../assets/js/erts.mjs";
 import LeftPageStores from "../../../assets/js/left_page_stores.mjs";
 import PendingActions from "../../../assets/js/pending_actions.mjs";
 
+import {defineRuntimeGlobals} from "./runtime_globals.mjs";
+
 // The client numbers atoms by when it first compares them (see AtomOrder), and a flat map sorts its
 // top-level atom keys by those numbers. Numbering these atoms here, before any test file loads,
 // gives them the same order whether a test runs alone or in the full run, where files that ran
@@ -28,6 +30,11 @@ const SEEDED_ATOMS = [
 for (const name of SEEDED_ATOMS) {
   AtomOrder.number(name);
 }
+
+// Defined here, before any test file loads, so that every test file has the runtime globals, also
+// when it runs alone. The call comes after the loop above, so that it can't number an atom before
+// the seeded ones.
+defineRuntimeGlobals();
 
 // The real timer functions, kept before the wrappers below take their place on globalThis.
 const REAL_TIMERS = {

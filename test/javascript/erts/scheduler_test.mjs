@@ -11,7 +11,6 @@ import {
   buildMultiArgumentErrorMsg,
   collectGarbage,
   defineInspectFixture,
-  defineRuntimeGlobals,
   sinon,
   syncFunFixture,
   waitForEventLoop,
@@ -43,8 +42,6 @@ import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 import {unbox} from "../../../assets/js/elixir/hologram/js.mjs";
-
-defineRuntimeGlobals();
 
 const state = Scheduler.state;
 const x = state.x;

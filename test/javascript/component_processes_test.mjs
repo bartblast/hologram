@@ -2,7 +2,6 @@
 
 import {
   assert,
-  defineRuntimeGlobals,
   runWaitingTurn,
   sinon,
   waitForEventLoop,
@@ -16,8 +15,6 @@ import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("ComponentProcesses", () => {
   const cid1 = Type.bitstring("my_component_1");

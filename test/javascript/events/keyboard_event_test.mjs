@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import KeyboardEvent from "../../../assets/js/events/keyboard_event.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("KeyboardEvent", () => {
   it("buildEventParam()", () => {

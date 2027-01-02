@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import ApplicationEnv from "../../../assets/js/erts/application_env.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("ApplicationEnv", () => {
   beforeEach(() => {

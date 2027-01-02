@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import ClickOutsideEvent from "../../../assets/js/events/click_outside_event.mjs";
 import PointerEvent from "../../../assets/js/events/pointer_event.mjs";
-
-defineRuntimeGlobals();
 
 describe("ClickOutsideEvent", () => {
   it("buildEventParam()", () => {

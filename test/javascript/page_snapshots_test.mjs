@@ -2,7 +2,6 @@
 
 import {
   assert,
-  defineRuntimeGlobals,
   installOpfs,
   registerWebApis,
   sinon,
@@ -13,7 +12,6 @@ import Deserializer from "../../assets/js/deserializer.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 // The snapshots saved stay in memory for the whole file, so each test uses history ids of its own.

@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {assert, sinon} from "../support/helpers.mjs";
 
 import Timer from "../../../assets/js/erts/timer.mjs";
-
-defineRuntimeGlobals();
 
 const MAX_DELAY = 2 ** 31 - 1;
 

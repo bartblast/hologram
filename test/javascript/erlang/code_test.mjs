@@ -6,7 +6,6 @@ import {
   assertBoxedFalse,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
@@ -15,8 +14,6 @@ import ERTS from "../../../assets/js/erts.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/code_test.exs

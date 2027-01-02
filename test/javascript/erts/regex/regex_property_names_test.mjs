@@ -1,14 +1,12 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 import {PROPERTY_NAMES} from "../../support/regex_property_names.mjs";
 
 import {
   canonicalPropertyName,
   providePropertyNames,
 } from "../../../../assets/js/erts/regex/regex_property_names.mjs";
-
-defineRuntimeGlobals();
 
 // Any changes to this file should be mirrored in the canonical_name/1 tests in
 // test/elixir/hologram/compiler/regex_unicode_test.exs

@@ -1,14 +1,12 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
 
 import ERTS from "../../../../assets/js/erts.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 import RegexTranslator from "../../../../assets/js/erts/regex/regex_translator.mjs";
-
-defineRuntimeGlobals();
 
 const translate = (source, opts = {}) => {
   const {source: jsSource, flags} = translateFull(source, opts);

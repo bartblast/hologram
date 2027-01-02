@@ -3,7 +3,6 @@
 
 import {
   assert,
-  defineRuntimeGlobals,
   hideFormProperties,
   registerWebApis,
   sinon,
@@ -17,7 +16,6 @@ import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
 import {init} from "../../assets/js/vendor/snabbdom/build/index.js";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("Vdom", () => {

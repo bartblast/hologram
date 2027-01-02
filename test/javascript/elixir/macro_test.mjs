@@ -7,7 +7,6 @@ import {
   buildFunctionClauseErrorMsg,
   clauseFunFixture,
   contextFixture,
-  defineRuntimeGlobals,
   sinon,
   waitingFunFixture,
 } from "../support/helpers.mjs";
@@ -19,8 +18,6 @@ import * as Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
-
-defineRuntimeGlobals();
 
 ERTS.unicodeLiterals = UNICODE_LITERALS;
 

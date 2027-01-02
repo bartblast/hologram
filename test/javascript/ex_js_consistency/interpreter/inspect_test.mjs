@@ -9,7 +9,6 @@ import {
   contextFixture,
   DEEP_NESTING,
   defineInspectFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
   raiseWithFrames,
   resetNodeTable,
@@ -33,8 +32,6 @@ import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Model from "../../../../assets/js/model.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Printing a name that the compiler generated asks the tokenizer about it.
 ERTS.unicodeLiterals = UNICODE_LITERALS;

@@ -6,14 +6,11 @@ import {
   assertBoxedStrictEqual,
   buildFunctionClauseErrorMsg,
   DEEP_NESTING,
-  defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import InspectAlgebra from "../../assets/js/inspect_algebra.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const {concat, empty, flexGlue, glue, group, isSimple, nest} = InspectAlgebra;
 

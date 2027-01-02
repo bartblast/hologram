@@ -1,18 +1,11 @@
 /* eslint-disable hologram/no-term-field-access -- DOM elements, not terms */
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  JSDOM,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, JSDOM, sinon} from "./support/helpers.mjs";
 
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
-
-defineRuntimeGlobals();
 
 describe("ReloadNotice", () => {
   let originalDocument;

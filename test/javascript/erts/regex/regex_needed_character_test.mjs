@@ -2,11 +2,9 @@
 
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 // Returns all the needed characters of a pattern in the same form, the ones for
 // short texts with "short" in front.

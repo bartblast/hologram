@@ -5,7 +5,6 @@
 import {
   assert,
   assertRaisedLater,
-  defineRuntimeGlobals,
   errorsRaisedLater,
   registerWebApis,
   sinon,
@@ -22,7 +21,6 @@ import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("InitialScripts", () => {

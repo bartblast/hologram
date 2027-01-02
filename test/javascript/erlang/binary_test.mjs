@@ -7,7 +7,6 @@ import {
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   collectGarbage,
-  defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -16,8 +15,6 @@ import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atomAbc = Type.atom("abc");
 

@@ -5,9 +5,7 @@
 // The Blob of jsdom can't be read.
 import {Blob, File} from "node:buffer";
 
-import {assert, defineRuntimeGlobals, installOpfs} from "./helpers.mjs";
-
-defineRuntimeGlobals();
+import {assert, installOpfs} from "./helpers.mjs";
 
 describe("installOpfs()", () => {
   let locksDescriptor, opfs, root, storageDescriptor;

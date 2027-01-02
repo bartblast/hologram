@@ -6,7 +6,6 @@ import {
   assertBoxedFalse,
   assertBoxedTrue,
   buildFunctionClauseErrorMsg,
-  defineRuntimeGlobals,
   loadVersion,
 } from "../support/helpers.mjs";
 
@@ -16,8 +15,6 @@ import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erts_code_purger_test.exs

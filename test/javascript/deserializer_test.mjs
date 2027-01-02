@@ -9,7 +9,6 @@ import {
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
   deepTermFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
   resetNodeTable,
   sinon,
@@ -25,8 +24,6 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const deserialize = Deserializer.deserialize;
 const serialize = Serializer.serialize;

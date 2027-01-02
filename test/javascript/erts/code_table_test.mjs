@@ -6,7 +6,6 @@ import {
   buildBadFunctionErrorMsg,
   contextFixture,
   defineFunctionFixture,
-  defineRuntimeGlobals,
   loadVersion,
   sinon,
 } from "../support/helpers.mjs";
@@ -23,8 +22,6 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // The functions of the scheduler that install() replaces.
 const SCHEDULER_HOOKS = [

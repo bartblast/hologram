@@ -3,14 +3,11 @@
 import {
   assert,
   callFromAnotherTab,
-  defineRuntimeGlobals,
   installOpfs,
   sinon,
 } from "./support/helpers.mjs";
 
 import FileLocks from "../../assets/js/file_locks.mjs";
-
-defineRuntimeGlobals();
 
 describe("FileLocks", () => {
   let events, opfs, originalLocks, originalStorage;

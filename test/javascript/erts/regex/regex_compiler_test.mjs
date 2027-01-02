@@ -4,14 +4,11 @@ import {
   assert,
   assertBoxedStrictEqual,
   countDecodeCalls,
-  defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import RegexCompiler from "../../../../assets/js/erts/regex/regex_compiler.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("RegexCompiler", () => {
   describe("compile()", () => {

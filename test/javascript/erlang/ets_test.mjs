@@ -9,7 +9,6 @@ import {
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   collectGarbage,
-  defineRuntimeGlobals,
   nativeRecordFixture,
   raiseWithFrames,
 } from "../support/helpers.mjs";
@@ -24,8 +23,6 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/ets_test.exs

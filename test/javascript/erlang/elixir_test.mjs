@@ -1,14 +1,9 @@
 "use strict";
 
-import {
-  assertBoxedStrictEqual,
-  defineRuntimeGlobals,
-} from "../support/helpers.mjs";
+import {assertBoxedStrictEqual} from "../support/helpers.mjs";
 
 import Erlang_Elixir from "../../../assets/js/erlang/elixir.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("Erlang_Elixir", () => {
   // Client-only: a local function of :elixir.

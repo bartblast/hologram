@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import Config from "../../assets/js/config.mjs";
-
-defineRuntimeGlobals();
 
 describe("Batch", () => {
   const NOTE = "MyApp.Note";

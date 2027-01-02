@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import PendingActions from "../../assets/js/pending_actions.mjs";
-
-defineRuntimeGlobals();
 
 describe("PendingActions", () => {
   const action1 = "action_1";

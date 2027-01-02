@@ -1,16 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  JSDOM,
-  registerWebApis,
-} from "./support/helpers.mjs";
+import {assert, JSDOM, registerWebApis} from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
 import ErrorOverlay from "../../assets/js/error_overlay.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("ErrorOverlay", () => {

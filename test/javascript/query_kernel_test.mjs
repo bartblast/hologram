@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
@@ -10,8 +10,6 @@ import Overlay from "../../assets/js/overlay.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
 
 import derivedModel from "./support/fixtures/derived_model.mjs";
-
-defineRuntimeGlobals();
 
 // Mirrors the predicate cases of test/elixir/hologram/query/interpreter_test.exs, case for case
 // and in the same order, but for its refusal of a term holding a placeholder, which no term in the

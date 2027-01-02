@@ -1,17 +1,11 @@
 "use strict";
 
-import {
-  assert,
-  collectGarbage,
-  defineRuntimeGlobals,
-} from "../support/helpers.mjs";
+import {assert, collectGarbage} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NativeObjectRegistry from "../../../assets/js/erts/native_object_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const ref1 = Type.reference(
   ERTS.nodeTable.CLIENT_NODE,

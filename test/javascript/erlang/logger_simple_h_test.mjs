@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import Erlang_Logger_Simple_H from "../../../assets/js/erlang/logger_simple_h.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("Erlang_Logger_Simple_H", () => {
   describe("log/2", () => {

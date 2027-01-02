@@ -2,7 +2,6 @@
 
 import {
   assert,
-  defineRuntimeGlobals,
   registerWebApis,
   sinon,
   waitForEventLoop,
@@ -29,10 +28,6 @@ import Type from "../../assets/js/type.mjs";
 // Without this the file passes only when something else in the run has installed sessionStorage
 // first: a browser that cannot coordinate its tabs is told so through Logger, which writes there.
 registerWebApis();
-
-// The data layer's constants live on the runtime's global, `globalThis.Hologram.sync`, which the
-// tests here set and restore.
-defineRuntimeGlobals();
 
 // Node's own BroadcastChannel, made to work under jsdom - it does not otherwise, and the reason is
 // worth knowing before anyone treats this as decoration.

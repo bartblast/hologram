@@ -5,7 +5,6 @@ import {
   contextFixture,
   DEEP_NESTING,
   deepTermFixture,
-  defineRuntimeGlobals,
   JSDOM,
   nativeRecordFixture,
 } from "./support/helpers.mjs";
@@ -19,8 +18,6 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("Serializer", () => {
   describe("serialize()", () => {

@@ -5,14 +5,11 @@ import {
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
   deepTermFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
 import DeepWalk, {MAX_DEPTH} from "../../assets/js/deep_walk.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const integer = Type.integer;
 const tuple = Type.tuple;

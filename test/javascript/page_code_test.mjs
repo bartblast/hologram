@@ -3,7 +3,6 @@
 import {
   assert,
   assertRaisedLater,
-  defineRuntimeGlobals,
   errorsRaisedLater,
   registerWebApis,
   sinon,
@@ -22,7 +21,6 @@ import PageEpochs from "../../assets/js/page_epochs.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Type from "../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("PageCode", () => {

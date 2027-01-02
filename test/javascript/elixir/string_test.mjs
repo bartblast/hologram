@@ -3,7 +3,6 @@ import {
   assertBoxedError,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
-  defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -13,8 +12,6 @@ import * as Elixir_String from "../../../assets/js/elixir/string.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/string_test.exs

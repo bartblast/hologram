@@ -6,7 +6,6 @@ import {gunzipSync} from "node:zlib";
 import {
   assert,
   callFromAnotherTab,
-  defineRuntimeGlobals,
   droppedFile,
   droppedFolder,
   installOpfs,
@@ -18,8 +17,6 @@ import ERTS from "../../assets/js/erts.mjs";
 import FileLocks from "../../assets/js/file_locks.mjs";
 import FileSystem from "../../assets/js/file_system.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("FileSystem", () => {
   const DROPS = "/$hologram/drops";

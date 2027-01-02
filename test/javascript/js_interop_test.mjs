@@ -5,15 +5,12 @@ import {
   assert,
   assertBoxedError,
   collectGarbage,
-  defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import JsInterop from "../../assets/js/js_interop.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("JsInterop", () => {
   describe("atomFromName()", () => {

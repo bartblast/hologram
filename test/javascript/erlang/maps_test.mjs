@@ -9,7 +9,6 @@ import {
   buildBadMapErrorMsg,
   buildKeyErrorMsg,
   contextFixture,
-  defineRuntimeGlobals,
   freeze,
 } from "../support/helpers.mjs";
 
@@ -17,8 +16,6 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atomA = freeze(Type.atom("a"));
 const atomAbc = freeze(Type.atom("abc"));

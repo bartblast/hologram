@@ -1,17 +1,11 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  raiseWithFrames,
-} from "../support/helpers.mjs";
+import {assert, raiseWithFrames} from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Erlang_Compile from "../../../assets/js/erlang/compile.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("Erlang_Compile", () => {
   beforeEach(() => CallStack.reset());

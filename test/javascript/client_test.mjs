@@ -4,7 +4,6 @@ import {
   assert,
   collectGarbage,
   componentRegistryEntryFixture,
-  defineRuntimeGlobals,
   encodedSubscriptionReceiptKey,
   registerWebApis,
   sinon,
@@ -32,7 +31,6 @@ import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("Client", () => {

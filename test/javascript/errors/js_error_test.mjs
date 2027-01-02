@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {assert, sinon} from "../support/helpers.mjs";
 
 import vm from "node:vm";
 
@@ -13,8 +13,6 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import JsError from "../../../assets/js/errors/js_error.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const revokedProxy = () => {
   const {proxy, revoke} = Proxy.revocable({}, {});

@@ -1,10 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  assertRegexParseError,
-  defineRuntimeGlobals,
-} from "../../support/helpers.mjs";
+import {assert, assertRegexParseError} from "../../support/helpers.mjs";
 
 import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
 
@@ -12,8 +8,6 @@ import ERTS from "../../../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs";
 import {walkAst} from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 // Factories for common AST nodes, keeping expected trees compact.
 // Assertions about code point values keep raw node objects instead.

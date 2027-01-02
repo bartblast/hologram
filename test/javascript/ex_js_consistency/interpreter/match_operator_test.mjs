@@ -5,7 +5,6 @@ import {
   assertBoxedStrictEqual,
   clauseFunFixture,
   contextFixture,
-  defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
 import {defineModule1Fixture} from "../../support/fixtures/ex_js_consistency/match_operator/module_1.mjs";
@@ -15,7 +14,6 @@ import Erlang from "../../../../assets/js/erlang/erlang.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 defineModule1Fixture();
 
 // IMPORTANT!

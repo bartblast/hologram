@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {
   byteAt,
@@ -11,8 +11,6 @@ import {
   nextBytePosition,
   previousCharacterStart,
 } from "../../../../assets/js/erts/regex/regex_torn_positions.mjs";
-
-defineRuntimeGlobals();
 
 // a: 1 byte at 0, é: 2 bytes at 1, €: 3 bytes at 2, 😀: 4 bytes at 3, ends at 5
 const text = "aé€😀";

@@ -9,7 +9,6 @@ import {
   clauseFunFixture,
   contextFixture,
   deepIolistFixture,
-  defineRuntimeGlobals,
   sinon,
   waitingFunFixture,
 } from "../support/helpers.mjs";
@@ -22,8 +21,6 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const errorInfo = Type.keywordList([
   [

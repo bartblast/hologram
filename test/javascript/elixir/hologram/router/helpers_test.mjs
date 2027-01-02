@@ -1,16 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  assertBoxedError,
-  defineRuntimeGlobals,
-} from "../../../support/helpers.mjs";
+import {assert, assertBoxedError} from "../../../support/helpers.mjs";
 
 import AssetPathRegistry from "../../../../../assets/js/asset_path_registry.mjs";
 import * as Elixir_Hologram_Router_Helpers from "../../../../../assets/js/elixir/hologram/router/helpers.mjs";
 import Type from "../../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const assetManifest = {
   "test_dir_1/test_dir_2/test_file_1.css":

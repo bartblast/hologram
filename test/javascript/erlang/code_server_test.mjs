@@ -7,7 +7,6 @@ import {
   assertBoxedTrue,
   buildArgumentErrorMsg,
   contextFixture,
-  defineRuntimeGlobals,
   loadVersion,
 } from "../support/helpers.mjs";
 
@@ -19,8 +18,6 @@ import Erlang_Code_Server from "../../../assets/js/erlang/code_server.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/code_server_test.exs

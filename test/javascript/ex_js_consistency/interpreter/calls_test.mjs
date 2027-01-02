@@ -6,7 +6,6 @@ import {
   buildUndefinedFunctionErrorMsg,
   clauseFunFixture,
   contextFixture,
-  defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
 import {defineModule1Fixture} from "../../support/fixtures/ex_js_consistency/interpreter/module_1.mjs";
@@ -14,7 +13,6 @@ import {defineModule1Fixture} from "../../support/fixtures/ex_js_consistency/int
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 defineModule1Fixture();
 
 // IMPORTANT!

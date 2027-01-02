@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  hideFormProperties,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, hideFormProperties, sinon} from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -13,8 +8,6 @@ import ClickHold from "../../assets/js/click_hold.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
-
-defineRuntimeGlobals();
 
 const cid1 = Type.bitstring("my_component_1");
 

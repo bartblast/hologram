@@ -36,7 +36,6 @@ import PageSnapshots from "../../../assets/js/page_snapshots.mjs";
 import RegexParseError from "../../../assets/js/erts/regex/regex_parse_error.mjs";
 import RegexParser from "../../../assets/js/erts/regex/regex_parser.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
-import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -45,6 +44,7 @@ import {buildMultiArgumentErrorMsg} from "./runtime_globals.mjs";
 export {
   buildBadArityErrorMsg,
   buildMultiArgumentErrorMsg,
+  compileInScriptElement,
   compileInTestRealm,
   defineRuntimeGlobals,
   inspectEx,
@@ -648,9 +648,6 @@ async function collectSentinel() {
   // Reading the registry here also keeps it alive, a collected one wouldn't run its callback.
   assert.isTrue(isCollected, `${registry} didn't run its callback after a GC`);
 }
-
-// The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
-export const compileInScriptElement = ScriptEvaluator.compile;
 
 export function componentRegistryEntryFixture(data = {}) {
   let {module} = data;

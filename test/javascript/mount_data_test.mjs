@@ -3,7 +3,6 @@
 import {
   assert,
   clearIdentityTracker,
-  defineRuntimeGlobals,
   registerWebApis,
   sinon,
 } from "./support/helpers.mjs";
@@ -13,7 +12,6 @@ import MountData from "../../assets/js/mount_data.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("MountData", () => {

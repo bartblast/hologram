@@ -8,7 +8,6 @@ import {
   assertBoxedError,
   buildArgumentErrorMsg,
   buildErlangErrorMsg,
-  defineRuntimeGlobals,
   raiseWithFrames,
   sinon,
 } from "../support/helpers.mjs";
@@ -17,8 +16,6 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/zlib_test.exs

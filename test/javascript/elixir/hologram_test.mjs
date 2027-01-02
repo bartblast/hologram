@@ -3,7 +3,6 @@
 import {
   assert,
   assertBoxedError,
-  defineRuntimeGlobals,
   sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
@@ -16,8 +15,6 @@ import * as Elixir_Hologram from "../../../assets/js/elixir/hologram.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Client-only: it schedules an action in the browser. The checks of the action's arguments are covered by
 // test/elixir/hologram_test.exs.

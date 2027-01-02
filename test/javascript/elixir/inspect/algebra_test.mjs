@@ -5,7 +5,6 @@ import {
   assertBoxedError,
   assertTermRefused,
   buildFunctionClauseErrorMsg,
-  defineRuntimeGlobals,
   inspectOptsFixture,
   withQueryTermFixture,
 } from "../../support/helpers.mjs";
@@ -13,8 +12,6 @@ import {
 import * as Elixir_Inspect_Algebra from "../../../../assets/js/elixir/inspect/algebra.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/algebra_test.exs

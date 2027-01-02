@@ -3,7 +3,6 @@
 import {
   assert,
   assertBoxedError,
-  defineRuntimeGlobals,
   errorsRaisedLater,
   registerWebApis,
   sinon,
@@ -28,7 +27,6 @@ import PendingActions from "../../assets/js/pending_actions.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Type from "../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 const cid1 = Type.bitstring("my_component_1");

@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, UUID_REGEX} from "./support/helpers.mjs";
+import {assert, UUID_REGEX} from "./support/helpers.mjs";
 
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
-
-defineRuntimeGlobals();
 
 describe("IdentityTracker", () => {
   beforeEach(() => IdentityTracker.init("1.tag-1"));

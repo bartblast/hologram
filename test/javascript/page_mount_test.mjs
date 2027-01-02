@@ -3,7 +3,6 @@
 import {
   assert,
   clearIdentityTracker,
-  defineRuntimeGlobals,
   errorsRaisedLater,
   encodedSubscriptionReceiptKey,
   ownUrl,
@@ -73,7 +72,6 @@ import Vdom from "../../assets/js/vdom.mjs";
 
 import {defineModule7Fixture} from "./support/fixtures/hologram/module_7.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 defineModule7Fixture();
 

@@ -5,15 +5,12 @@ import {
   contextFixture,
   DEEP_TERM_SHAPES,
   deepTermFixture,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import HashMap from "../../../assets/js/persistent_map/hash_map.mjs";
 import PersistentMap from "../../../assets/js/persistent_map/persistent_map.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const context = contextFixture();
 

@@ -29,7 +29,6 @@ import {
   deepIolistFixture,
   deepTermFixture,
   defineFunctionFixture,
-  defineRuntimeGlobals,
   drainMailbox,
   freshAtomName,
   nativeRecordFixture,
@@ -66,7 +65,6 @@ import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 defineErlangModule1Fixture();
 defineErlangModule3Fixture();
 

@@ -1,14 +1,9 @@
 "use strict";
 
-import {
-  assertBoxedStrictEqual,
-  defineRuntimeGlobals,
-} from "../support/helpers.mjs";
+import {assertBoxedStrictEqual} from "../support/helpers.mjs";
 
 import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/string_test.exs

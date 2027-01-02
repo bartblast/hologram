@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import MountGate from "../../assets/js/mount_gate.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
-
-defineRuntimeGlobals();
 
 describe("MountGate", () => {
   const reset = () => {

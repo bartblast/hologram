@@ -1,15 +1,9 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  initComponentRegistryEntry,
-} from "./support/helpers.mjs";
+import {assert, initComponentRegistryEntry} from "./support/helpers.mjs";
 
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const cid1 = Type.bitstring("my_component_1");
 const cid2 = Type.bitstring("my_component_2");

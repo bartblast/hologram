@@ -4,7 +4,6 @@
 
 import {
   assert,
-  defineRuntimeGlobals,
   registerWebApis,
   sinon,
   waitForEventLoop,
@@ -31,7 +30,6 @@ import TrustedTypes from "../../../assets/js/trusted_types.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WorkerRuntime from "../../../assets/js/erts/worker_runtime.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("WorkerRuntime", () => {

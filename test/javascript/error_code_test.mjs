@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  defineInspectFixture,
-  defineRuntimeGlobals,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, defineInspectFixture, sinon} from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -22,8 +17,6 @@ import TrustedTypes from "../../assets/js/trusted_types.mjs";
 import Type from "../../assets/js/type.mjs";
 import WaitingCall from "../../assets/js/erts/waiting_call.mjs";
 import scriptDeps from "../../assets/js/script_deps.mjs";
-
-defineRuntimeGlobals();
 
 const PATH = "/hologram/runtime-errors-my_digest.js";
 const SCRIPT = "my error bundle";

@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("LiveReload", () => {
   afterEach(() => {

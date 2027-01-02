@@ -1,16 +1,11 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis} from "./support/helpers.mjs";
 
 import MountData from "../../assets/js/mount_data.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Type from "../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("MountedPage", () => {

@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import * as ElixirErlangError from "../../../assets/js/elixir/erlang_error.mjs";
@@ -11,8 +11,6 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
-
-defineRuntimeGlobals();
 
 // Client-only: it registers the hand ports that error reporting needs, which the server doesn't have.
 describe("ErrorPorts", () => {

@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
-
-defineRuntimeGlobals();
 
 describe("App", () => {
   describe("loadCspNonce()", () => {

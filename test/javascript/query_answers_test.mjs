@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis, sinon} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -23,7 +18,6 @@ import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("QueryAnswers", () => {

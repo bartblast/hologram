@@ -1,15 +1,9 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis, sinon} from "./support/helpers.mjs";
 
 import Logger from "../../assets/js/logger.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("Logger", () => {

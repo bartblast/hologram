@@ -1,13 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import Mailbox from "../../../assets/js/erts/mailbox.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Process from "../../../assets/js/erts/process.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("Process", () => {
   it("constructor", () => {

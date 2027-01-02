@@ -8,13 +8,10 @@ import {
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMultiArgumentErrorMsg,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atomAbc = Type.atom("abc");
 const atomX = Type.atom("x");

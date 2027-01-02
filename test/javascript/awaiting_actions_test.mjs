@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
-
-defineRuntimeGlobals();
 
 describe("AwaitingActions", () => {
   const target1 = "my_component_1";

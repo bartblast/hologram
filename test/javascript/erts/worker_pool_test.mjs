@@ -4,7 +4,6 @@
 
 import {
   assert,
-  defineRuntimeGlobals,
   registerWebApis,
   sinon,
   waitForEventLoop,
@@ -28,7 +27,6 @@ import WorkerLostError from "../../../assets/js/errors/worker_lost_error.mjs";
 import WorkerPool from "../../../assets/js/erts/worker_pool.mjs";
 import WorkerRuntime from "../../../assets/js/erts/worker_runtime.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("WorkerPool", () => {

@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
@@ -8,8 +8,6 @@ import {
   applyOptionSetting,
   startOptionSettings,
 } from "../../../../assets/js/erts/regex/regex_options.mjs";
-
-defineRuntimeGlobals();
 
 const setting = ({reset = false, set = "", unset = ""}) => ({
   type: "optionSetting",

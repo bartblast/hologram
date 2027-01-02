@@ -7,7 +7,6 @@ import {
   buildBadFunctionErrorMsg,
   buildCantWaitHereErrorMsg,
   buildUndefinedFunctionErrorMsg,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Error_Handler from "../../../assets/js/erlang/error_handler.mjs";
@@ -15,8 +14,6 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/error_handler_test.exs

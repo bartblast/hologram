@@ -1,14 +1,12 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {
   codePointInRanges,
   POSIX_SETS,
   posixSet,
 } from "../../../../assets/js/erts/regex/regex_char_sets.mjs";
-
-defineRuntimeGlobals();
 
 const ranges = [
   [0x09, 0x0d],

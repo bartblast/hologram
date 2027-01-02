@@ -7,7 +7,6 @@ import {
   buildUndefinedFunctionErrorMsg,
   contextFixture,
   defineInspectFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
   sinon,
 } from "../../support/helpers.mjs";
@@ -16,8 +15,6 @@ import Bitstring from "../../../../assets/js/bitstring.mjs";
 import * as Elixir_Protocol_UndefinedError from "../../../../assets/js/elixir/protocol/undefined_error.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/protocol/undefined_error_test.exs

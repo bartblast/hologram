@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import LiteralSet from "../../assets/js/literal_set.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("LiteralSet", () => {
   const literalSet = (literals) => new LiteralSet(() => literals);

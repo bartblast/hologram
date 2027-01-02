@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Config from "../../assets/js/config.mjs";
-
-defineRuntimeGlobals();
 
 describe("Config", () => {
   // IMPORTANT!

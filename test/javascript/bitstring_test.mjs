@@ -4,7 +4,6 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
-  defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -14,8 +13,6 @@ import HologramInterpreterError from "../../assets/js/errors/interpreter_error.m
 import Interpreter from "../../assets/js/interpreter.mjs";
 import KeyHash from "../../assets/js/persistent_map/key_hash.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // A bitstring holding the bits of the given bytes (the last one holding leftoverBitCount bits when
 // that isn't 0), starting at bit bitOffset of its first byte, the way a part shares the bytes of

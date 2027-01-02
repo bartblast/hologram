@@ -2,7 +2,6 @@
 
 import {
   assert,
-  defineRuntimeGlobals,
   registerWebApis,
   setDataLayer,
   setDevTools,
@@ -31,7 +30,6 @@ import SyncStream from "../../assets/js/sync_stream.mjs";
 import Type from "../../assets/js/type.mjs";
 import Vdom from "../../assets/js/vdom.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 const cid1 = Type.bitstring("my_component_1");

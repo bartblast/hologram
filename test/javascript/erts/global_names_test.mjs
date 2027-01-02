@@ -1,13 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import GlobalNames from "../../../assets/js/erts/global_names.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const name1 = Type.atom("my_name_1");
 const name2 = Type.atom("my_name_2");

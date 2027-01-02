@@ -7,7 +7,6 @@ import {
   contextFixture,
   deepTermFixture,
   defineInspectFixture,
-  defineRuntimeGlobals,
   narrowedInclude,
 } from "../../../support/helpers.mjs";
 
@@ -18,8 +17,6 @@ import Inspector from "../../../../../assets/js/inspector.mjs";
 import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Model from "../../../../../assets/js/model.mjs";
 import Type from "../../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Mirrors the corresponding describes of test/elixir/hologram/query/stage_test.exs, case for case
 // and with the same raise messages. What differs is the term: these stages build the plain term

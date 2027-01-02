@@ -6,7 +6,6 @@ import {
   assertTermRefused,
   buildBadMapErrorMsg,
   buildFunctionClauseErrorMsg,
-  defineRuntimeGlobals,
   inspectOptsFixture,
   raiseWithFrames,
   withQueryTermFixture,
@@ -19,8 +18,6 @@ import ERTS from "../../../../assets/js/erts.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Serializer from "../../../../assets/js/serializer.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atom = Type.atom;
 const list = Type.list;

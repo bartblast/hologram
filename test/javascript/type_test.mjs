@@ -7,7 +7,6 @@ import {
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
   deepTermFixture,
-  defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
   resetNodeTable,
@@ -22,8 +21,6 @@ import AtomOrder from "../../assets/js/persistent_map/atom_order.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import KeyHash from "../../assets/js/persistent_map/key_hash.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("Type", () => {
   describe("actionStruct()", () => {

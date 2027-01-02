@@ -5,15 +5,12 @@ import {
   assertBoxedError,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import OsEnv from "../../../assets/js/erts/os_env.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/os_test.exs

@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import GlobalRegistry from "../../assets/js/global_registry.mjs";
-
-defineRuntimeGlobals();
 
 describe("GlobalRegistry", () => {
   let originalHologram;

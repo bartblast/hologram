@@ -2,14 +2,12 @@
 
 import {readdirSync} from "node:fs";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import * as ElixirString from "../../assets/js/elixir/string.mjs";
 import * as ElixirStringUnicode from "../../assets/js/elixir/string/unicode.mjs";
 import PortedFunctions from "../../assets/js/ported_functions.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("PortedFunctions", () => {
   // Global module proxies, so each is put back the way it was found: a proxy left behind here

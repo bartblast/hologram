@@ -1,15 +1,8 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  JSDOM,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, JSDOM, sinon} from "./support/helpers.mjs";
 
 import ReplicaCookie from "../../assets/js/replica_cookie.mjs";
-
-defineRuntimeGlobals();
 
 describe("ReplicaCookie", () => {
   let originalDocument, originalWindow, write;

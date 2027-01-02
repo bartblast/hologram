@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import Mailbox from "../../../assets/js/erts/mailbox.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 function buildRef(number) {
   return Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [number, 0, 0]);

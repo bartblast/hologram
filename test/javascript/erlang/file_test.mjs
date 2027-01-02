@@ -11,7 +11,6 @@ import {
   contextFixture,
   DEEP_NESTING,
   deepTermFixture,
-  defineRuntimeGlobals,
   droppedFile,
   droppedFolder,
   installOpfs,
@@ -30,8 +29,6 @@ import HologramInterpreterError from "../../../assets/js/errors/interpreter_erro
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/file_test.exs

@@ -1,17 +1,11 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  freshAtomName,
-} from "../support/helpers.mjs";
+import {assert, freshAtomName} from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import KeyOrder from "../../../assets/js/persistent_map/key_order.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atom = Type.atom;
 const float = Type.float;

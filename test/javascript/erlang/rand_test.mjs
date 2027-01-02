@@ -1,17 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  assertBoxedError,
-  defineRuntimeGlobals,
-  sinon,
-} from "../support/helpers.mjs";
+import {assert, assertBoxedError, sinon} from "../support/helpers.mjs";
 
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/rand_test.exs

@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {buildRegexUnicode, NEW_LETTER} from "../../support/regex_unicode.mjs";
 
@@ -8,8 +8,6 @@ import ERTS from "../../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../../assets/js/errors/interpreter_error.mjs";
 import RegexInterpreter from "../../../../assets/js/erts/regex/regex_interpreter.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 const assertMatches = (cases) => {
   for (const [source, subject, expected, opts] of cases) {
