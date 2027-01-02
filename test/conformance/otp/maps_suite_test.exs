@@ -22,7 +22,9 @@ defmodule Hologram.Conformance.OTP.MapsSuiteTest do
            :t_from_list_kill_process,
            :t_keys_kill_process,
            :t_values_kill_process
-         ]}
+         ]},
+        {"passes without checking anything, since the docs to test are in the module's BEAM file, which " <>
+           "the browser doesn't have, and the suite ignores the error for that", [:doctests]}
       ]
     )
   end

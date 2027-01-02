@@ -89,7 +89,9 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
         ] ++
           from_otp(29, [
             {"loops without waiting for a message, which blocks the other processes of the case " <>
-               "until the client can preempt the loop (#2311)", [:racy_rename]}
+               "until the client can preempt the loop (#2311)", [:racy_rename]},
+            {"passes without checking anything, since the docs to test are in the module's BEAM file, which " <>
+               "the browser doesn't have, and the suite ignores the error for that", [:doctests]}
           ])
     )
   end

@@ -99,6 +99,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module89
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module90
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module91
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
   alias Hologram.Test.Fixtures.Component.Module36, as: ComponentModule36
@@ -2300,6 +2301,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert option_edges(call_graph) == [
+               {option_by_name_vertex(:log_to_file), option_vertex(:log_to_file)},
                {option_by_name_vertex(:logger_settings), option_vertex(:logger_settings)},
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
                {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
@@ -12466,6 +12468,45 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_edge(call_graph, {Module58, :heavy_format_by_name, 2}, {:io_lib, :format, 2})
       reached_mfas = reached_pretty_printer_mfas(call_graph, :heavy_format_by_name, 2)
       assert gated_mfas -- reached_mfas == []
+    end
+
+    test "includes the code that opens files for the functions that can set log_to_file or stream a file, not for the ones that only start a server",
+         %{full_call_graph: full_call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      without_open = [
+        {Agent, :start_link, 1},
+        {GenServer, :start, 3},
+        {GenServer, :start_link, 3},
+        {Module91, :start_and_stop, 1},
+        {Module91, :start_and_trace, 1},
+        {Module91, :start_with_options, 2},
+        {Supervisor, :start_link, 2}
+      ]
+
+      with_open = [
+        {Enumerable.File.Stream, :reduce, 3},
+        {Module91, :process_debug_options, 1},
+        {Module91, :start_and_call_sys, 3},
+        {Module91, :start_and_log_to_file, 2},
+        {Module91, :start_logged, 2}
+      ]
+
+      # The shared graph holds no Erlang module. The walk adds the ones these functions lead to.
+      graph =
+        full_call_graph
+        |> clone()
+        |> build_compiled_module(Module91)
+        |> add_edges(for mfa <- without_open ++ with_open, do: {{Module14, :action, 3}, mfa})
+        |> bundle_call_graph_fixture(ir_plt, [Module14])
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      opens? = fn mfa ->
+        mfas = reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+        {:prim_file, :open, 2} in mfas
+      end
+
+      for mfa <- without_open, do: assert({mfa, opens?.(mfa)} == {mfa, false})
+      for mfa <- with_open, do: assert({mfa, opens?.(mfa)} == {mfa, true})
     end
 
     test "includes qlc only for the functions that can evaluate a qlc query", %{

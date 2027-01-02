@@ -67,7 +67,10 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     {:logger_server, :set_config, 2},
     {:logger_server, :set_config, 3},
     {:logger_server, :update_config, 2},
-    {:logger_server, :update_config, 3}
+    {:logger_server, :update_config, 3},
+    {:sys, :debug_options, 1},
+    {:sys, :log_to_file, 2},
+    {:sys, :log_to_file, 3}
   ]
 
   # Each function guarded by its inspect options, with the index of the arg that has them.
@@ -124,7 +127,8 @@ defmodule Hologram.Compiler.FixedOptionsTest do
             {:erl_features, :unknown_feature},
             {:io, :pretty_print},
             {:io_lib, :pretty_print},
-            {:io_lib_format, :pretty_print}
+            {:io_lib_format, :pretty_print},
+            {:sys, :log_to_file}
           ] do
         assert {module, atom_signs(@caller, module)} == {module, [option_by_name: rule]}
       end
@@ -149,6 +153,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     end
 
     test "the option of a rule" do
+      assert atom_signs(@caller, :log_to_file) == [option: :log_to_file]
       assert atom_signs(@caller, :syntax_colors) == [option: :syntax_colors]
     end
 
@@ -163,11 +168,25 @@ defmodule Hologram.Compiler.FixedOptionsTest do
           ] do
         assert {from, atom_signs(from, :syntax_colors)} == {from, []}
       end
+
+      for from <- [
+            {:sys, :close_log_file, 1},
+            {:sys, :debug_cmd, 2},
+            {:sys, :debug_options, 2},
+            {:sys, :handle_debug, 4}
+          ] do
+        assert {from, atom_signs(from, :log_to_file)} == {from, []}
+      end
     end
 
     test "the option of a rule in other functions of the forwarders' modules" do
       for from <- [{IO, :puts, 2}, {Kernel, :inspect, 1}] do
         assert {from, atom_signs(from, :syntax_colors)} == {from, [option: :syntax_colors]}
+      end
+
+      # These are called only to log to a file.
+      for from <- [{:sys, :log_to_file, 2}, {:sys, :log_to_file, 3}] do
+        assert {from, atom_signs(from, :log_to_file)} == {from, [option: :log_to_file]}
       end
     end
 
@@ -268,6 +287,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
             :erl_eval -> :qlc_query
             :erl_features -> :unknown_feature
             :logger_server -> :logger_settings
+            :sys -> :log_to_file
             _io_module -> :pretty_print
           end
 
@@ -450,6 +470,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
                [option: :syntax_colors]
     end
 
+    test "a function that passes on the debug options of a start function" do
+      mfa = {:sys, :debug_options, 1}
+
+      assert fixed_call_signs(mfa, [:unknown], {:gen, :debug_options, 2}) == []
+      assert fixed_call_signs(mfa, [:unknown]) == [option: :log_to_file]
+    end
+
     test "a forwarder of another rule" do
       from = {:io_lib, :format, 2}
 
@@ -611,6 +638,17 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       end
 
       assert atom_signs({:erl_error, :format_fun, 3}, :erl_eval) == [option_by_name: :qlc_query]
+    end
+
+    test "in the functions that compare a module with sys" do
+      assert atom_signs({:otp_internal, :obsolete, 3}, :sys) == []
+      assert atom_signs({:proc_lib, :stop, 3}, :sys) == []
+
+      assert atom_signs({:otp_internal, :obsolete_type, 3}, :sys) == [
+               option_by_name: :log_to_file
+             ]
+
+      assert atom_signs({:proc_lib, :stop, 1}, :sys) == [option_by_name: :log_to_file]
     end
 
     test "in the function that calls a log handler's formatter" do
@@ -796,6 +834,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
   test "rules/0" do
     assert Enum.sort(rules()) == [
+             :log_to_file,
              :logger_settings,
              :pretty_print,
              :qlc_query,

@@ -13,7 +13,7 @@ defmodule Hologram.Framework do
   # Erlang modules have port files, so the dir erlang_funs_availability/1 is given isn't needed there.
   @erlang_js_dir Path.expand("../../assets/js/erlang", __DIR__)
 
-  # The compiled functions called by Elixir that can't do their work without the port of file:call/2, which
+  # The compiled functions reached from Elixir that can't do their work without the port of file:call/2, which
   # only raises (see file.mjs). Between two open files file:copy/2 and /3 don't call it, but no file can be
   # open for writing yet.
   @file_server_mfas [
@@ -23,7 +23,8 @@ defmodule Hologram.Framework do
     {:file, :consult, 1},
     {:file, :copy, 2},
     {:file, :copy, 3},
-    {:file, :rename, 2}
+    {:file, :rename, 2},
+    {:file, :write_file_info, 2}
   ]
 
   @type erlang_funs_availability :: %{mfa => :available | :partial | :missing}

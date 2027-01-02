@@ -1194,6 +1194,7 @@ defmodule Hologram.FrameworkTest do
     } do
       assert availability[{:file, :rename, 2}] == :missing
       assert availability[{:file, :copy, 3}] == :missing
+      assert availability[{:file, :write_file_info, 2}] == :missing
 
       # It needs the file server only without the :raw mode.
       assert availability[{:file, :open, 2}] == :available

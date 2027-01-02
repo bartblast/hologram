@@ -2,6 +2,13 @@ defmodule Hologram.Conformance.OTP.QueueSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   test "queue_SUITE", %{tmp_dir: tmp_dir} do
-    assert_suite_passes({:otp, "queue_SUITE"}, tmp_dir, called: [:queue])
+    assert_suite_passes({:otp, "queue_SUITE"}, tmp_dir,
+      called: [:queue],
+      not_run:
+        from_otp(29, [
+          {"passes without checking anything, since the docs to test are in the module's BEAM file, which " <>
+             "the browser doesn't have, and the suite ignores the error for that", [:doctests]}
+        ])
+    )
   end
 end

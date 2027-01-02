@@ -17,6 +17,10 @@ defmodule Hologram.Conformance.OTP.BinaryModuleSuiteTest do
         {"expects a part of a binary that starts or ends inside a byte to keep the whole binary in " <>
            "memory, and the client keeps a copy of the part once its bytes are read",
          [:referenced]}
+      ],
+      not_run: [
+        {"passes without checking anything, since the docs to test are in the module's BEAM file, which " <>
+           "the browser doesn't have, and the suite ignores the error for that", [:doctests]}
       ]
     )
   end

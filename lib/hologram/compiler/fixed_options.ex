@@ -49,6 +49,30 @@ defmodule Hologram.Compiler.FixedOptions do
   alias Hologram.Compiler.MFARunners
 
   @rules %{
+    # Starting any GenServer, Agent or Supervisor reaches the code that reads the debug options of a
+    # process. Only its log_to_file option opens a file, which needs raw_file_io, prim_file and code
+    # only they call, 21 KB gzipped on a page that starts a GenServer. gen:debug_options/2 passes on the
+    # options of a start function, and the code that puts log_to_file there names it.
+    log_to_file: %{
+      gated: [
+        {{:sys, :debug_cmd, 2}, {:file, :open, 2}},
+        {{:sys, :debug_options, 2}, {:file, :open, 2}}
+      ],
+      guarded: %{
+        {:sys, :debug_options, 1} => :heavy,
+        {:sys, :log_to_file, 2} => :heavy,
+        {:sys, :log_to_file, 3} => :heavy
+      },
+      forwarders: [
+        {:gen, :debug_options, 2},
+        {:sys, :close_log_file, 1},
+        {:sys, :debug_cmd, 2},
+        {:sys, :debug_options, 2},
+        {:sys, :handle_debug, 4}
+      ],
+      modules: [:sys],
+      options: [:log_to_file]
+    },
     # OTP's logger removes a handler or a filter that fails, which needs the logger's server and
     # gen_server, 37 KB gzipped on a page that logs. The handler and the filters every page starts with
     # never fail (see lib/hologram/logger.ex), and only the guarded functions, which the setters of
@@ -288,6 +312,10 @@ defmodule Hologram.Compiler.FixedOptions do
   #   * hologram_logger:try_format/3 calls format/2 of a log handler's formatter with a log event, which
   #     is no format string. Any chunk that logs has it, so as a sign it would turn the rule off for
   #     every page. Its own ~p is still one.
+  #   * otp_internal:obsolete/3 only compares sys with the module of a call that it tells whether it's
+  #     deprecated. Evaluated code reaches it.
+  #   * proc_lib:stop/3, which GenServer.stop/3 calls, only compares sys with the module in the reason a
+  #     process exits with.
   @safe_by_name_callers [
     {Ecto.Type, :format, 1},
     {:erl_error, :format_fun, 2},
@@ -300,7 +328,9 @@ defmodule Hologram.Compiler.FixedOptions do
     {:file_io_server, :io_request, 2},
     {:file_io_server, :put_chars, 3},
     {:hologram_logger, :try_format, 3},
+    {:otp_internal, :obsolete, 3},
     {:proc_lib, :"-format_exception/5-fun-0-", 3},
+    {:proc_lib, :stop, 3},
     {:raw_file_io_list, :write, 2}
   ]
 
@@ -308,7 +338,8 @@ defmodule Hologram.Compiler.FixedOptions do
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
   @type rule ::
-          :logger_settings
+          :log_to_file
+          | :logger_settings
           | :pretty_print
           | :qlc_query
           | :replace_args

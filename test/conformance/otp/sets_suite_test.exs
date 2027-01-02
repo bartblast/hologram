@@ -6,7 +6,12 @@ defmodule Hologram.Conformance.OTP.SetsSuiteTest do
       called: [:gb_sets, :ordsets, :sets],
       # union checks sets of up to 1,025 items over and over, which leaves the default limit little
       # margin on CI.
-      case_timeout: 30_000
+      case_timeout: 30_000,
+      not_run: [
+        {"pass without checking anything, since the docs to test are in the modules' BEAM files, which " <>
+           "the browser doesn't have, and the suite ignores the error for that",
+         [:doctests_gb_sets, :doctests_ordsets, :doctests_sets]}
+      ]
     )
   end
 end

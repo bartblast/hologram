@@ -19,7 +19,11 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
                "doesn't do by design", [:seed]},
             {"calls :crypto.strong_rand_range_nif/1, which the client doesn't have",
              [:measure_shuffle]}
-          ])
+          ]),
+      not_run: [
+        {"passes without checking anything, since the docs to test are in the module's BEAM file, which " <>
+           "the browser doesn't have, and the suite ignores the error for that", [:doctests]}
+      ]
     )
   end
 end
