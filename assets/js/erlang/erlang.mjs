@@ -9439,11 +9439,6 @@ const Erlang = {
 
     const isCurrent = (process) => process === scheduler.current();
 
-    const dictionaryOf = (process) =>
-      isCurrent(process)
-        ? ERTS.processDictionary.current()
-        : process.dictionary;
-
     const flagGetter = (name) => (process) =>
       ERTS.systemFlags.processFlag(process, name);
 
@@ -9452,7 +9447,7 @@ const Erlang = {
       Type.isTrue(ERTS.systemFlags.processFlag(process, "sensitive"));
 
     const visibleDictionaryOf = (process) =>
-      isSensitive(process) ? null : dictionaryOf(process);
+      isSensitive(process) ? null : scheduler.dictionaryOf(process);
 
     // Innermost first.
     const framesOf = (process) => {
@@ -9562,7 +9557,7 @@ const Erlang = {
       label: (process) =>
         ERTS.processDictionary.get(
           Type.atom("$process_label"),
-          dictionaryOf(process),
+          scheduler.dictionaryOf(process),
         ) ?? Type.atom("undefined"),
       last_calls: (_process) => Type.boolean(false),
       links: (process) =>

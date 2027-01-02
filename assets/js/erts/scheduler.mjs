@@ -1,5 +1,6 @@
 "use strict";
 
+import Bitstring from "../bitstring.mjs";
 import CallStack from "./call_stack.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
@@ -792,6 +793,7 @@ function closeProcess(process, status, reason, signals) {
   process.exitReason = reason;
   process.next = null;
   process.x = null;
+  process.restingTerms = [];
   process.waitingForMessage = false;
   process.awaiting = null;
 
@@ -1179,6 +1181,12 @@ function describedCall({type, module, name, args}) {
       );
 }
 
+// The terms of restingTerms (see erts/process.mjs) for a process spawned with the given description.
+// eslint-disable-next-line hologram/no-term-field-access -- not a term
+function describedTerms({type, fun, args}) {
+  return type === "fun" ? [fun] : [args];
+}
+
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
 // run, as start() does, or when the loop threw. enqueue() left them to this loop, or run() took over
 // their microtask, so they get a new run() here. Then reports the messages dropped meanwhile. Never
@@ -1344,6 +1352,21 @@ function installDevices() {
 // Whether this thread is a web worker, and not the page.
 function isInWorker() {
   return ERTS.threads !== null && ERTS.threads.ownSlot !== 0;
+}
+
+// Whether the entry of the stack at the index is the label of the function below it. A call always pushes a
+// compiled function, and one that catches errors, with a label. Only on top of the stack can one be without
+// it, when the label is the next block of its process. A number above any other entry is a saved value.
+function isLabel(stack, index) {
+  const below = stack[index - 1];
+
+  return (
+    typeof stack[index] === "number" &&
+    typeof below === "function" &&
+    (below.frame !== undefined ||
+      below.members !== undefined ||
+      below.catches === true)
+  );
 }
 
 // Marks the process done. The loop then ends it, or only its turn when it's a resident one.
@@ -2135,6 +2158,7 @@ function runProcess(process) {
       // Code can catch errors only while the process is running, also code that switchIn calls.
       process.status = "running";
       process.restingCall = null;
+      process.restingTerms = [];
       process.hibernating = false;
 
       // It comes before the registers are loaded, since it can change them by calling compiled code.
@@ -2227,6 +2251,24 @@ function resumeTimers(process) {
 
   tellRemoteTimers(process.remoteTimers, slotOfProcess(process), "resumed");
   process.receiveTimer?.resume(now);
+}
+
+// The term that a value saved on a stack or for the registers holds, or undefined when it holds none, like a
+// block, a WaitingCall or a register that isn't set. Compiled code can also save a match context, which
+// holds its bitstring, and a caught error, which holds its value. What the error's stacktrace holds is left
+// out, so that it makes no difference whether client stacktraces are on.
+function savedTerm(value) {
+  if (Bitstring.isMatchContext(value)) {
+    return value.bitstring;
+  }
+
+  // Before typeOf(), since reading the type of an error can run code of the app.
+  if (HologramBoxedError.is(value)) {
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return value.value;
+  }
+
+  return Type.typeOf(value) === undefined ? undefined : value;
 }
 
 // Schedules a run(), unless one is scheduled already: on a microtask, or past the limit of this turn,
@@ -3013,6 +3055,13 @@ export default class Scheduler {
     return true;
   }
 
+  // The process's dictionary, a map term or null (see erts/process_dictionary.mjs), also while it runs.
+  static dictionaryOf(process) {
+    return process === Scheduler.current()
+      ? ProcessDictionary.current()
+      : process.dictionary;
+  }
+
   // For blocks: takes away the running function's call stack frame before a tail call. Does nothing
   // when there is none, as with client stacktraces off.
   static dropFrame() {
@@ -3317,6 +3366,23 @@ export default class Scheduler {
     }
   }
 
+  // The terms the process holds outside its mailbox and its dictionary, as a JS array: what it's spawned or
+  // hibernates with, the values it gets when it next runs, and what its calls saved on its stack. A term
+  // held twice is there twice. What the running function itself holds is in JS locals, so it isn't there. The
+  // handler that a function that catches errors saves can be there as an integer, which takes no heap words.
+  static heldTerms(process) {
+    const saved = process.stack.filter(
+      (_entry, index, stack) => !isLabel(stack, index),
+    );
+
+    return [
+      ...process.restingTerms,
+      ...[...(process.x ?? []), ...saved]
+        .map(savedTerm)
+        .filter((term) => term !== undefined),
+    ];
+  }
+
   // The entry block of erlang:hibernate/3: drops all the running process's calls, the ones that catch
   // errors included, and calls the given function once a message is in the mailbox, which can be at
   // once. The message stays there. The process ends when the function returns. Bad args raise in the
@@ -3350,6 +3416,7 @@ export default class Scheduler {
     }
 
     process.restingCall = CallStack.newFrame("erlang", "hibernate", 3);
+    process.restingTerms = [argsList];
     process.hibernating = true;
 
     return Scheduler.waitForMessage(next);
@@ -4034,6 +4101,39 @@ export default class Scheduler {
     return frames.reverse();
   }
 
+  // How many words the process's stack would take on the BEAM. The entries that only the client has don't
+  // count: the frame markers, which are there only with client stacktraces on, the markers of loaded code
+  // versions, the labels, since the BEAM keeps one word per return address, and the handler that a function
+  // that catches errors saves, since the BEAM keeps it in the slot of the catch. The exit block counts, like
+  // the BEAM's own return address at the bottom. Two entries that only the client has do count, since nothing
+  // tells them from saved values: the handler of a function that catches errors but waits only in a receive,
+  // and the timeout that a receive without clauses saves when it's in an x register.
+  static stackWords(process) {
+    const {stack, next} = process;
+    const versionMarkers = ERTS.codeTable?.state.markers;
+    let count = 0;
+
+    stack.forEach((entry, index) => {
+      if (
+        entry !== frameMarker &&
+        !versionMarkers?.has(entry) &&
+        !isLabel(stack, index)
+      ) {
+        ++count;
+      }
+
+      if (entry?.catches === true && entry.frame !== undefined) {
+        --count;
+      }
+    });
+
+    // The function on top is the one the process is in, and not one that a call returns to, when it goes on
+    // at a label of it, or when it waits in erlang:hibernate/0, which is an instruction on the BEAM.
+    return typeof next === "number" || next === Scheduler.hibernateInPlace
+      ? count - 1
+      : count;
+  }
+
   // Starts a process that runs what the entry describes (see the header), and returns its PID. Its
   // parent is the current process.
   //
@@ -4152,6 +4252,8 @@ export default class Scheduler {
       ...fields,
       initialCall: describedCall(entry),
     });
+
+    process.restingTerms = describedTerms(entry);
 
     if (marker !== undefined) {
       process.stack.push(marker);

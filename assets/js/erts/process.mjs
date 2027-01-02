@@ -38,6 +38,9 @@ import Mailbox from "./mailbox.mjs";
 //   process spawned with a fun that's erlang:apply/2, as on the BEAM. Every process has one.
 // - restingCall: the call it's at while it has no frame that says so, as a call stack frame too: the
 //   initial call until it first runs, and erlang:hibernate/3 while it hibernates with it. Null otherwise.
+// - restingTerms: the terms restingCall is made with, as a JS array: [fun] for a process spawned with a fun,
+//   and [argsList] for one spawned with a module, a name and args, and for erlang:hibernate/3. Empty
+//   otherwise, also for a process that the runtime spawned with a block of its own.
 // - hibernating: whether it waits in erlang:hibernate/0 or erlang:hibernate/3.
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
 // - flags: the other process flags it was spawned with, set itself or got from another process (only
@@ -116,6 +119,7 @@ export default class Process {
     this.parent = null;
     this.initialCall = null;
     this.restingCall = null;
+    this.restingTerms = [];
     this.hibernating = false;
     this.trapExit = false;
     this.flags = null;

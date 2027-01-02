@@ -18,6 +18,7 @@ import {
   waitingFunFixture,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -1113,6 +1114,7 @@ describe("Scheduler", () => {
       assert.isNull(process.monitors);
       assert.isNull(process.next);
       assert.isNull(process.receiveTimer);
+      assert.deepStrictEqual(process.restingTerms, []);
       assert.isNull(process.stack);
       assert.isNull(process.timeoutNext);
       assert.isNull(process.timers);
@@ -6585,6 +6587,227 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("dictionaryOf()", () => {
+    const key = Type.atom("my_key");
+
+    it("gives the dictionary of the running process, and of one that doesn't run", () => {
+      const seen = [];
+      const rootDictionary = Type.map([[key, Type.integer(1)]]);
+      const ownDictionary = Type.map([[key, Type.integer(2)]]);
+
+      const noteDictionaries = () =>
+        seen.push(
+          Scheduler.dictionaryOf(Scheduler.rootProcess()),
+          Scheduler.dictionaryOf(process),
+        );
+
+      ProcessDictionary.put(key, Type.integer(1));
+
+      const process = Scheduler.spawn(() => {
+        ProcessDictionary.put(key, Type.integer(2));
+        noteDictionaries();
+
+        return Scheduler.pause(identity);
+      }, []);
+
+      Scheduler.run();
+      noteDictionaries();
+
+      assert.deepStrictEqual(seen, [
+        rootDictionary,
+        ownDictionary,
+        rootDictionary,
+        ownDictionary,
+      ]);
+    });
+
+    it("gives null for a process without a dictionary", () => {
+      const process = spawnWaiting(pauser);
+
+      assert.isNull(Scheduler.dictionaryOf(process));
+      assert.isNull(Scheduler.dictionaryOf(Scheduler.current()));
+    });
+  });
+
+  describe("heldTerms()", () => {
+    const a = Type.atom("a");
+    const list = Type.list([Type.integer(1), Type.integer(2)]);
+    const text = Type.bitstring("abc");
+
+    const applyEntry = (name, args) => ({
+      type: "apply",
+      module: Type.atom("erlang"),
+      name: Type.atom(name),
+      args,
+    });
+
+    // Returns a waiting process with the values on its stack.
+    function buildWaiting(...values) {
+      return spawnWaiting((stack) => {
+        stack.push(...values);
+        return Scheduler.pause(() => null);
+      });
+    }
+
+    function assertHeld(process, terms) {
+      const held = Scheduler.heldTerms(process);
+
+      assert.strictEqual(held.length, terms.length);
+      terms.forEach((term, index) => assert.strictEqual(held[index], term));
+    }
+
+    function startDescribed(entry) {
+      return Scheduler.lookup(Scheduler.spawnDescribed(entry));
+    }
+
+    it("gives the fun of a process that hasn't run yet", () => {
+      const fun = syncFunFixture([], () => a);
+
+      assertHeld(startDescribed({type: "fun", fun}), [fun]);
+    });
+
+    it("gives the args list of a process that hasn't run yet", () => {
+      const args = Type.list([list, text]);
+
+      assertHeld(startDescribed(applyEntry("+", args)), [args]);
+    });
+
+    it("gives the args list of erlang:hibernate/3 only while the process sleeps", () => {
+      const args = Type.list([list]);
+      let heldAwake = null;
+
+      Interpreter.definePausableFunction("held_terms_test", "woken", 1, () => {
+        heldAwake = Scheduler.heldTerms(Scheduler.current());
+        return Scheduler.pause(identity);
+      });
+
+      try {
+        const process = startDescribed(
+          applyEntry(
+            "hibernate",
+            Type.list([Type.atom("held_terms_test"), Type.atom("woken"), args]),
+          ),
+        );
+
+        Scheduler.run();
+        assert.isTrue(process.hibernating);
+        assertHeld(process, [args]);
+
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(heldAwake, []);
+        assertHeld(process, []);
+      } finally {
+        delete globalThis[Interpreter.moduleJsName("held_terms_test")];
+      }
+    });
+
+    it("holds no args when erlang:hibernate/3 finds a message", () => {
+      const args = Type.list([list]);
+      let restingTerms = null;
+
+      Interpreter.definePausableFunction("held_terms_test", "woken", 1, () => {
+        restingTerms = Scheduler.current().restingTerms;
+        return state.stack.pop();
+      });
+
+      try {
+        const process = startDescribed(
+          applyEntry(
+            "hibernate",
+            Type.list([Type.atom("held_terms_test"), Type.atom("woken"), args]),
+          ),
+        );
+
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(restingTerms, []);
+      } finally {
+        delete globalThis[Interpreter.moduleJsName("held_terms_test")];
+      }
+    });
+
+    it("gives the values a resumed process gets when it runs", () => {
+      const process = spawnWaiting(pauser);
+      assertHeld(process, []);
+
+      Scheduler.resume(process, [list, text]);
+      assertHeld(process, [list, text]);
+    });
+
+    it("gives the terms saved on the stack, without the blocks, the labels and a WaitingCall", () => {
+      assertHeld(
+        buildWaiting(
+          list,
+          buildCatcher(),
+          CATCHER_LABEL,
+          undefined,
+          new WaitingCall(() => null),
+          () => null,
+          5,
+          text,
+          list,
+        ),
+        [list, 5, text, list],
+      );
+    });
+
+    it("gives the bitstring of a match context", () => {
+      assertHeld(buildWaiting(Bitstring.startMatch(text)), [text]);
+    });
+
+    it("gives the value of a caught error, without working out its report", () => {
+      const previous = HologramBoxedError.deferring;
+      HologramBoxedError.deferring = true;
+
+      try {
+        const error = new HologramBoxedError(list);
+        const typeSpy = sinon.spy();
+        Object.defineProperty(error, "type", {get: typeSpy});
+
+        assertHeld(buildWaiting(error), [list]);
+        sinon.assert.notCalled(typeSpy);
+      } finally {
+        HologramBoxedError.deferring = previous;
+      }
+    });
+
+    it("gives nothing for the root process and a standard output device", () => {
+      const root = Scheduler.rootProcess();
+      const device = Scheduler.lookupName(Type.atom("user"));
+
+      assert.isNull(root.x);
+      assertHeld(root, []);
+
+      assert.isNull(device.x);
+      assertHeld(device, []);
+    });
+
+    it("leaves nothing in restingTerms of a process killed before it ran or while it hibernates", () => {
+      const killed = Type.atom("killed");
+      const sleepArgs = Type.list([Type.atom("erlang"), Type.atom("+"), list]);
+      const fresh = startDescribed(applyEntry("+", list));
+
+      Scheduler.exitSignal(Scheduler.current().pid, fresh, killed, "exit");
+
+      assert.strictEqual(fresh.status, "exited");
+      assert.deepStrictEqual(fresh.restingTerms, []);
+
+      const sleeping = startDescribed(applyEntry("hibernate", sleepArgs));
+      Scheduler.run();
+      assert.deepStrictEqual(sleeping.restingTerms, [list]);
+
+      Scheduler.exitSignal(Scheduler.current().pid, sleeping, killed, "exit");
+
+      assert.strictEqual(sleeping.status, "exited");
+      assert.deepStrictEqual(sleeping.restingTerms, []);
+    });
+  });
+
   describe("hibernate()", () => {
     const a = Type.atom("a");
     const b = Type.atom("b");
@@ -7115,6 +7338,187 @@ describe("Scheduler", () => {
     it("is empty without compiled functions on the stack", () => {
       assert.deepStrictEqual(Scheduler.stackFrames(buildProcess([])), []);
       assert.deepStrictEqual(Scheduler.stackFrames(Scheduler.current()), []);
+    });
+  });
+
+  describe("stackWords()", () => {
+    // Returns a waiting process with the values on its stack, above the exit block.
+    function buildWaiting(...values) {
+      return spawnWaiting((stack) => {
+        stack.push(...values);
+        return Scheduler.pause(() => null);
+      });
+    }
+
+    function buildCode(fields) {
+      return Object.assign(() => null, fields);
+    }
+
+    it("counts the exit block, and nothing for the root process outside a call", () => {
+      assert.strictEqual(Scheduler.stackWords(buildWaiting()), 1);
+      assert.strictEqual(Scheduler.stackWords(Scheduler.rootProcess()), 0);
+    });
+
+    it("counts an integer saved above the exit block or another plain block", () => {
+      assert.strictEqual(Scheduler.stackWords(buildWaiting(5)), 2);
+      assert.strictEqual(Scheduler.stackWords(buildWaiting(() => null, 5)), 3);
+    });
+
+    for (const [title, fields] of [
+      ["a compiled function", {frame: buildFrame("my_fun")}],
+      ["a group of compiled functions", {members: []}],
+      ["a function that catches errors", {catches: true}],
+    ]) {
+      it(`doesn't count the label above ${title}`, () => {
+        const code = buildCode(fields);
+
+        assert.strictEqual(Scheduler.stackWords(buildWaiting(code)), 2);
+        assert.strictEqual(Scheduler.stackWords(buildWaiting(code, 3)), 2);
+
+        // The second number is a saved value.
+        assert.strictEqual(Scheduler.stackWords(buildWaiting(code, 3, 4)), 3);
+      });
+    }
+
+    it("counts values that aren't terms, like a register that isn't set", () => {
+      assert.strictEqual(
+        Scheduler.stackWords(buildWaiting(undefined, null)),
+        3,
+      );
+    });
+
+    it("doesn't count the function that waits at a label of its own", () => {
+      // What compiled code does in a receive: the function is on the stack without its label.
+      function buildReceiving(...below) {
+        return spawnWaiting((stack) => {
+          const code = buildCode({frame: buildFrame("my_fun")});
+          stack.push(...below, Type.integer(1), code);
+
+          return Scheduler.waitForMessage(5);
+        });
+      }
+
+      assert.strictEqual(Scheduler.stackWords(buildReceiving()), 2);
+
+      // The caller has one saved value and a return address.
+      const caller = buildCode({frame: buildFrame("caller")});
+
+      assert.strictEqual(
+        Scheduler.stackWords(buildReceiving(Type.integer(2), caller, 3)),
+        4,
+      );
+    });
+
+    it("doesn't count the function that waits in erlang:hibernate/0", () => {
+      const process = spawnWaiting((stack) => {
+        const code = buildCode({frame: buildFrame("my_fun")});
+        stack.push(Type.integer(1), code, 3);
+
+        return Scheduler.hibernateInPlace;
+      });
+
+      assert.strictEqual(Scheduler.stackWords(process), 2);
+    });
+
+    for (const [name, words] of [
+      ["yield", 2],
+      // Also the return address of the function that erlang:yield/0 is in a call through a fun.
+      ["yieldWithFrame", 3],
+    ]) {
+      it(`counts the same for a process out of its turn in ${name}()`, () => {
+        const process = Scheduler.spawn((stack) => {
+          function code(stack) {
+            stack.pop();
+            return stack.pop();
+          }
+
+          code.frame = buildFrame("my_fun");
+          stack.push(Type.integer(1), code, 3);
+
+          return Scheduler[name];
+        }, []);
+
+        let seen = null;
+
+        Scheduler.spawn((stack) => {
+          seen = [process.status, Scheduler.stackWords(process)];
+          return stack.pop();
+        }, []);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, ["runnable", words]);
+        assert.strictEqual(process.status, "done");
+      });
+    }
+
+    it("doesn't count the handler that a compiled function that catches errors saves", () => {
+      const code = buildCode({catches: true, frame: buildFrame("my_fun")});
+
+      for (const handler of [undefined, 7]) {
+        // The handler, a saved value, and the function with its label.
+        const process = buildWaiting(handler, Type.integer(1), code, 3);
+        assert.strictEqual(Scheduler.stackWords(process), 3);
+      }
+    });
+
+    it("doesn't count the markers of loaded code versions", () => {
+      const marker = () => null;
+      const process = buildWaiting(marker, Type.integer(1));
+      const codeTable = ERTS.codeTable;
+
+      try {
+        ERTS.codeTable = undefined;
+        assert.strictEqual(Scheduler.stackWords(process), 3);
+
+        ERTS.codeTable = {state: {markers: new WeakSet([marker])}};
+        assert.strictEqual(Scheduler.stackWords(process), 2);
+      } finally {
+        ERTS.codeTable = codeTable;
+      }
+    });
+
+    it("gives the same with client stacktraces on and off", () => {
+      const module = "stack_words_test";
+      const counts = [];
+
+      for (const stacktraces of [true, false]) {
+        globalThis.Hologram.config.stacktraces = stacktraces;
+
+        try {
+          // The inner function waits with one saved value, in a call the outer one made with two.
+          const inner = Interpreter.definePausableFunction(
+            module,
+            "inner",
+            0,
+            function code(stack) {
+              stack.push(Type.integer(1), code);
+              return Scheduler.pause(5);
+            },
+          );
+
+          const outer = Interpreter.definePausableFunction(
+            module,
+            "outer",
+            0,
+            function code(stack) {
+              stack.push(Type.atom("a"), Type.integer(2), code, 3);
+              return inner.entry;
+            },
+          );
+
+          const process = spawnWaiting(outer.entry);
+          counts.push([process.stack.length, Scheduler.stackWords(process)]);
+        } finally {
+          delete globalThis[Interpreter.moduleJsName(module)];
+        }
+      }
+
+      // Each of the two functions has a frame marker with client stacktraces on.
+      assert.deepStrictEqual(counts, [
+        [9, 5],
+        [7, 5],
+      ]);
     });
   });
 
