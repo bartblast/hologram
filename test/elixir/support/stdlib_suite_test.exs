@@ -4,9 +4,11 @@ defmodule Hologram.Test.StdlibSuiteTest do
   import Hologram.Test.StdlibSuite
 
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Stdlib.ConsolidatedProtocol
   alias Hologram.Test.Fixtures.Stdlib.Evaluated
   alias Hologram.Test.Fixtures.Stdlib.FirstByName
   alias Hologram.Test.Fixtures.Stdlib.Helper
+  alias Hologram.Test.Fixtures.Stdlib.ListedStruct
   alias Hologram.Test.Fixtures.Stdlib.Required
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.Fixtures.Stdlib.SkippedCases
@@ -17,6 +19,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
+  @consolidated_protocol_path Path.join(@fixtures_dir, "stdlib/consolidated_protocol_cases.exs")
   @elixir_path Path.join(@fixtures_dir, "stdlib/ex_unit_cases.exs")
   @protocol_path Path.join(@fixtures_dir, "stdlib/protocol_cases.exs")
   @skipped_path Path.join(@fixtures_dir, "stdlib/skipped_cases.exs")
@@ -50,7 +53,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
     [beam_dir: beam_dir]
   end
 
-  describe "compile_elixir!/2" do
+  describe "compile_elixir!/3" do
     test "gives the modules and their cases in source order", %{beam_dir: beam_dir} do
       assert compile_elixir!(@elixir_path, beam_dir) == %StdlibSuite{
                kind: :elixir,
@@ -112,6 +115,46 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       assert %{modules: [FirstByName], cases: [%{module: FirstByName, name: :"test only one"}]} =
                compile_elixir!(path, beam_dir)
+    end
+
+    test "loads the test helper in the given folder of the tests before a file in a subfolder", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      tests_dir = Path.join(tmp_dir, "tests")
+      path = Path.join(tests_dir, "nested/deeper/importing.exs")
+
+      path
+      |> Path.dirname()
+      |> File.mkdir_p!()
+
+      tests_dir
+      |> Path.join("test_helper.exs")
+      |> File.write!("""
+      ExUnit.start()
+
+      defmodule #{inspect(Helper)} do
+        def helper_name, do: "from helper"
+      end
+      """)
+
+      # The import expands before the file's own code runs, so the file can't require the helper in
+      # time.
+      File.write!(path, """
+      Code.require_file("../../test_helper.exs", __DIR__)
+
+      import #{inspect(Helper)}
+
+      defmodule #{inspect(FirstByName)} do
+        use ExUnit.Case
+        test helper_name(), do: :ok
+      end
+      """)
+
+      assert %{
+               modules: [Helper, FirstByName],
+               cases: [%{module: FirstByName, name: :"test from helper"}]
+             } = compile_elixir!(path, beam_dir, tests_dir)
     end
 
     test "gives the tests that ExUnit's tags and the test helper leave out", %{beam_dir: beam_dir} do
@@ -176,6 +219,26 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       # The suite defines a protocol of its own too.
       assert File.ls!(dir) == ["Elixir.String.Chars.beam"]
+    end
+
+    test "consolidates a protocol the suite consolidates itself, with the types it gave", %{
+      beam_dir: beam_dir
+    } do
+      suite = compile_elixir!(@consolidated_protocol_path, beam_dir)
+      on_exit(fn -> unload(suite) end)
+
+      assert suite.consolidated_protocols == [ConsolidatedProtocol]
+
+      dir = Path.join(beam_dir, "consolidated")
+      beam_path = Path.join(dir, "#{ConsolidatedProtocol}.beam")
+
+      assert to_string(Reflection.list_consolidated_beams()[ConsolidatedProtocol]) == beam_path
+
+      # The suite implements the protocol for another struct too.
+      assert consolidated_types(beam_path) == [ListedStruct]
+
+      # The suite defines and implements a protocol it doesn't consolidate too.
+      assert File.ls!(dir) == ["#{ConsolidatedProtocol}.beam"]
     end
 
     test "makes no dir for a suite that implements no protocols", %{beam_dir: beam_dir} do

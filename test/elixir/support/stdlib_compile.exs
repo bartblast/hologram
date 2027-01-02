@@ -1,12 +1,15 @@
 # Compiles an ExUnit test file without running it. Hologram.Test.StdlibSuite runs this script in an
 # OS process of its own:
 #
-#   elixir stdlib_compile.exs <test file> <beam dir>
+#   elixir stdlib_compile.exs <test file> <beam dir> <tests dir>
+#
+# The test_helper.exs in the tests dir, when there is one, is loaded before the test file compiles.
 #
 # The beam dir gets the BEAM files, and a "modules" file with the list of the modules, as an Erlang
 # term. They are in the order they were compiled, with the ones the tracer misses at the end. It
 # also gets a "skipped" file with a map of the tests ExUnit wouldn't run, as {module, name}, to the
-# reasons.
+# reasons, and a "consolidated_protocols" file with a map of the protocols the test file consolidated
+# and loaded itself to the types it gave them.
 
 defmodule Hologram.Test.StdlibCompileTracer do
   @moduledoc false
@@ -35,7 +38,7 @@ end
 
 alias Hologram.Test.StdlibCompileTracer
 
-[path, beam_dir] = System.argv()
+[path, beam_dir, tests_dir] = System.argv()
 
 # A test helper calls ExUnit.start/1, which would run the tests when this script ends. Set after
 # the start, since loading the application sets the option to its default.
@@ -45,10 +48,7 @@ Application.put_env(:ex_unit, :autorun, false)
 {:ok, _pid} = StdlibCompileTracer.start_link()
 Code.put_compiler_option(:tracers, [StdlibCompileTracer])
 
-helper_path =
-  path
-  |> Path.dirname()
-  |> Path.join("test_helper.exs")
+helper_path = Path.join(tests_dir, "test_helper.exs")
 
 # Required, so a test file that requires its helper itself doesn't compile it again.
 if File.exists?(helper_path), do: Code.require_file(helper_path)
@@ -74,6 +74,19 @@ modules =
 beam_dir
 |> Path.join("modules")
 |> File.write!(:erlang.term_to_binary(modules))
+
+# The tracer only gets these protocols as they were before, and what the test file loaded is gone with
+# this process.
+consolidated_protocols =
+  for module <- modules,
+      function_exported?(module, :__protocol__, 1),
+      {:consolidated, types} <- [module.__protocol__(:impls)],
+      into: %{},
+      do: {module, types}
+
+beam_dir
+|> Path.join("consolidated_protocols")
+|> File.write!(:erlang.term_to_binary(consolidated_protocols))
 
 # What ExUnit's runner does to pick the tests to run. The filters are the ones of the test helper, so
 # they're only known here.

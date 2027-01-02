@@ -4,8 +4,8 @@ defmodule Hologram.Test.StdlibSuite do
   # Compiles a Common Test suite of OTP or an ExUnit test file of Elixir, and lists its cases.
   #
   # The BEAM files go to a dir the caller gives, which holds nothing else and is put on the code
-  # path. The protocols an ExUnit test file implements go to a "consolidated" dir in it, which is put
-  # on the code path too. The caller unloads the suite once it's done with it.
+  # path. The protocols an ExUnit test file implements or consolidates itself go to a "consolidated"
+  # dir in it, which is put on the code path too. The caller unloads the suite once it's done with it.
 
   @compile_script_path Path.join(__DIR__, "stdlib_compile.exs")
 
@@ -30,6 +30,7 @@ defmodule Hologram.Test.StdlibSuite do
     :cases,
     :callbacks,
     called: [],
+    consolidated_protocols: [],
     helpers: [],
     skipped: %{}
   ]
@@ -47,10 +48,11 @@ defmodule Hologram.Test.StdlibSuite do
   # are in source order, set by set for a parameterized module, or in the order of all/0 for a Common
   # Test suite. The callbacks are the ones of Common Test the suite's module exports. An ExUnit test
   # file has none. The called modules are the ones the suite calls by a name known only at run time.
-  # The helpers are the modules a Common Test suite calls, by a name known at compile time or only at
-  # run time, that aren't suites or a part of OTP. They're apart from its modules, since they have no
-  # callbacks. The skipped cases are the tests that ExUnit's tags and the test helper leave out, with
-  # the reasons.
+  # The consolidated protocols are the ones an ExUnit test file defines, and consolidates and loads
+  # itself. The helpers are the modules a Common Test suite calls, by a name known at compile time or
+  # only at run time, that aren't suites or a part of OTP. They're apart from its modules, since they
+  # have no callbacks. The skipped cases are the tests that ExUnit's tags and the test helper leave out,
+  # with the reasons.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
@@ -58,24 +60,29 @@ defmodule Hologram.Test.StdlibSuite do
           cases: [suite_case],
           callbacks: [{atom, arity}],
           called: [module],
+          consolidated_protocols: [module],
           helpers: [module],
           skipped: %{{module, atom} => String.t()}
         }
 
   @doc """
-  Compiles the ExUnit test file, together with the `test_helper.exs` beside it when there is one,
-  and the files they require. The protocols they implement are consolidated again, with their
-  implementations. The tests of a module with the `:parameterize` option are listed once per
-  parameter set, set by set, since ExUnit runs the whole module for each.
+  Compiles the ExUnit test file, together with the `test_helper.exs` of its tests when there is one,
+  and the files they require. The helper is loaded first, from the given folder of the tests, which is
+  the test file's own folder by default. The protocols they implement are consolidated again, with their
+  implementations. The protocols they define stay unconsolidated, except for the ones they consolidate
+  and load themselves, which are consolidated with the same types. The tests of a module with the
+  `:parameterize` option are listed once per parameter set, set by set, since ExUnit runs the whole
+  module for each.
   """
-  @spec compile_elixir!(Path.t(), Path.t()) :: t
-  def compile_elixir!(path, beam_dir) do
+  @spec compile_elixir!(Path.t(), Path.t(), Path.t() | nil) :: t
+  def compile_elixir!(path, beam_dir, tests_dir \\ nil) do
     File.mkdir_p!(beam_dir)
+
+    script_args = [@compile_script_path, path, beam_dir, tests_dir || Path.dirname(path)]
 
     # In an OS process of its own, since compiling an ExUnit module registers it with the ExUnit
     # that is running, and Elixir's test helper changes the compiler options.
-    {output, status} =
-      System.cmd(elixir_path(), [@compile_script_path, path, beam_dir], stderr_to_stdout: true)
+    {output, status} = System.cmd(elixir_path(), script_args, stderr_to_stdout: true)
 
     if status != 0 do
       raise "compiling #{path} failed with exit status #{status}:\n#{output}"
@@ -92,7 +99,8 @@ defmodule Hologram.Test.StdlibSuite do
           test <- module.__ex_unit__().tests,
           do: %{module: module, name: test.name, groups: groups}
 
-    consolidate_protocols!(modules, beam_dir)
+    own_protocols = read_term!(beam_dir, "consolidated_protocols")
+    consolidate_protocols!(modules, own_protocols, beam_dir)
 
     %__MODULE__{
       kind: :elixir,
@@ -100,6 +108,7 @@ defmodule Hologram.Test.StdlibSuite do
       beam_dir: beam_dir,
       cases: cases,
       callbacks: [],
+      consolidated_protocols: Map.keys(own_protocols),
       skipped: read_term!(beam_dir, "skipped")
     }
   end
@@ -246,22 +255,27 @@ defmodule Hologram.Test.StdlibSuite do
   # Hologram.Reflection.list_consolidated_beams/0). The VM keeps the protocols it has loaded.
   #
   # A protocol the suite defines itself isn't consolidated, so it finds its implementations at run
-  # time.
-  defp consolidate_protocols!(modules, beam_dir) do
+  # time. The exceptions are the given ones, which the suite consolidated while it was compiled. They
+  # get the types the suite gave them, even when it has other implementations.
+  defp consolidate_protocols!(modules, own_protocols, beam_dir) do
     types_by_protocol =
       modules
       |> Enum.filter(&exports?(&1, :__impl__, 1))
       |> Enum.group_by(& &1.__impl__(:protocol), & &1.__impl__(:for))
       |> Map.drop(modules)
+      |> Map.new(fn {protocol, types} ->
+        # Raises for a protocol Mix didn't consolidate, since its beam would lack the suite's types.
+        {:consolidated, consolidated_types} = protocol.__protocol__(:impls)
+        {protocol, Enum.uniq(consolidated_types ++ types)}
+      end)
+      |> Map.merge(own_protocols)
 
     if types_by_protocol != %{} do
       dir = consolidated_dir(beam_dir)
       File.mkdir_p!(dir)
 
       for {protocol, types} <- types_by_protocol do
-        # Raises for a protocol Mix didn't consolidate, since its beam would lack the suite's types.
-        {:consolidated, consolidated_types} = protocol.__protocol__(:impls)
-        {:ok, binary} = Protocol.consolidate(protocol, Enum.uniq(consolidated_types ++ types))
+        {:ok, binary} = Protocol.consolidate(protocol, types)
 
         dir
         |> Path.join("#{protocol}.beam")

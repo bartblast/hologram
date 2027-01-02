@@ -239,6 +239,7 @@ defmodule Hologram.Test.StdlibPage do
 
     start_opts = %{
       config: %{stacktraces: true},
+      consolidatedProtocols: suite.consolidated_protocols,
       pcre2Version: :re.version()
     }
 

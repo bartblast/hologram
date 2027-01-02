@@ -106,6 +106,9 @@ const PROPERTY_TEST_ATOMS = [
   "😀",
 ].map((name) => Type.atom(name));
 
+// How many entries ExUnit's runner gives the stacktraces of the tests by default.
+const EX_UNIT_BACKTRACE_DEPTH = 20;
+
 // How many characters of what a failed case printed go in its result.
 const MAX_OUTPUT_LENGTH = 10_000;
 
@@ -128,10 +131,15 @@ const FILES_DIR = "/$hologram/files";
 // process fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP
 // leaves it out of the suite's cases).
 //
-// The system flags are reset too, like the depth of stacktraces. The BEAM keeps them for the whole node,
-// so there a case that changes one changes it for the cases after it.
-function clearProcessState() {
-  ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+// The system flags are reset too, like the depth of stacktraces, which for an ExUnit suite goes back to
+// the one ExUnit's runner sets. The BEAM keeps them for the whole node, so there a case that changes one
+// changes it for the cases after it.
+function clearProcessState(kind) {
+  ERTS.callStack.backtraceDepth =
+    kind === "elixir"
+      ? EX_UNIT_BACKTRACE_DEPTH
+      : ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
+
   ERTS.systemFlags.reset();
   ERTS.scheduler.reset();
 }
@@ -439,14 +447,23 @@ function definePropertyTests() {
 // Replaces __protocol__/1 of the protocols with one that answers as if they weren't consolidated, since
 // Elixir runs its own tests without consolidation. Protocol.UndefinedError lists the implementations of
 // a consolidated protocol in its message, which Elixir's tests don't expect. The dispatch stays
-// consolidated, as in an app.
-function defineProtocolImpls() {
+// consolidated, as in an app. The given protocols, which the test file consolidates itself, keep their
+// answers.
+function defineProtocolImpls(consolidatedProtocols) {
+  const keptNames = new Set(
+    consolidatedProtocols.map((protocol) => Interpreter.moduleJsName(protocol)),
+  );
+
   const consolidated = Type.atom("consolidated?");
   const impls = Type.atom("impls");
 
   for (const [name, proxy] of Object.entries(globalThis)) {
     // The proxy gives a function that raises for one the module doesn't have, so it's asked with in.
-    if (!name.startsWith("Elixir_") || !("__protocol__/1" in proxy)) {
+    if (
+      !name.startsWith("Elixir_") ||
+      keptNames.has(name) ||
+      !("__protocol__/1" in proxy)
+    ) {
       continue;
     }
 
@@ -632,6 +649,18 @@ function defineTraceSessions() {
   );
 }
 
+// For an ExUnit suite, pushes the frame of the function of ExUnit's runner that calls a test, since on the
+// BEAM the test is never the outermost function. Elixir drops the outermost one from the stacktrace of an
+// error in evaluated code, which would be the test itself here. A Common Test suite gets no such frame,
+// so its cases have fewer callers than on the BEAM. The frame goes away with the process.
+function pushRunnerFrame(kind) {
+  if (kind === "elixir") {
+    ERTS.callStack.push(
+      ERTS.callStack.newFrame("Elixir.ExUnit.Runner", "exec_test", 2),
+    );
+  }
+}
+
 // Gives the generator the outcome of its last step, if any. Returns the next call it yields, or the
 // result it returns when it's over.
 function resumeSteps(steps, outcome) {
@@ -656,13 +685,20 @@ function resumeSteps(steps, outcome) {
 // page runs it then too). It fails such a case even when the process ended normally, as one that
 // hibernated does, so the same goes for a step here. A step {end: reason} ends the process on purpose, and
 // its outcome is the process's own too.
-async function runSteps(steps) {
+//
+// The kind is the one of the suite (see the run's state below). For an ExUnit suite the steps have a
+// caller in stacktraces (see pushRunnerFrame()).
+async function runSteps(steps, kind) {
   // isOver tells whether the generator has returned or thrown. outcome is the one of the last step, or
   // of the whole run at the end.
   const run = {isOver: false, outcome: undefined, steps};
 
   while (!run.isOver) {
-    const process = Scheduler.spawn((stack) => enterNextStep(stack, run), []);
+    const process = Scheduler.spawn((stack) => {
+      pushRunnerFrame(kind);
+      return enterNextStep(stack, run);
+    }, []);
+
     Scheduler.run();
 
     while (["runnable", "running", "waiting"].includes(process.status)) {
@@ -1179,20 +1215,20 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 // Calls the end callback of the innermost open scope and closes the scope. An ExUnit module has no end
 // callback.
 export async function closeScope(run, module, group) {
-  clearProcessState();
+  clearProcessState(run.kind);
 
   const {callbacks, configs, kind} = run;
   const config = configs.pop();
 
   return kind === "elixir"
     ? JSON.stringify({})
-    : runSteps(closeCommonTestScope(callbacks, module, group, config));
+    : runSteps(closeCommonTestScope(callbacks, module, group, config), kind);
 }
 
 // Calls the init callback of the scope, or the setup_all callbacks of an ExUnit module, and opens the
 // scope. For a parameterized ExUnit module the group is the position of a parameter set, from 1.
 export async function openScope(run, module, group) {
-  clearProcessState();
+  clearProcessState(run.kind);
 
   // Common Test makes it before the suite starts.
   if (group === null && run.privDir !== undefined) {
@@ -1201,25 +1237,25 @@ export async function openScope(run, module, group) {
 
   if (run.kind === "elixir") {
     resetExUnitEnv();
-    return runSteps(openExUnitScope(run, module, group));
+    return runSteps(openExUnitScope(run, module, group), run.kind);
   }
 
-  return runSteps(openCommonTestScope(run, module, group));
+  return runSteps(openCommonTestScope(run, module, group), run.kind);
 }
 
 // Runs the case with the callbacks around it.
 export async function runCase(run, module, name) {
-  clearProcessState();
+  clearProcessState(run.kind);
 
   if (run.kind === "elixir") {
     restoreScopeEnv(run.scopeEnv);
-    return runSteps(runExUnitCase(run, module, name));
+    return runSteps(runExUnitCase(run, module, name), run.kind);
   }
 
   Object.assign(propertySeed, {checks: 0, module, name});
 
   const {output, result} = await recordOutput(() =>
-    runSteps(runCommonTestCase(run, module, name)),
+    runSteps(runCommonTestCase(run, module, name), run.kind),
   );
 
   const {hasFailed, ...steps} = result;
@@ -1233,7 +1269,10 @@ export async function runCase(run, module, name) {
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
 // one. Takes the entries of the manually ported Elixir functions, the ones of the error bundle
 // included, since the page holds all the functions (see Compiler.render_ported_functions/2).
-export function start({config, pcre2Version}, portedEntries) {
+export function start(
+  {config, consolidatedProtocols, pcre2Version},
+  portedEntries,
+) {
   globalThis.Hologram.config = config;
 
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
@@ -1286,7 +1325,7 @@ export function start({config, pcre2Version}, portedEntries) {
   defineInternalState();
   defineMemoryInfo();
   definePropertyTests();
-  defineProtocolImpls();
+  defineProtocolImpls(consolidatedProtocols);
   defineRuntimeStatistics();
   defineTimeZoneCommand();
   defineTraceSessions();

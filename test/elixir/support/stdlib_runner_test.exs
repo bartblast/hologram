@@ -620,6 +620,20 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "runs an ExUnit file that consolidates a protocol itself", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/consolidated_protocol_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               "test answers as a consolidated protocol": :passed,
+               "test dispatches only to the implementations it was consolidated with": :passed,
+               "test answers as an unconsolidated protocol for the other one": :passed
+             ]
+    end
+
     test "opens the scope of an ExUnit module again after a test that hangs",
          %{tmp_dir: tmp_dir} do
       # A test passes only while the scope of its module is open.

@@ -286,11 +286,16 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   defp compile!(:elixir, name, beam_dir, called) do
-    suite =
+    tests_dir =
       :elixir
       |> StdlibSources.fetch!()
-      |> Path.join("lib/elixir/test/elixir/#{name}.exs")
-      |> StdlibSuite.compile_elixir!(beam_dir)
+      |> Path.join("lib/elixir/test/elixir")
+
+    # Elixir loads the helper in this folder before every test file, also the ones in subfolders.
+    suite =
+      tests_dir
+      |> Path.join("#{name}.exs")
+      |> StdlibSuite.compile_elixir!(beam_dir, tests_dir)
 
     %{suite | called: called}
   end
