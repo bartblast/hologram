@@ -45,9 +45,15 @@ export function installOpfs({
   const openPaths = [];
 
   const foldName = (name) => {
-    const cased = foldCase ? name.toLowerCase().toUpperCase() : name;
+    const decompose = (text) =>
+      foldComposition ? text.normalize("NFD") : text;
 
-    return foldComposition ? cased.normalize("NFD") : cased;
+    if (!foldCase) {
+      return decompose(name);
+    }
+
+    // Before the uppercasing too, as that makes a letter of some combining marks, which then keep their place.
+    return decompose(decompose(name.toLowerCase()).toUpperCase());
   };
 
   // Gives the name that the entry was made with, or the given one when there's no such entry.

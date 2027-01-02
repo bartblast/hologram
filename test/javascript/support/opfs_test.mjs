@@ -183,6 +183,13 @@ describe("installOpfs()", () => {
       });
     }
 
+    it("ignore the order of combining marks with case and composition", async () => {
+      await install({foldCase: true, foldComposition: true});
+      await root.getDirectoryHandle("\u03B1\u0345\u0301", {create: true});
+
+      await root.getDirectoryHandle("\u03B1\u0301\u0345");
+    });
+
     it("find an entry that was made again in another spelling", async () => {
       await install({foldCase: true});
       const handle = await root.getFileHandle("a", {create: true});
