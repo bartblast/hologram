@@ -119,7 +119,7 @@ export default class FileSystem {
         throw $.#error(notEmptyReason);
       }
 
-      await whileLocked(() => directory.removeEntry(entry.name));
+      await $.#removeEntry(directory, absolutePath, entry.name, whileLocked);
 
       return Type.nil();
     });
@@ -145,7 +145,7 @@ export default class FileSystem {
         throw $.#error("enotdir");
       }
 
-      await whileLocked(() => directory.removeEntry(entry.name));
+      await $.#removeEntry(directory, absolutePath, entry.name, whileLocked);
 
       return Type.nil();
     });
@@ -235,13 +235,31 @@ export default class FileSystem {
 
       $.#checkWritable(entry);
 
+      const {names} = $.#lockPath(absolutePath);
+      const store = await FileInfoStore.open();
+
       const directory = await $.#open(entry.directory, {
         create: true,
         whileLocked,
       });
 
+      // The times come before the directory, as the locks don't keep out another tab that changes its info
+      // once it's there, and that change has to stay. On a full disk they can't be put, and then the clearing in
+      // the same step is undone too. So it's also done alone, and the directory never gets the info of an earlier
+      // one.
+      await $.#changeStoredInfo(store, whileLocked, (store) =>
+        Promise.all([
+          store.clear(names),
+          store.clear(names, $.#withCurrentTimes(null)),
+        ]),
+      );
+
       await whileLocked(() =>
         $.#handle(directory, "getDirectoryHandle", entry.name, {create: true}),
+      );
+
+      await $.#changeStoredInfo(store, whileLocked, (store) =>
+        $.#updateParentTimes(store, names),
       );
 
       return Type.nil();
@@ -308,6 +326,10 @@ export default class FileSystem {
     bytes,
     {append = false, compressed = false, exclusive = false, keep = false} = {},
   ) {
+    // Whether the operation added the file to its directory, in any of its runs. It stays so when another tab
+    // writes to the file before the next run.
+    let isAdded = false;
+
     // Whether the operation made the file, and it's still without its content. When the locks are lost then,
     // the next run finds the file there.
     let isMade = false;
@@ -328,6 +350,7 @@ export default class FileSystem {
 
       const currentDirectory = await $.#open(entry.directory);
       let kind = await $.#entryKind(currentDirectory, entry.name);
+      const isFound = kind !== null;
 
       if (isMade) {
         // Another tab could have written to the file in the meantime, or replaced it.
@@ -352,16 +375,30 @@ export default class FileSystem {
       // Linux too gives the errors for what is there before the one for a read-only place.
       $.#checkWritable(entry);
 
+      const {names} = $.#lockPath(absolutePath);
+
+      // A write to a file that was there before the operation changes no stored info.
+      const store = kind && !isAdded ? null : await FileInfoStore.open();
+
       const directory = await $.#open(entry.directory, {
         create: true,
         whileLocked,
       });
+
+      // Info can be left from an earlier file or directory of the name. When an earlier run made the file, the
+      // info is already the one of this file, as another tab could have changed it in the meantime.
+      if (!isFound) {
+        await $.#changeStoredInfo(store, whileLocked, (store) =>
+          store.clear(names),
+        );
+      }
 
       const handle = await whileLocked(() =>
         $.#handle(directory, "getFileHandle", entry.name, {create: true}),
       );
 
       isMade = !kind;
+      isAdded ||= isMade;
 
       try {
         await $.#writeEntry(
@@ -374,6 +411,7 @@ export default class FileSystem {
         if (isMade) {
           try {
             await whileLocked(() => directory.removeEntry(entry.name));
+            isAdded = false;
             isMade = false;
           } catch {
             // The error to give is the one of the write.
@@ -381,6 +419,12 @@ export default class FileSystem {
         }
 
         throw error;
+      }
+
+      if (isAdded) {
+        await $.#changeStoredInfo(store, whileLocked, (store) =>
+          $.#updateParentTimes(store, names),
+        );
       }
 
       return Type.nil();
@@ -416,6 +460,37 @@ export default class FileSystem {
         operation(whileLocked, ...locked.create, ...locked.exclusive),
       ),
     );
+  }
+
+  // Changes what is stored about the app's files (see FileInfoStore), with a function that gets the store and
+  // calls it before it awaits anything, as whileLocked() needs it (see FileLocks.run()). The store is null
+  // when the database can't be opened, and then nothing is changed.
+  //
+  // It never fails, as the files work without the info. After the change of a file, an error would also make
+  // FileLocks.run() do that change twice when the locks are lost. Before it, the next call through
+  // whileLocked() notices the loss.
+  static async #changeStoredInfo(
+    store,
+    whileLocked,
+    change,
+    {isRepeated = false} = {},
+  ) {
+    if (!store) {
+      return;
+    }
+
+    try {
+      await whileLocked(() => change(store));
+    } catch (error) {
+      // The connection was closed, like when the user cleared the site's data, and a new one can work.
+      if (error?.name === "InvalidStateError" && !isRepeated) {
+        const newStore = await FileInfoStore.open();
+
+        await $.#changeStoredInfo(newStore, whileLocked, change, {
+          isRepeated: true,
+        });
+      }
+    }
   }
 
   static #changeWorkingDirectory(path) {
@@ -968,6 +1043,19 @@ export default class FileSystem {
     }
   }
 
+  // Removes the entry that the absolute path leads to from its opened directory, and what is stored about it.
+  // Also sets the stored times of that directory.
+  static async #removeEntry(directory, absolutePath, name, whileLocked) {
+    const {names} = $.#lockPath(absolutePath);
+    const store = await FileInfoStore.open();
+
+    await whileLocked(() => directory.removeEntry(name));
+
+    await $.#changeStoredInfo(store, whileLocked, (store) =>
+      Promise.all([store.clear(names), $.#updateParentTimes(store, names)]),
+    );
+  }
+
   // Gives the handle of "/".
   static #rootHandle() {
     const top = $.#memoryHandle(
@@ -1072,6 +1160,19 @@ export default class FileSystem {
     const seconds = Math.floor(milliseconds / 1000);
 
     return Type.integer(Math.min($.#MAX_TIME, Math.max($.#MIN_TIME, seconds)));
+  }
+
+  // Sets the stored times of the directory that an entry was added to or removed from. The names are the ones of
+  // the entry, in the folder of the app's files.
+  static #updateParentTimes(store, names) {
+    return store.update(names.slice(0, -1), $.#withCurrentTimes);
+  }
+
+  // Gives the stored info, which can be null, with the times of the modification and the change set to now.
+  static #withCurrentTimes(info) {
+    const now = Date.now();
+
+    return {...info, changedAt: now, modifiedAt: now};
   }
 
   // Runs an operation with the locks of the absolute paths (see FileLocks.run()), and with whileLocked(), which
