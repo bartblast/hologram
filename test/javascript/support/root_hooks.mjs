@@ -240,6 +240,10 @@ export const mochaHooks = {
       }
     }
 
+    // The processes a test leaves behind. After the real timer functions are back, which it cancels
+    // the processes' timers with, and before the check for the timers a test left.
+    ERTS.scheduler.reset();
+
     if (currentSync() !== testStartSync) {
       restoreSync(testStartSync);
       leaks.push(SYNC_LEAK);

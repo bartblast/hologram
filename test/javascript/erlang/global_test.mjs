@@ -207,7 +207,6 @@ describe("Erlang_Global", () => {
 
   beforeEach(() => {
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
 
     pid1 = spawnWaiting();
     pid2 = spawnWaiting();
@@ -224,7 +223,6 @@ describe("Erlang_Global", () => {
     ERTS.applicationEnv.clear();
 
     Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   // Tests for a function that takes a name, a PID and a resolver.
@@ -399,7 +397,7 @@ describe("Erlang_Global", () => {
       );
     });
 
-    // On the BEAM the trace starts at gen_server:mc_send/6, so this has no Elixir consistency test.
+    // Client-only: on the BEAM the trace starts at gen_server:mc_send/6.
     it("is in the trace once when a node is invalid", () => {
       assertPortOnceInTrace(
         "global",
@@ -673,19 +671,7 @@ describe("Erlang_Global", () => {
       assert.isFalse(isFree());
     });
 
-    // On the BEAM there's always a process, so this has no Elixir consistency test.
-    it("takes the lock for the root process when there is no scheduler", () => {
-      const nodes = Type.list([clientNode]);
-      ERTS.scheduler = null;
-
-      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
-      assert.isFalse(isFree());
-
-      ERTS.globalNames.releaseOwnedBy(ERTS.INIT_PID);
-      assert.isTrue(isFree());
-    });
-
-    // On the BEAM the trace starts at gen_server:mc_send/6, so this has no Elixir consistency test.
+    // Client-only: on the BEAM the trace starts at gen_server:mc_send/6.
     it("is in the trace once when a node is invalid", () => {
       assertPortOnceInTrace(
         "global",
@@ -697,8 +683,7 @@ describe("Erlang_Global", () => {
       );
     });
 
-    // On the BEAM the frame of the private local_lock_check/2 is between the two, so this has no Elixir
-    // consistency test.
+    // Client-only: on the BEAM the frame of the private local_lock_check/2 is between the two.
     it("is in the trace under lists:member/2 when the nodes are not a list", () => {
       const memberPort = Erlang_Lists["member/2"];
 

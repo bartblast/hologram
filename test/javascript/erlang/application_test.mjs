@@ -48,7 +48,7 @@ describe("Erlang_Application", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("module carrying no metadata", () => {
+    it("loaded module that belongs to no application", () => {
       const result = get_application(Type.alias("MyModuleWithoutMetadata"));
 
       assert.deepStrictEqual(result, Type.atom("undefined"));
@@ -335,10 +335,10 @@ describe("Erlang_Application", () => {
       assert.deepStrictEqual(result, Type.atom("undefined"));
     });
 
-    // The client carries each application's version and nothing else of its
-    // specification, so every other key is undefined - which is what the BEAM
-    // answers for a key an application doesn't define.
-    it("key other than vsn", () => {
+    // Client-only: the client has each application's version and nothing else of its specification, so
+    // every other key is undefined, which is what the BEAM answers for a key that an application doesn't
+    // define.
+    it("key other than vsn, always undefined", () => {
       const result = get_key(Type.atom("my_app"), Type.atom("description"));
 
       assert.deepStrictEqual(result, Type.atom("undefined"));

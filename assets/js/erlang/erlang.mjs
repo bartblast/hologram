@@ -314,7 +314,7 @@ const Erlang = {
   // Shared by demonitor/1 and demonitor/2, which gives the options, null for demonitor/1.
   // Start _demonitor/2
   "_demonitor/2": (ref, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     // The BEAM gives no cause for any of these errors.
     const raiseBadarg = () => {
@@ -598,14 +598,20 @@ const Erlang = {
       writeBytes(bytes);
     };
 
+    // The local form leaves out the name of the browser's own node, and has 0 as its creation.
+    const isNodeOmitted = (node, creation) =>
+      local && ERTS.nodeTable.isLocal(node, creation);
+
     const encodeNode = (node, creation) => {
-      // The local form leaves out the name of the browser's own node.
-      if (local && ERTS.nodeTable.isLocal(node, creation)) {
+      if (isNodeOmitted(node, creation)) {
         writeUint8(NIL_EXT);
       } else {
         encodeAtom(Type.atom(node));
       }
     };
+
+    const encodeCreation = (node, creation) =>
+      writeUint32(isNodeOmitted(node, creation) ? 0 : creation);
 
     const encodePid = (pid) => {
       const [id, serial, creation] = pid.segments;
@@ -614,7 +620,7 @@ const Erlang = {
       encodeNode(pid.node, creation);
       writeUint32(id);
       writeUint32(serial);
-      writeUint32(creation);
+      encodeCreation(pid.node, creation);
     };
 
     const encodePort = (port) => {
@@ -623,14 +629,14 @@ const Erlang = {
       writeUint8(V4_PORT_EXT);
       encodeNode(port.node, creation);
       writeUint64(id);
-      writeUint32(creation);
+      encodeCreation(port.node, creation);
     };
 
     const encodeReference = (reference) => {
       writeUint8(NEWER_REFERENCE_EXT);
       writeUint16(reference.idWords.length);
       encodeNode(reference.node, reference.creation);
-      writeUint32(reference.creation);
+      encodeCreation(reference.node, reference.creation);
       reference.idWords.forEach(writeUint32);
     };
 
@@ -927,7 +933,7 @@ const Erlang = {
   // ordinary ones when the signal is sent to an alias made with that option, and else changes nothing.
   // Start _exit/4
   "_exit/4": (functionName, dest, reason, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raise = (cause) => {
       const args = options === null ? [dest, reason] : [dest, reason, options];
@@ -1200,7 +1206,7 @@ const Erlang = {
   // ones.
   // Start _link/2
   "_link/2": (pidOrPort, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raise = (reason, cause) => {
       const args = options === null ? [pidOrPort] : [pidOrPort, options];
@@ -1990,7 +1996,7 @@ const Erlang = {
   // DOWN message ahead of the ordinary ones, also one that is sent at once.
   // Start _monitor/3
   "_monitor/3": (type, item, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raiseBadarg = (cause) => {
       const args = options === null ? [type, item] : [type, item, options];
@@ -2996,7 +3002,7 @@ const Erlang = {
   // priority option is for an alias made with that option, and else changes nothing.
   // Start _send/3
   "_send/3": (dest, message, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     let isNoconnect = false;
     let isPriority = false;
 
@@ -3225,9 +3231,6 @@ const Erlang = {
   // list of spawn_opt options, or JS null for spawn_link, which links and takes none.
   // Start _spawn_with_options/5
   "_spawn_with_options/5": (functionName, module, fun, args, options) => {
-    // First, so that a build without the scheduler raises for bad arguments too.
-    Interpreter.scheduler();
-
     const raiseBadarg = (cause) => {
       const errorArgs = [module, fun, args];
 
@@ -3285,7 +3288,7 @@ const Erlang = {
   // the message itself. options is a boxed term, or JS null when the public function takes none.
   // Start _start_timer/5
   "_start_timer/5": (functionName, time, dest, message, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raiseBadarg = (cause) => {
       const args = [time, dest, message];
@@ -3386,7 +3389,7 @@ const Erlang = {
   "_start_with_options/5": (module, fun, args, options, ref) => {
     const {flags, isLink, isPriorityLink, monitorOptions} = options;
 
-    return Interpreter.scheduler().spawnDescribed(
+    return ERTS.scheduler.spawnDescribed(
       {type: "apply", module: module, name: fun, args: args},
       {
         flags: flags,
@@ -3406,7 +3409,7 @@ const Erlang = {
   // {info, false}, which only cancel_timer takes, it's left out. Both return ok.
   // Start _stop_or_read_timer/3
   "_stop_or_read_timer/3": (functionName, ref, options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const isCancel = functionName === "cancel_timer";
 
     // The BEAM gives no cause for any of these errors.
@@ -3485,14 +3488,14 @@ const Erlang = {
 
   // The text that system_info/1 gives for the dist, info, loaded and procs items, in the BEAM's format.
   // The reports are for people to read, so they don't have all of the BEAM's lines: info has only the
-  // atom, module and registered name tables, and procs only the state, name, message queue length, link
-  // list and reductions of each process.
+  // atom, module and registered name tables, and procs only the state, name, initial call, message queue
+  // length, link list and reductions of each process.
   //
   // It doesn't need the code table, whose script would come with each page that reaches system_info/1,
   // so it names only the modules with current code when the page has no table.
   // Start _system_info_report/1
   "_system_info_report/1": (name) => {
-    const {codeTable, erlangTermPrinter, scheduler, standardDevices} = ERTS;
+    const {codeTable, erlangTermPrinter, scheduler} = ERTS;
 
     const moduleNames = () =>
       codeTable?.loadedNames() ?? Interpreter.loadedModuleNames();
@@ -3523,10 +3526,7 @@ const Erlang = {
         return [
           ...indexedTable("atom_tab", Type.atomCount(), 1_048_576),
           ...indexedTable("module_code", moduleNames().length, 65_536),
-          ...hashTable(
-            "process_reg",
-            (scheduler ?? standardDevices).registeredNames().length,
-          ),
+          ...hashTable("process_reg", scheduler.registeredNames().length),
         ];
       },
 
@@ -3556,43 +3556,16 @@ const Erlang = {
         const monitorText = (direction, item, ref) =>
           `{${direction},${itemText(item)},${itemText(ref)}}`;
 
+        const callText = (frame) =>
+          `${erlangTermPrinter.printNativeAtom(frame.module)}:` +
+          `${erlangTermPrinter.printNativeAtom(frame.function)}/${frame.arityOrArgs}`;
+
         const stateText = (process) => {
           if (process === scheduler.current()) return "Running";
           if (process.suspendedBy !== null) return "Suspended";
 
           return process.status === "runnable" ? "Scheduled" : "Waiting";
         };
-
-        // links is null for a process whose entry has no list of them.
-        const processLines = (
-          pid,
-          state,
-          registeredName,
-          messageCount,
-          links,
-        ) => [
-          `=proc:${itemText(pid)}`,
-          `State: ${state}`,
-          ...(registeredName === null
-            ? []
-            : [`Name: ${itemText(registeredName)}`]),
-          `Message queue length: ${messageCount}`,
-          ...(links === null ? [] : [`Link list: [${links.join(", ")}]`]),
-          "Reductions: 0",
-        ];
-
-        // Without a scheduler there are only the root process, which runs, and the standard output
-        // devices.
-        if (scheduler === null) {
-          const deviceLines = (pid, deviceName) =>
-            processLines(pid, "Waiting", Type.atom(deviceName), 0, null);
-
-          return [
-            ...processLines(ERTS.INIT_PID, "Running", null, 0, null),
-            ...deviceLines(standardDevices.userPid, "user"),
-            ...deviceLines(standardDevices.standardErrorPid, "standard_error"),
-          ];
-        }
 
         return scheduler.processes().flatMap((process) => {
           const links = [
@@ -3630,13 +3603,17 @@ const Erlang = {
                 Type.integerToBigInt(value) > 0n,
             );
 
-          return processLines(
-            process.pid,
-            stateText(process),
-            process.registeredName,
-            process.mailbox.length,
-            hasLinkList ? links : null,
-          );
+          return [
+            `=proc:${itemText(process.pid)}`,
+            `State: ${stateText(process)}`,
+            ...(process.registeredName === null
+              ? []
+              : [`Name: ${itemText(process.registeredName)}`]),
+            `Spawned as: ${callText(process.initialCall)}`,
+            `Message queue length: ${process.mailbox.length}`,
+            ...(hasLinkList ? [`Link list: [${links.join(", ")}]`] : []),
+            "Reductions: 0",
+          ];
         });
       },
     };
@@ -4170,7 +4147,7 @@ const Erlang = {
 
   // Start alias/1
   "alias/1": (options) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     // The BEAM gives no cause for a bad option.
     const raiseBadarg = () =>
@@ -4275,7 +4252,7 @@ const Erlang = {
   // End apply/2
   // Deps: []
 
-  // Compiled code calls it through Interpreter.applySync().
+  // Compiled code calls it through Interpreter.applySync() for a function that can't pause.
   // Start apply/3
   "apply/3": (module, fun, args) => {
     Interpreter.prepareApply(module, fun, args);
@@ -7681,13 +7658,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "is_process_alive", [pid]);
     }
 
-    // Without a scheduler the root process is the only one that lives.
-    const isAlive =
-      ERTS.scheduler === null
-        ? Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)
-        : ERTS.scheduler.lookup(pid) !== null;
-
-    return Type.boolean(isAlive);
+    return Type.boolean(ERTS.scheduler.lookup(pid) !== null);
   },
   // End is_process_alive/1
   // Deps: []
@@ -9303,7 +9274,7 @@ const Erlang = {
   // runs processes in the order they became runnable, whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const process = scheduler.current();
 
     const raiseBadarg = (cause) =>
@@ -9315,39 +9286,6 @@ const Erlang = {
         undefined,
         cause,
       );
-
-    const defaultValue = (name) => {
-      switch (name) {
-        case "async_dist":
-        case "sensitive":
-          return Type.boolean(false);
-
-        case "error_handler":
-          return Type.atom("error_handler");
-
-        // Not the system flag's value: a process gets that one when it's spawned.
-        case "fullsweep_after":
-        case "max_heap_size":
-        case "min_bin_vheap_size":
-        case "min_heap_size":
-          return ERTS.systemFlags.builtInProcessDefault(name);
-
-        case "message_queue_data":
-          return Type.atom("on_heap");
-
-        case "priority":
-          return Type.atom("normal");
-
-        case "save_calls":
-        case "scheduler":
-          return Type.integer(0);
-
-        default:
-          return null;
-      }
-    };
-
-    const flagValue = (name) => process.flags?.get(name) ?? defaultValue(name);
 
     // Returns the name that the counter for the given options of the monitor_nodes flag is kept under,
     // or null when the options are bad. An empty list is the same as the plain flag, and an empty map
@@ -9440,12 +9378,12 @@ const Erlang = {
       return oldCount;
     }
 
-    // Checked before the flag is read, since an unknown name can be the name of a monitor_nodes counter.
-    if (defaultValue(name) === null) {
+    const oldValue = ERTS.systemFlags.processFlag(process, name);
+
+    if (oldValue === null) {
       raiseBadarg("badopt");
     }
 
-    const oldValue = flagValue(name);
     const newValue = Erlang["_process_flag_value/2"](name, value);
 
     if (newValue === null) {
@@ -9459,7 +9397,9 @@ const Erlang = {
         Type.mapGet(newValue, Type.atom("size")),
       );
 
-      const minSize = Type.integerToBigInt(flagValue("min_heap_size"));
+      const minSize = Type.integerToBigInt(
+        ERTS.systemFlags.processFlag(process, "min_heap_size"),
+      );
 
       if (size !== 0n && size < minSize) {
         raiseBadarg();
@@ -9474,10 +9414,17 @@ const Erlang = {
   // End process_flag/2
   // Deps: [:erlang._process_flag_value/2]
 
-  // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
-  // initial_call, reductions and stack_size, which are the same for every process here.
-  // The links come in the order they were made, while the BEAM gives them in the order of its own
-  // link table.
+  // TODO: in #3346, port the other items, and give real values for heap_size and stack_size, which
+  // are the same for every process here.
+  // TODO: in #2311, give the real reductions, which are 0 for every process here.
+  // The links and the monitors, both ways, come in the order they were made, while the BEAM gives them
+  // in the order of its own tables.
+  // last_calls is false also with the save_calls flag set, which the client only keeps.
+  // With client stacktraces off, a waiting process has its functions but no locations, and nothing tells
+  // which function of a running one runs, so its current_function is undefined.
+  // backtrace is for people to read, so it has only the functions and their locations, in the BEAM's layout
+  // without the addresses and the values.
+  // binary and magic_ref are always empty, since the browser has no reference-counted binaries to list.
   // Start process_info/2
   "process_info/2": (pid, itemOrItems) => {
     const scheduler = ERTS.scheduler;
@@ -9489,100 +9436,179 @@ const Erlang = {
       ]);
 
     // Valid on the BEAM, but not ported.
-    const otherItems = [
-      "async_dist",
-      "backtrace",
-      "binary",
-      "catchlevel",
-      "current_location",
-      "error_handler",
-      "fullsweep_after",
-      "garbage_collection",
-      "garbage_collection_info",
-      "group_leader",
-      "label",
-      "last_calls",
-      "magic_ref",
-      "max_heap_size",
-      "memory",
-      "message_queue_data",
-      "min_bin_vheap_size",
-      "min_heap_size",
-      "monitored_by",
-      "monitors",
-      "parent",
-      "priority",
-      "priority_messages",
-      "sequential_trace_token",
-      "suspending",
-      "total_heap_size",
-      "trace",
-    ];
+    const otherItems = ["garbage_collection_info", "memory", "total_heap_size"];
 
-    const lookupProcess = () => {
-      if (scheduler !== null) {
-        return scheduler.lookup(pid);
-      }
-
-      if (!Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
-        return null;
-      }
-
-      // Without a scheduler the function answers only for the root process, since the standard
-      // output devices have a PID but aren't in a process table then. Nothing can link to the root
-      // process, register it, send it a message or set its flags.
-      return {
-        links: null,
-        mailbox: {length: 0, toArray: () => []},
-        registeredName: null,
-        status: "running",
-        trapExit: false,
-      };
-    };
-
-    const isCurrent = (process) =>
-      scheduler === null || process === scheduler.current();
+    const isCurrent = (process) => process === scheduler.current();
 
     const dictionaryOf = (process) =>
       isCurrent(process)
         ? ERTS.processDictionary.current()
         : process.dictionary;
 
+    const flagGetter = (name) => (process) =>
+      ERTS.systemFlags.processFlag(process, name);
+
+    // The sensitive flag hides the messages and the dictionary, but not the label, which is kept there.
+    const isSensitive = (process) =>
+      Type.isTrue(ERTS.systemFlags.processFlag(process, "sensitive"));
+
+    const visibleDictionaryOf = (process) =>
+      isSensitive(process) ? null : dictionaryOf(process);
+
+    // Innermost first.
+    const framesOf = (process) => {
+      if (isCurrent(process)) {
+        // The BEAM gives no frame for process_info/2 itself.
+        ERTS.callStack.hideErlangFrame("process_info");
+      }
+
+      // A standard output device never has frames, since no Erlang code runs in it.
+      return ERTS.callStack.snapshot(
+        isCurrent(process) ? ERTS.callStack.frames() : (process.frames ?? []),
+      );
+    };
+
+    // The frames of all the calls the process is known to be in, innermost first, with null for a
+    // function that isn't known. Without frames the calls come from the scheduler, with no locations.
+    const callsOf = (process) => {
+      if (process.restingCall !== null) {
+        return [process.restingCall];
+      }
+
+      const frames = framesOf(process);
+
+      return frames.length > 0 ? frames : scheduler.stackFrames(process);
+    };
+
+    // {module, function, arity}, with the location as the fourth element when it's asked for.
+    const callTuple = (frame, hasLocation) =>
+      Type.tuple(
+        Type.tupleToArray(ERTS.callStack.boxFrame(frame)).slice(
+          0,
+          hasLocation ? 4 : 3,
+        ),
+      );
+
+    const currentCall = (process, hasLocation) => {
+      const frame = callsOf(process)[0] ?? null;
+
+      return frame === null
+        ? Type.atom("undefined")
+        : callTuple(frame, hasLocation);
+    };
+
+    // The BEAM names erlang:hibernate/3 as the current function, but not in the backtrace.
+    const backtraceCalls = (process) =>
+      process.hibernating && process.restingCall !== null
+        ? [null]
+        : callsOf(process);
+
+    const backtraceLine = (frame, index) => {
+      const label = index === 0 ? "Program counter:" : "Return addr";
+
+      if (frame === null) {
+        return `${label} (unknown function)\n`;
+      }
+
+      const [module, fun, arity] = Type.tupleToArray(callTuple(frame, false));
+
+      const [moduleText, funText] = [module, fun].map((atom) =>
+        ERTS.erlangTermPrinter.printNativeAtom(Type.atomToString(atom)),
+      );
+
+      const location =
+        frame.file === null ? "" : ` at ${frame.file}:${frame.line}`;
+
+      return `${label} (${moduleText}:${funText}/${Type.integerToNumber(arity)}${location})\n`;
+    };
+
     const getters = {
-      current_function: (_process) => Type.atom("undefined"),
+      async_dist: flagGetter("async_dist"),
+      backtrace: (process) =>
+        Type.bitstring(
+          isSensitive(process)
+            ? ""
+            : backtraceCalls(process).map(backtraceLine).join("\n"),
+        ),
+      binary: (_process) => Type.list(),
+      // An approximation (see Scheduler.catchLevel()).
+      catchlevel: (process) => Type.integer(scheduler.catchLevel(process)),
+      current_function: (process) => currentCall(process, false),
+      current_location: (process) => currentCall(process, true),
       // Empty with client stacktraces off, since there are no frames then.
-      current_stacktrace: (process) => {
-        if (isCurrent(process)) {
-          // The BEAM gives no frame for process_info/2 itself.
-          ERTS.callStack.hideErlangFrame("process_info");
-        }
-
-        // A standard output device never has frames, since no Erlang code runs in it.
-        const frames = isCurrent(process)
-          ? ERTS.callStack.frames()
-          : (process.frames ?? []);
-
-        return ERTS.callStack.boxFrames(ERTS.callStack.snapshot(frames));
-      },
+      current_stacktrace: (process) =>
+        ERTS.callStack.boxFrames(framesOf(process)),
       dictionary: (process) =>
         Type.list(
           ERTS.processDictionary
-            .entries(dictionaryOf(process))
+            .entries(visibleDictionaryOf(process))
             .map((entry) => Type.tuple(entry)),
         ),
+      error_handler: flagGetter("error_handler"),
+      fullsweep_after: flagGetter("fullsweep_after"),
+      garbage_collection: (process) =>
+        Type.keywordList([
+          ...[
+            "max_heap_size",
+            "min_bin_vheap_size",
+            "min_heap_size",
+            "fullsweep_after",
+          ].map((name) => [Type.atom(name), flagGetter(name)(process)]),
+          // The client can't see the garbage collections.
+          [Type.atom("minor_gcs"), Type.integer(0)],
+        ]),
+      group_leader: (process) => process.groupLeader,
       heap_size: (_process) => Type.integer(0),
-      initial_call: (_process) =>
-        Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
+      initial_call: (process) => callTuple(process.initialCall, false),
+      label: (process) =>
+        ERTS.processDictionary.get(
+          Type.atom("$process_label"),
+          dictionaryOf(process),
+        ) ?? Type.atom("undefined"),
+      last_calls: (_process) => Type.boolean(false),
       links: (process) =>
         Type.list(
           [...(process.links?.values() ?? [])]
+            // One with an unlinkId isn't a link anymore (see erts/process.mjs).
             .filter(({unlinkId}) => unlinkId === null)
             .map(({pid}) => pid),
         ),
-      message_queue_len: (process) => Type.integer(process.mailbox.length),
-      messages: (process) => Type.list(process.mailbox.toArray()),
+      magic_ref: (_process) => Type.list(),
+      max_heap_size: flagGetter("max_heap_size"),
+      message_queue_data: flagGetter("message_queue_data"),
+      // As on the BEAM, the length is that of the hidden messages only when they're asked for too.
+      message_queue_len: (process, items) =>
+        Type.integer(
+          isSensitive(process) && items.some(isMessagesItem)
+            ? 0
+            : process.mailbox.length,
+        ),
+      messages: (process) =>
+        Type.list(isSensitive(process) ? [] : process.mailbox.toArray()),
+      min_bin_vheap_size: flagGetter("min_bin_vheap_size"),
+      min_heap_size: flagGetter("min_heap_size"),
+      monitored_by: (process) =>
+        Type.list(
+          // The entry of a monitor from another web worker has only the owner's number.
+          [...(process.monitoredBy?.values() ?? [])].map(
+            ({owner, ownerNumber}) =>
+              owner === null ? scheduler.pidFor(ownerNumber) : owner.pid,
+          ),
+        ),
+      monitors: (process) =>
+        Type.list(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          [...(process.monitors?.values() ?? [])].map(({type, item}) =>
+            Type.tuple([type, item]),
+          ),
+        ),
+      parent: (process) => process.parent ?? Type.atom("undefined"),
+      priority: flagGetter("priority"),
+      priority_messages: (process) =>
+        Type.boolean(scheduler.takesPriorityMessages(process)),
       reductions: (_process) => Type.integer(0),
       registered_name: (process) => process.registeredName ?? Type.list(),
+      sequential_trace_token: (_process) => Type.list(),
       stack_size: (_process) => Type.integer(0),
       // The root process always has the running status, but it has nothing to run while another
       // process runs. A resident process is idle between turns, which the BEAM has no name for.
@@ -9601,8 +9627,19 @@ const Erlang = {
             : process.status,
         );
       },
+      // No suspend is ever pending, the last element of the tuple, since each takes effect at once.
+      suspending: (process) =>
+        Type.list(
+          [...(process.suspending ?? [])].map(([{pid}, count]) =>
+            Type.tuple([pid, Type.integer(count), Type.integer(0)]),
+          ),
+        ),
+      trace: (_process) => Type.integer(0),
       trap_exit: (process) => Type.boolean(process.trapExit),
     };
+
+    const isMessagesItem = (item) =>
+      Type.isAtom(item) && Type.atomToString(item) === "messages";
 
     const isPortedAtom = (item) =>
       Type.isAtom(item) && Object.hasOwn(getters, Type.atomToString(item));
@@ -9637,7 +9674,7 @@ const Erlang = {
     }
 
     // A PID of the client's node from another creation has no process, as on the BEAM.
-    const process = lookupProcess();
+    const process = scheduler.lookup(pid);
 
     if (process === null) {
       return Type.atom("undefined");
@@ -9647,7 +9684,7 @@ const Erlang = {
       if (isDictionaryKeyItem(item)) {
         const value = ERTS.processDictionary.get(
           Type.tupleGet(item, 1),
-          dictionaryOf(process),
+          visibleDictionaryOf(process),
         );
 
         return Type.tuple([item, value ?? Type.atom("undefined")]);
@@ -9662,7 +9699,10 @@ const Erlang = {
         );
       }
 
-      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
+      return Type.tuple([
+        item,
+        getters[Type.atomToString(item)](process, items),
+      ]);
     });
 
     if (isList) {
@@ -9677,6 +9717,13 @@ const Erlang = {
       : infos[0];
   },
   // End process_info/2
+  // Deps: []
+
+  // Start processes/0
+  "processes/0": () => {
+    return Type.list(ERTS.scheduler.processes().map(({pid}) => pid));
+  },
+  // End processes/0
   // Deps: []
 
   // Start put/2
@@ -9794,7 +9841,7 @@ const Erlang = {
 
   // Start register/2
   "register/2": (name, pidOrPort) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const raiseBadarg = (cause) =>
       Interpreter.raiseBifError(
@@ -9837,14 +9884,9 @@ const Erlang = {
   // End register/2
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so only the standard output devices have a
-  // name.
   // Start registered/0
   "registered/0": () => {
-    // The scheduler has the standard output devices too.
-    const names = ERTS.scheduler ?? ERTS.standardDevices;
-
-    return Type.list(names.registeredNames());
+    return Type.list(ERTS.scheduler.registeredNames());
   },
   // End registered/0
   // Deps: []
@@ -9880,7 +9922,7 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const target = scheduler.lookup(pid);
 
     // The caller never suspends itself, so its own PID is an error too.
@@ -9914,9 +9956,8 @@ const Erlang = {
   // Deps: []
 
   // Start self/0
-  // A build without pausable execution has no scheduler and runs everything in the root process.
   "self/0": () => {
-    return ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
+    return ERTS.scheduler.current().pid;
   },
   // End self/0
   // Deps: []
@@ -10048,7 +10089,7 @@ const Erlang = {
 
   // Start spawn/1
   "spawn/1": (fun) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     // The BEAM takes a {module, function} tuple too, and the process fails with badfun.
     if (!(
@@ -10067,7 +10108,7 @@ const Erlang = {
 
   // Start spawn/3
   "spawn/3": (module, fun, args) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
       Interpreter.raiseBifError("badarg", "erlang", "spawn", [
@@ -10905,13 +10946,9 @@ const Erlang = {
         case "port_limit":
           return Type.integer(65_536);
 
-        // The processes of the thread that asks. Without the scheduler there are only the root process
-        // and the standard output devices.
+        // The processes of the thread that asks.
         case "process_count":
-          return Type.integer(
-            ERTS.scheduler?.processCount() ??
-              ERTS.standardDevices.registeredNames().length + 1,
-          );
+          return Type.integer(ERTS.scheduler.processCount());
 
         case "scheduler_bind_type":
           return Type.atom("unbound");
@@ -11098,7 +11135,7 @@ const Erlang = {
           ),
         );
 
-        Interpreter.scheduler().send(
+        ERTS.scheduler.send(
           Erlang["self/0"](),
           Type.tuple([ref, Type.integer(1), Type.list(entries)]),
         );
@@ -11386,7 +11423,7 @@ const Erlang = {
 
   // Start unalias/1
   "unalias/1": (ref) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isReference(ref)) {
       Interpreter.raiseBifError("badarg", "erlang", "unalias", [ref]);
@@ -11552,7 +11589,7 @@ const Erlang = {
 
   // Start unlink/1
   "unlink/1": (pidOrPort) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (Type.isPid(pidOrPort)) {
       scheduler.unlinkPid(scheduler.current(), pidOrPort);
@@ -11573,7 +11610,7 @@ const Erlang = {
   // here, and the apps that never unregister a name don't ship OTP's :io module for it.
   // Start unregister/1
   "unregister/1": (name) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isAtom(name) || !scheduler.unregister(name)) {
       Interpreter.raiseBifError("badarg", "erlang", "unregister", [name]);
@@ -11584,8 +11621,6 @@ const Erlang = {
   // End unregister/1
   // Deps: [:io.put_chars/2]
 
-  // A build without pausable execution has no scheduler, so only the standard output devices have a
-  // name.
   // Start whereis/1
   "whereis/1": (name) => {
     if (!Type.isAtom(name)) {

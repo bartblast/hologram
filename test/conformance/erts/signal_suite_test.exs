@@ -15,22 +15,13 @@ defmodule Hologram.Conformance.ERTS.SignalSuiteTest do
              :kill2killed,
              :monitor_named_order_remote,
              :monitor_nodes_order,
-             :priority_messages_hopefull_encoding,
-             :priority_messages_old_nodes,
-             :xm_sig_order
-           ]},
-          {"lists the processes, which the client can't do yet (#2312)",
-           [
-             :contended_signal_handling,
-             :dirty_signal_handling_race,
-             :dirty_signal_handling_race_dirty_access
-           ]},
-          {"asks for details of a process that the client doesn't have yet (#2312)",
-           [
              :priority_messages_alias_enable_disable,
+             :priority_messages_hopefull_encoding,
              :priority_messages_link_enable_disable,
              :priority_messages_monitor_enable_disable,
-             :priority_messages_order
+             :priority_messages_old_nodes,
+             :priority_messages_order,
+             :xm_sig_order
            ]},
           {"traces processes, which the client can't do yet (#2329)",
            [
@@ -46,6 +37,12 @@ defmodule Hologram.Conformance.ERTS.SignalSuiteTest do
            ]},
           {"tests the BEAM's dirty schedulers, which the client doesn't have",
            [:dirty_schedule, :dirty_signal_handling]},
+          {"looks for the BEAM's dirty signal handler processes, which the client doesn't have",
+           [
+             :contended_signal_handling,
+             :dirty_signal_handling_race,
+             :dirty_signal_handling_race_dirty_access
+           ]},
           {"measures how the BEAM shares terms in memory with erts_debug:size_shared/1, " <>
              "which the client doesn't have",
            [
@@ -57,8 +54,8 @@ defmodule Hologram.Conformance.ERTS.SignalSuiteTest do
            ]}
         ] ++
           from_otp("28.5.0.6", [
-            {"asks for details of a process that the client doesn't have yet (#2312)",
-             [:priority_messages_qmarkers]}
+            {"needs a port, and the client has none, and past that starts another node, which " <>
+               "the client can't do", [:priority_messages_qmarkers]}
           ]),
       not_run: [
         {"keeps a process running without a pause, which blocks the page until the client " <>

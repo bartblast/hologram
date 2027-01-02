@@ -23,6 +23,13 @@ const ALIAS_REGEX = /^Elixir(\.[A-Z][a-zA-Z0-9_]*)*$/;
 // The default of the printable_limit option, the same in every supported Elixir version.
 const DEFAULT_PRINTABLE_LIMIT = 4096;
 
+// The functions that color the delimiters of a container on the server, by the color key.
+const DELIMITER_COLORERS = {
+  list: {module: "Inspect.List", function: "inspect", arityOrArgs: 2},
+  map: {module: "Inspect.Map", function: "map_container_doc", arityOrArgs: 4},
+  tuple: {module: "Inspect.Tuple", function: "inspect", arityOrArgs: 2},
+};
+
 // The options the documents are built with, by their names in Elixir.
 const DOC_OPTION_NAMES = [
   "base",
@@ -76,6 +83,9 @@ const STACK_OVERFLOW_MESSAGES = {
   ],
 };
 
+// The function of the server that prints a struct with its implementation, as [module, name, arity].
+const STRUCT_PRINTER = ["Inspect.Algebra", "to_doc_with_opts", 2];
+
 // The characters with a short escape sequence: null, the control characters that
 // have a letter escape, and the quote and backslash that would otherwise close
 // or escape the literal.
@@ -122,23 +132,30 @@ export default class Inspector {
   // installed by an implementation in the options it gave back.
   static #isFunCustom = false;
 
-  // Returns what the Inspect implementation of the structs without one of their own gives.
+  // Returns what the Inspect implementation of the structs without one of their own gives. Like
+  // Elixir 1.20, which takes any other term for a native record, it prints the term in Erlang syntax,
+  // as the bytes of :io_lib.format("~p", [term]). Elixir 1.19 raises for such a term.
   // Based on Inspect.Any.inspect/2, which reads the fields from __info__/1 of the type's module
   // Deps: [Inspect.Map.inspect_as_struct/4]
   static anyImplResult(term, opts) {
-    if (Type.typeOf(term) === "native_record") {
-      return Inspector.#leafDoc(term, {syntaxColors: null});
-    }
-
     const struct = Inspector.#hasStructModule(term)
       ? term
       : Inspector.#queryStruct(term);
 
     if (struct === null) {
-      Interpreter.raiseFunctionClauseError("Inspect.Any", "inspect", 2, [
-        term,
-        Inspector.boxedTerm(opts),
-      ]);
+      // No server term is like a value without a boxed type
+      if (Type.typeOf(term) === undefined) {
+        Interpreter.raiseFunctionClauseError("Inspect.Any", "inspect", 2, [
+          term,
+          Inspector.boxedTerm(opts),
+        ]);
+      }
+
+      const byteText = ErlangTermPrinter.printAfter("", term);
+
+      return Bitstring.fromBytes(
+        Uint8Array.from(byteText, (char) => char.charCodeAt(0)),
+      );
     }
 
     const module = Type.mapGet(struct, Type.atom("__struct__"));
@@ -172,11 +189,7 @@ export default class Inspector {
   // they give none.
   // Based on Inspect.Algebra.color_doc/3
   static colorDoc(doc, key, opts) {
-    return InspectAlgebra.colorDoc(
-      doc,
-      Type.atom(key),
-      Interpreter.dotOperator(opts, Type.atom("syntax_colors")),
-    );
+    return Inspector.#colorDoc(doc, key, Inspector.#unboxOptions(opts));
   }
 
   // Joins the documents, and raises the error of the server when one of them isn't a document. The last
@@ -220,7 +233,7 @@ export default class Inspector {
   // integers that print like a whole float too, with all their digits.
   // Based on Inspect.Float.inspect/2
   static floatImplResult(term, opts) {
-    const options = Inspector.#implOptions("Inspect.Float", term, opts);
+    const options = Inspector.#unboxOptions(opts);
 
     if (!Type.isInteger(term)) {
       Inspector.#assertImplTerm("Inspect.Float", term, options);
@@ -251,7 +264,7 @@ export default class Inspector {
   // for a term of its type: a document, or a tuple of it and the options left for what comes next. Floats
   // and maps have functions of their own.
   static implResult(moduleName, term, opts) {
-    const options = Inspector.#implOptions(moduleName, term, opts);
+    const options = Inspector.#unboxOptions(opts);
     Inspector.#assertImplTerm(moduleName, term, options);
 
     return Inspector.#boxImplResult(Inspector.#termDoc(term, options, true));
@@ -318,7 +331,7 @@ export default class Inspector {
 
   // Returns what the Inspect implementation of maps gives. It prints a struct as a map too.
   static mapImplResult(term, opts) {
-    const options = Inspector.#implOptions("Inspect.Map", term, opts);
+    const options = Inspector.#unboxOptions(opts);
     const map = Inspector.boxedTerm(term);
     Inspector.#assertImplTerm("Inspect.Map", map, options);
 
@@ -329,12 +342,7 @@ export default class Inspector {
 
   // Returns what the Inspect implementation of queries gives, which is only a document.
   static queryImplResult(term, opts) {
-    const options = Inspector.#implOptions(
-      "Inspect.Hologram.Query",
-      term,
-      opts,
-    );
-
+    const options = Inspector.#unboxOptions(opts);
     const struct = Inspector.boxedTerm(term);
 
     return Inspector.#buildDoc(
@@ -345,15 +353,6 @@ export default class Inspector {
   // Returns the document of a term and the options left for what comes next, both boxed.
   // Based on Inspect.Algebra.to_doc_with_opts/2
   static toDocWithOpts(term, opts) {
-    if (!Type.isStruct(opts, "Inspect.Opts")) {
-      Interpreter.raiseFunctionClauseError(
-        "Inspect.Algebra",
-        "to_doc_with_opts",
-        2,
-        [Inspector.boxedTerm(term), Inspector.boxedTerm(opts)],
-      );
-    }
-
     const result = Inspector.#termDoc(term, Inspector.#unboxOptions(opts));
 
     return {
@@ -383,7 +382,7 @@ export default class Inspector {
 
       // The frame of each_bit/3, which is between the two for bit_size/1, is left out
       case "Inspect.BitString":
-        Inspector.#colorDoc(Type.bitstring("<<"), "binary", options);
+        Inspector.#leftBitstringDelimiter(refusedTerm, options);
 
         return Inspector.#raiseBadarg(
           options.limit === 0 ? "byte_size" : "bit_size",
@@ -400,18 +399,17 @@ export default class Inspector {
       case "Inspect.Integer":
         return Inspector.#raiseBadarg("integer_to_binary", [
           refusedTerm,
-          Type.integer(Inspector.#integerBase(options.base).radix),
+          Type.integer(
+            Inspector.#integerBase(Inspector.#baseValue(refusedTerm, options))
+              .radix,
+          ),
         ]);
 
       case "Inspect.List":
         return Inspector.#raiseNotList(refusedTerm, options);
 
       case "Inspect.Map":
-        Interpreter.keywordGet(
-          options.customOptions,
-          Type.atom("sort_maps"),
-          Type.nil(),
-        );
+        Inspector.#sortMapsValue(options);
 
         return Interpreter.raiseBifError(
           ["badmap", refusedTerm],
@@ -498,6 +496,20 @@ export default class Inspector {
     };
   }
 
+  // Returns the value of the base option, which the implementation of integers reads in its clause head.
+  // The integer is boxed.
+  // Based on Inspect.Integer.inspect/2
+  static #baseValue(integer, {base, opts}) {
+    if (base === undefined) {
+      Interpreter.raiseFunctionClauseError("Inspect.Integer", "inspect", 2, [
+        integer,
+        opts,
+      ]);
+    }
+
+    return base;
+  }
+
   // Returns the document of a bitstring with what is left of the limit. A string takes nothing of
   // the limit, the bytes of any other bitstring count against it.
   // Based on Inspect.BitString.inspect/2
@@ -525,7 +537,7 @@ export default class Inspector {
     }
 
     // Elixir colors both before the bytes, so a refused color for them raises first
-    const left = Inspector.#colorDoc(Type.bitstring("<<"), "binary", options);
+    const left = Inspector.#leftBitstringDelimiter(term, options);
     const right = Inspector.#colorDoc(Type.bitstring(">>"), "binary", options);
 
     const bytes = Bitstring.toBytes(term);
@@ -536,20 +548,26 @@ export default class Inspector {
     const shownBytes = isCut ? bytes.subarray(0, limit) : bytes;
     const leftoverBitCount = Bitstring.leftoverBitCount(term);
 
-    const itemDocs = Array.from(shownBytes, (byte) =>
-      Inspector.#integerDoc(byte, options),
-    );
+    const hasSizedItem = !isCut && leftoverBitCount > 0;
+
+    const itemDocs = Array.from(shownBytes, (byte, index) => {
+      // The bits of a partial byte are its high ones
+      const isPartial = hasSizedItem && index === bytes.length - 1;
+
+      return Inspector.#integerDoc(
+        isPartial ? byte >>> (8 - leftoverBitCount) : byte,
+        options,
+      );
+    });
 
     // Elixir prints a byte before it subtracts from the limit, so a refused base or color raises first
     Inspector.#assertNumericLimit(limit);
 
     if (isCut) {
       itemDocs.push(Type.bitstring("..."));
-    } else if (leftoverBitCount > 0) {
-      const leftoverBits = bytes.at(-1) >>> (8 - leftoverBitCount);
-
+    } else if (hasSizedItem) {
       itemDocs[itemDocs.length - 1] = InspectAlgebra.concat(
-        Inspector.#integerDoc(leftoverBits, options),
+        itemDocs.at(-1),
         Type.bitstring(`::size(${leftoverBitCount})`),
       );
     }
@@ -608,13 +626,25 @@ export default class Inspector {
         continue;
       }
 
-      const {term, limit, options} = value;
+      const {term, limit} = value;
+      const options = Inspector.#optionsAtLimit(limit, value.options);
+
+      const skipsInspectFun = generators.length === 1 && isInspectFunSkipped;
+
+      if (options.customFun === undefined && !skipsInspectFun) {
+        Interpreter.raiseFunctionClauseError(
+          "Inspect.Algebra",
+          "to_doc_with_opts",
+          2,
+          [Inspector.boxedTerm(term), options.opts],
+        );
+      }
 
       // Structs are left to #mapDoc(), as the ones printed as maps don't go to the fun and the errors of
       // the others are caught. A value no boxed type describes can't be passed to it.
       if (
         options.customFun !== null &&
-        (generators.length > 1 || !isInspectFunSkipped) &&
+        !skipsInspectFun &&
         Type.typeOf(term) !== undefined &&
         !Inspector.#hasStructModule(term)
       ) {
@@ -701,7 +731,15 @@ export default class Inspector {
   // when charlists is :infer and char_lists isn't. As in Elixir, each nonempty list printed warns.
   // Based on Inspect.List.inspect/2
   // Deps: [IO.warn/1]
-  static #charlistsValue({charLists, charlists}) {
+  static #charlistsValue({charLists, charlists, opts, printableLimitTerm}) {
+    if (
+      charLists === undefined ||
+      charlists === undefined ||
+      printableLimitTerm === undefined
+    ) {
+      Interpreter.raiseMatchError(opts);
+    }
+
     if (
       Type.atomText(charlists) !== "infer" ||
       Type.atomText(charLists) === "infer"
@@ -725,18 +763,36 @@ export default class Inspector {
   }
 
   // Returns the document in the color the options give for the key. Without colors it's the document
-  // itself, and no code for colors runs.
-  static #colorDoc(doc, key, {syntaxColors}) {
-    return syntaxColors === null
-      ? doc
-      : InspectAlgebra.colorDoc(doc, Type.atom(key), syntaxColors);
+  // itself, and no code for colors runs. The caller is the one of Interpreter.raiseFunctionClauseError(),
+  // for a function that doesn't tail-call the server's.
+  static #colorDoc(doc, key, {opts, syntaxColors}, caller = null) {
+    if (syntaxColors === null) return doc;
+
+    const colorKey = Type.atom(key);
+
+    if (syntaxColors === undefined) {
+      Interpreter.raiseFunctionClauseError(
+        "Inspect.Algebra",
+        "color_doc",
+        3,
+        [doc, colorKey, opts],
+        caller,
+      );
+    }
+
+    return InspectAlgebra.colorDoc(doc, colorKey, syntaxColors);
   }
 
   // Returns the delimiters and the separator of a container in the color the options give for the key.
   // They are made before any item, so a refused color for them raises first.
   static #containerDelimiters(left, right, key, options) {
     return {
-      left: Inspector.#colorDoc(Type.bitstring(left), key, options),
+      left: Inspector.#colorDoc(
+        Type.bitstring(left),
+        key,
+        options,
+        DELIMITER_COLORERS[key],
+      ),
       right: Inspector.#colorDoc(Type.bitstring(right), key, options),
       separator: Inspector.#colorDoc(Type.bitstring(","), key, options),
     };
@@ -745,7 +801,9 @@ export default class Inspector {
   // Prints the items until the limit runs out, each with what the ones before it left of the limit and
   // with the options they gave back, which only a struct's implementation or a custom inspect_fun
   // changes. The left and right delimiters and the separator are documents. breakMode is the :break
-  // option of Elixir's function. The last item of an improper list is its tail.
+  // option of Elixir's function. The last item of an improper list is its tail. The items are terms,
+  // and itemFun is the [module, name] of the server's function for the one that itemDoc ports, with the
+  // index of its fun in the module and the fun's env when the server captures it as a local one.
   // Based on Inspect.Algebra.container_doc_with_opts/6
   static *#containerDoc(items, limit, options, config) {
     const {
@@ -754,6 +812,7 @@ export default class Inspector {
       separator,
       breakMode,
       itemDoc,
+      itemFun,
       isImproper = false,
     } = config;
 
@@ -775,7 +834,7 @@ export default class Inspector {
 
       const result = yield* itemDoc(
         items[i],
-        Inspector.#decrementLimit(limit),
+        Inspector.#itemLimit(items[i], itemFun, limit, options),
         options,
       );
 
@@ -789,7 +848,7 @@ export default class Inspector {
         // What the tail takes of the limit isn't passed on, as in Elixir
         const tailResult = yield* itemDoc(
           items[headCount],
-          Inspector.#decrementLimit(limit),
+          Inspector.#itemLimit(items[headCount], itemFun, limit, options),
           options,
         );
 
@@ -839,14 +898,6 @@ export default class Inspector {
     return {doc: InspectAlgebra.group(doc), limit, options};
   }
 
-  // The limit the next item of a container is printed with.
-  // Based on call_container_fun/3
-  static #decrementLimit(limit) {
-    Inspector.#assertNumericLimit(limit);
-
-    return limit <= 0 ? limit : limit - 1;
-  }
-
   // Based on Inspect.Opts.default_inspect_fun/0
   // Deps: [:persistent_term.get/2]
   static #defaultInspectFun() {
@@ -871,10 +922,8 @@ export default class Inspector {
   static #errorDoc(error, jsError, struct, limit, options) {
     const trapKey = Type.atom(INSPECT_TRAP);
     const opts = Inspector.#putLimit(limit, options);
-
-    const isSafe = Type.isTruthy(
-      Interpreter.dotOperator(opts, Type.atom("safe")),
-    );
+    const safe = Type.mapGet(opts, Type.atom("safe"));
+    const isSafe = safe === undefined || Type.isTruthy(safe);
 
     if (!isSafe && jsError !== null) throw jsError;
 
@@ -908,6 +957,9 @@ export default class Inspector {
         ]),
       );
 
+      // Elixir reads the option only once it has the text
+      Inspector.#optionValue("safe", safe, {opts}, STRUCT_PRINTER);
+
       if (!isSafe) {
         Interpreter.rawRaise(Type.atom("error"), inspectError, error);
       }
@@ -939,18 +991,6 @@ export default class Inspector {
       Type.mapSize(term) === fieldNames.length + 1 &&
       fieldNames.every((name) => Type.mapHas(term, Type.atom(name)))
     );
-  }
-
-  // Returns the options the printer reads from the boxed ones an Inspect implementation was given.
-  static #implOptions(moduleName, term, opts) {
-    if (!Type.isStruct(opts, "Inspect.Opts")) {
-      Interpreter.raiseFunctionClauseError(moduleName, "inspect", 2, [
-        Inspector.boxedTerm(term),
-        Inspector.boxedTerm(opts),
-      ]);
-    }
-
-    return Inspector.#unboxOptions(opts);
   }
 
   // Whether the client has the Inspect implementation of the struct. It doesn't when only the
@@ -1130,8 +1170,10 @@ export default class Inspector {
   // Returns the document of a JS integer, a number or a BigInt.
   // Based on Inspect.Integer.inspect/2
   static #integerDoc(value, options) {
+    const base = Inspector.#baseValue(Type.integer(value), options);
+
     return Inspector.#colorDoc(
-      Type.bitstring(Inspector.#integerText(value, options.base)),
+      Type.bitstring(Inspector.#integerText(value, base)),
       "number",
       options,
     );
@@ -1172,8 +1214,15 @@ export default class Inspector {
   // into a plain map. Any other map doesn't read the option.
   // Based on Inspect.Algebra.to_doc_with_opts/2
   // Deps: [:erlang.error/1]
-  static #isFormattedStruct(term, {structs}) {
+  static #isFormattedStruct(term, options) {
     if (!Inspector.#hasStructModule(term)) return false;
+
+    const structs = Inspector.#optionValue(
+      "structs",
+      options.structs,
+      options,
+      STRUCT_PRINTER,
+    );
 
     if (!Type.isBoolean(structs)) {
       Erlang["error/1"](
@@ -1259,7 +1308,15 @@ export default class Inspector {
   static #isPrintedAsString(term, options) {
     if (!Type.isBinary(term)) return false;
 
-    const {base, binaries, printableLimit, printableLimitTerm} = options;
+    const {base, binaries, opts, printableLimit, printableLimitTerm} = options;
+
+    if (
+      base === undefined ||
+      binaries === undefined ||
+      printableLimitTerm === undefined
+    ) {
+      Interpreter.raiseMatchError(opts);
+    }
 
     switch (Type.atomText(binaries)) {
       case "as_strings":
@@ -1310,6 +1367,43 @@ export default class Inspector {
     return printableLimit !== null && printableLimit >= 0;
   }
 
+  // Returns the limit the item of a container is printed with. The item and its function are the ones
+  // of #containerDoc(). The client has no code for a local fun, and its uniq isn't the server's, which
+  // is another one in each Elixir version.
+  // Based on call_container_fun/3
+  static #itemLimit(item, itemFunData, limit, options) {
+    if (limit === undefined) {
+      const [moduleName, functionName, localIndex = null, env = []] =
+        itemFunData;
+      const module = Type.alias(moduleName);
+
+      const itemFun =
+        localIndex === null
+          ? Interpreter.buildFunctionCapture(module, Type.atom(functionName), 2)
+          : Type.compiledFunction(
+              module,
+              functionName,
+              2,
+              localIndex,
+              0,
+              env,
+              Interpreter.PENDING_LAMBDA,
+            );
+
+      Interpreter.raiseFunctionClauseError(
+        "Inspect.Algebra",
+        "call_container_fun",
+        3,
+        [itemFun, item, options.opts],
+        {module: "Inspect.Algebra", function: "container_each", arityOrArgs: 5},
+      );
+    }
+
+    Inspector.#assertNumericLimit(limit);
+
+    return limit <= 0 ? limit : limit - 1;
+  }
+
   // The documents are irregular when one may be empty, which gets no separator, or not a document (see
   // #inspectFunDoc()).
   // Based on join/4
@@ -1344,7 +1438,8 @@ export default class Inspector {
     const keyDoc = Inspector.#colorDoc(
       Type.bitstring(Interpreter.inspectAtomAs("key", Type.atomToString(key))),
       "atom",
-      options,
+      Inspector.#optionsAtLimit(limit, options),
+      {module: "Inspect.List", function: "keyword", arityOrArgs: 2},
     );
 
     const result = yield {term: value, limit, options};
@@ -1409,6 +1504,26 @@ export default class Inspector {
     }
   }
 
+  // Returns the left delimiter of a bitstring that isn't printed as a string. It's the first thing
+  // Elixir makes for one, once it has read the limit.
+  // Based on inspect_bitstring/2 of Inspect.BitString
+  static #leftBitstringDelimiter(term, options) {
+    if (options.limit === undefined) {
+      Interpreter.raiseFunctionClauseError(
+        "Inspect.BitString",
+        "inspect_bitstring",
+        2,
+        [term, options.opts],
+      );
+    }
+
+    return Inspector.#colorDoc(Type.bitstring("<<"), "binary", options, {
+      module: "Inspect.BitString",
+      function: "inspect_bitstring",
+      arityOrArgs: 2,
+    });
+  }
+
   static *#listDoc(term, limit, options) {
     // Elixir warns about char_lists first, then colors the delimiters, also for a charlist
     const charlists = Inspector.#charlistsValue(options);
@@ -1442,6 +1557,7 @@ export default class Inspector {
         ...delimiters,
         breakMode: "strict",
         itemDoc: Inspector.#keywordItemDoc,
+        itemFun: ["Inspect.List", "keyword", 0],
       });
     }
 
@@ -1449,6 +1565,7 @@ export default class Inspector {
       ...delimiters,
       breakMode: "maybe",
       itemDoc: Inspector.#termItemDoc,
+      itemFun: ["Inspect.Algebra", "to_doc_with_opts"],
       isImproper: !Type.isProperList(term),
     });
   }
@@ -1477,23 +1594,15 @@ export default class Inspector {
     return Inspector.#plainMapDoc(term, limit, options);
   }
 
-  // The sorted pairs stay an array: a map rebuilt from them wouldn't keep their order.
+  // Returns the pairs as tuples. The sorted ones stay an array: a map rebuilt from them wouldn't keep
+  // their order.
   // Deps: [:lists.sort/1]
-  static #mapPairs(term, {customOptions}) {
-    const sortMaps = Interpreter.keywordGet(
-      customOptions,
-      Type.atom("sort_maps"),
-      Type.nil(),
-    );
-
-    const pairs = Type.mapEntries(term);
+  static #mapPairs(term, options) {
+    const sortMaps = Inspector.#sortMapsValue(options);
+    const pairs = Type.mapEntries(term).map((pair) => Type.tuple(pair));
 
     return Type.isTruthy(sortMaps)
-      ? Type.listToArray(
-          Erlang_Lists["sort/1"](
-            Type.list(pairs.map((pair) => Type.tuple(pair))),
-          ),
-        )
+      ? Type.listToArray(Erlang_Lists["sort/1"](Type.list(pairs)))
       : pairs;
   }
 
@@ -1522,6 +1631,7 @@ export default class Inspector {
             ...Inspector.#containerDelimiters("{", "}", "tuple", options),
             breakMode: "flex",
             itemDoc: Inspector.#termItemDoc,
+            itemFun: ["Inspect.Algebra", "to_doc_with_opts"],
           },
         );
 
@@ -1533,6 +1643,32 @@ export default class Inspector {
           : Inspector.#mapDoc(struct, limit, options);
       }
     }
+  }
+
+  // Returns the options with what is left of the limit in the boxed ones too, which an error has in its
+  // args. Only options without a field of %Inspect.Opts{} make such an error, so the others come back
+  // as they are.
+  static #optionsAtLimit(limit, options) {
+    return options.isIncomplete
+      ? Inspector.#unboxOptions(Inspector.#putLimit(limit, options))
+      : options;
+  }
+
+  // Returns the value of an option that Elixir reads with a dot, or raises the error of that when the
+  // boxed options don't have it. An atom in place of the options is a module, whose function is called.
+  // mfa is the [module, name, arity] of the server's function that reads the option.
+  static #optionValue(name, value, {opts}, mfa) {
+    if (value !== undefined) return value;
+
+    if (Type.isAtom(opts) && !Type.isNil(opts) && !Type.isBoolean(opts)) {
+      return Interpreter.dotOperator(opts, Type.atom(name));
+    }
+
+    const reason = Type.isMap(opts)
+      ? ["badkey", Type.atom(name), opts]
+      : ["badmap", opts];
+
+    Interpreter.raiseFromFunction(reason, ...mfa);
   }
 
   // Returns the options the printer reads, with the values to box them from. The last one with a given
@@ -1595,22 +1731,32 @@ export default class Inspector {
   static #plainMapDoc(term, limit, options) {
     const pairs = Inspector.#mapPairs(term, options);
     let itemDoc = Inspector.#keywordItemDoc;
+    let itemFun = ["Inspect.List", "keyword"];
 
     if (!Inspector.#isAtomKeyMapPairs(pairs)) {
       const assocSeparator = Inspector.#colorDoc(
         Type.bitstring(" => "),
         "map",
         options,
+        {module: "Inspect.Map", function: "inspect_as_map", arityOrArgs: 2},
       );
 
       itemDoc = (pair, itemLimit, itemOptions) =>
         Inspector.#assocItemDoc(pair, assocSeparator, itemLimit, itemOptions);
+
+      itemFun = [
+        "Inspect.Map",
+        "-inspect_as_map/2-fun-0-",
+        0,
+        [assocSeparator],
+      ];
     }
 
     return Inspector.#containerDoc(pairs, limit, options, {
       ...Inspector.#containerDelimiters("%{", "}", "map", options),
       breakMode: "strict",
       itemDoc,
+      itemFun,
     });
   }
 
@@ -1679,7 +1825,8 @@ export default class Inspector {
       .filter(
         ([_name, value, defaultValue]) =>
           !Interpreter.isStrictlyEqual(value, defaultValue),
-      );
+      )
+      .map(([name, value]) => Type.tuple([Type.atom(name), value]));
 
     const {doc} = yield* Inspector.#containerDoc(shownFields, limit, options, {
       left: Type.bitstring("%Hologram.Query{"),
@@ -1687,6 +1834,7 @@ export default class Inspector {
       separator: Type.bitstring(","),
       breakMode: "maybe",
       itemDoc: Inspector.#queryFieldItemDoc,
+      itemFun: ["Inspect.Hologram.Query", "field_doc", 1],
     });
 
     return {doc, limit, options};
@@ -1702,7 +1850,7 @@ export default class Inspector {
 
     return {
       doc: InspectAlgebra.concat(
-        Type.bitstring(name),
+        Type.bitstring(Type.atomToString(name)),
         InspectAlgebra.concat(Type.bitstring(": "), result.doc),
       ),
       limit,
@@ -1879,6 +2027,21 @@ export default class Inspector {
     return typeof text === "string" && text.length <= limit ? text : null;
   }
 
+  // Returns the value of the custom option that says whether the pairs of maps are sorted. Reading it is
+  // the first thing Elixir does for a map.
+  // Based on Inspect.Map.inspect_as_map/2
+  static #sortMapsValue(options) {
+    return Interpreter.keywordGet(
+      Inspector.#optionValue("custom_options", options.customOptions, options, [
+        "Inspect.Map",
+        "inspect_as_map",
+        2,
+      ]),
+      Type.atom("sort_maps"),
+      Type.nil(),
+    );
+  }
+
   // Spells a binary the way a string literal does, up to the printable limit. It doesn't have to be
   // valid UTF-8.
   // Based on Inspect.BitString.inspect/2 and Code.Identifier.escape/4
@@ -1918,8 +2081,15 @@ export default class Inspector {
   // The width is followed also without pretty. A struct that holds structs nested too deep for the JS
   // stack gets a text too, as otherwise the error the text is for would be lost.
   static #structTextAsMap(struct, opts) {
+    const colorsKey = Type.atom("syntax_colors");
+
+    // Elixir puts the options with the syntax for updating a map
+    if (Type.mapGet(opts, colorsKey) === undefined) {
+      Interpreter.raiseFromFunction(["badkey", colorsKey], ...STRUCT_PRINTER);
+    }
+
     const textOpts = Type.mapPut(
-      Type.mapPut(opts, Type.atom("syntax_colors"), Type.list()),
+      Type.mapPut(opts, colorsKey, Type.list()),
       Type.atom("inspect_fun"),
       Inspector.#defaultInspectFun(),
     );
@@ -1937,7 +2107,12 @@ export default class Inspector {
 
       return InspectAlgebra.format(
         doc,
-        Interpreter.dotOperator(opts, Type.atom("width")),
+        Inspector.#optionValue(
+          "width",
+          Type.mapGet(opts, Type.atom("width")),
+          {opts},
+          STRUCT_PRINTER,
+        ),
       );
     });
   }
@@ -1977,7 +2152,8 @@ export default class Inspector {
   // when it prints an integer or a byte. The printable limit isn't checked either: it is a JS number,
   // or null when it isn't an integer or :infinity, next to its term. The structs option is checked
   // only when a struct is printed. The colors are null when there are none, so that printing without
-  // them doesn't look for one, and they are checked only when a color is looked up.
+  // them doesn't look for one, and they are checked only when a color is looked up. An option that
+  // isn't among the values is undefined.
   static #toDocOptions(values) {
     let limit = values.limit;
 
@@ -1985,7 +2161,7 @@ export default class Inspector {
       limit = Type.isInteger(limit)
         ? Number(Type.integerToBigInt(limit))
         : Math.ceil(Type.floatToNumber(limit)) - 0.5;
-    } else if (Type.atomText(limit) === "infinity") {
+    } else if (limit !== undefined && Type.atomText(limit) === "infinity") {
       limit = Infinity;
     }
 
@@ -1993,7 +2169,10 @@ export default class Inspector {
 
     if (Type.isInteger(values.printable_limit)) {
       printableLimit = Number(Type.integerToBigInt(values.printable_limit));
-    } else if (Type.atomText(values.printable_limit) === "infinity") {
+    } else if (
+      values.printable_limit !== undefined &&
+      Type.atomText(values.printable_limit) === "infinity"
+    ) {
       printableLimit = Infinity;
     }
 
@@ -2004,7 +2183,10 @@ export default class Inspector {
       binaries: values.binaries,
       charLists: values.char_lists,
       charlists: values.charlists,
-      customFun: Inspector.#isProtocolFun(inspectFun) ? null : inspectFun,
+      customFun:
+        inspectFun !== undefined && Inspector.#isProtocolFun(inspectFun)
+          ? null
+          : inspectFun,
       customOptions: values.custom_options,
       limit,
       limitTerm: values.limit,
@@ -2012,25 +2194,38 @@ export default class Inspector {
       printableLimit,
       printableLimitTerm: values.printable_limit,
       structs: values.structs,
-      syntaxColors: Type.isEmptyList(values.syntax_colors)
-        ? null
-        : values.syntax_colors,
+      syntaxColors:
+        values.syntax_colors !== undefined &&
+        Type.isEmptyList(values.syntax_colors)
+          ? null
+          : values.syntax_colors,
     };
   }
 
-  // Returns the options the documents are built with, from a boxed %Inspect.Opts{}. A field missing from
-  // a hand-made one raises KeyError.
+  // Returns the options the documents are built with, from boxed ones, which can be any term when an
+  // Inspect implementation is called by hand. What they don't have is undefined, and the code that
+  // reads it raises what the server does there. Elixir matches on %Inspect.Opts{} for all of them but
+  // the limit and the custom options, which it reads from any map.
   static #unboxOptions(opts) {
-    const options = Inspector.#toDocOptions(
-      Object.fromEntries(
-        DOC_OPTION_NAMES.map((name) => [
-          name,
-          Interpreter.dotOperator(opts, Type.atom(name)),
-        ]),
-      ),
-    );
+    const boxedOpts = Inspector.boxedTerm(opts);
 
-    options.opts = opts;
+    const names = Type.isStruct(boxedOpts, "Inspect.Opts")
+      ? DOC_OPTION_NAMES
+      : ["custom_options", "limit"];
+
+    const values = Type.isMap(boxedOpts)
+      ? Object.fromEntries(
+          names.map((name) => [name, Type.mapGet(boxedOpts, Type.atom(name))]),
+        )
+      : {};
+
+    const options = Inspector.#toDocOptions(values);
+
+    options.opts = boxedOpts;
+
+    options.isIncomplete = DOC_OPTION_NAMES.some(
+      (name) => values[name] === undefined,
+    );
 
     return options;
   }

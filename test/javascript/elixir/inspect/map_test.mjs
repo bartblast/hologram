@@ -2,10 +2,10 @@
 
 import {
   assert,
-  assertBoxedError,
   assertTermRefused,
   buildBadMapErrorMsg,
   buildFunctionClauseErrorMsg,
+  buildKeyErrorMsg,
   defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
@@ -13,13 +13,18 @@ import {
 } from "../../support/helpers.mjs";
 
 import * as Elixir_Inspect_Map from "../../../../assets/js/elixir/inspect/map.mjs";
+import Erlang_Maps from "../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
+import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/map_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_Map", () => {
   describe("inspect/2", () => {
@@ -79,14 +84,102 @@ describe("Elixir_Inspect_Map", () => {
       );
     });
 
-    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
-      const args = [Type.map([[Type.atom("a"), Type.integer(1)]]), Type.list()];
+    it("raises BadMapError for options that aren't a map", () => {
+      for (const term of [Type.map(), Type.atom("a")]) {
+        for (const opts of [Type.nil(), Type.list()]) {
+          assertTermRefused("Inspect.Map", inspect, [term, opts], {
+            errorType: "BadMapError",
+            message: buildBadMapErrorMsg(opts),
+            frames: [
+              ["Inspect.Map", "inspect_as_map", 2],
+              ["my_module", "my_fun", 1],
+            ],
+          });
+        }
+      }
+    });
 
-      assertBoxedError(
-        () => inspect(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Map.inspect/2", args),
+    it("raises KeyError for a map without the custom options", () => {
+      const opts = Type.map();
+
+      assertTermRefused("Inspect.Map", inspect, [Type.map(), opts], {
+        errorType: "KeyError",
+        message: buildKeyErrorMsg(Type.atom("custom_options"), opts),
+        frames: [
+          ["Inspect.Map", "inspect_as_map", 2],
+          ["my_module", "my_fun", 1],
+        ],
+      });
+    });
+
+    it("raises FunctionClauseError for options that are another map with the custom options", () => {
+      const opts = Type.map([[Type.atom("custom_options"), Type.list()]]);
+
+      for (const [key, text, caller] of [
+        [Type.atom("a"), "%{", ["Inspect.Map", "map_container_doc", 4]],
+        [Type.integer(1), " => ", ["Inspect.Map", "inspect_as_map", 2]],
+      ]) {
+        const term = Type.map([[key, Type.integer(1)]]);
+        const args = [Type.bitstring(text), Type.atom("map"), opts];
+
+        assertTermRefused("Inspect.Map", inspect, [term, opts], {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            args,
+          ),
+          frames: [["Inspect.Algebra", "color_doc", args], caller],
+        });
+      }
+    });
+
+    it("raises FunctionClauseError for an %Inspect.Opts{} without a limit", () => {
+      const opts = Erlang_Maps["remove/2"](
+        Type.atom("limit"),
+        inspectOptsFixture(),
       );
+
+      for (const [key, itemFun] of [
+        [
+          Type.atom("a"),
+          Interpreter.buildFunctionCapture(
+            Type.alias("Inspect.List"),
+            Type.atom("keyword"),
+            2,
+          ),
+        ],
+        [
+          Type.integer(2),
+          Type.compiledFunction(
+            Type.alias("Inspect.Map"),
+            "-inspect_as_map/2-fun-0-",
+            2,
+            0,
+            0,
+            [Type.bitstring(" => ")],
+            Interpreter.PENDING_LAMBDA,
+          ),
+        ],
+      ]) {
+        const args = [itemFun, Type.tuple([key, Type.integer(1)]), opts];
+
+        assertTermRefused(
+          "Inspect.Map",
+          inspect,
+          [Type.map([[key, Type.integer(1)]]), opts],
+          {
+            errorType: "FunctionClauseError",
+            message: buildFunctionClauseErrorMsg(
+              "Inspect.Algebra.call_container_fun/3",
+              args,
+            ),
+            frames: [
+              ["Inspect.Algebra", "call_container_fun", args],
+              ["Inspect.Algebra", "container_each", 5],
+            ],
+          },
+        );
+      }
     });
 
     it("raises BadMapError for a term of another type", () => {
@@ -110,6 +203,7 @@ describe("Elixir_Inspect_Map", () => {
       }
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("prints a query term as the map of its struct", () => {
       const opts = inspectOptsFixture({
         custom_options: Type.keywordList([

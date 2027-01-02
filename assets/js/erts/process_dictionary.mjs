@@ -6,9 +6,7 @@ import Type from "../type.mjs";
 //
 // Each process has its own dictionary. The functions here work on the current one, which the
 // scheduler (erts/scheduler.mjs) installs with swap() when it switches a process in and out.
-// Outside the scheduler loop it is the root process's dictionary. It isn't read off the scheduler's
-// current process, because only a build with pausable execution on ships the scheduler, while the
-// dictionary works in every build.
+// Outside the scheduler loop it is the root process's dictionary.
 //
 // A dictionary is a map term, since map keys compare exactly, the way dictionary keys do on the
 // BEAM, or null when it's empty. Null lets this module load before Type does (see ERTS.INIT_PID).

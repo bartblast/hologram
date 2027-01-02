@@ -18,7 +18,6 @@ import BackForward from "../../assets/js/back_forward.mjs";
 import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import JsError from "../../assets/js/errors/js_error.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -648,7 +647,6 @@ describe("ActionScheduler", () => {
       beforeEach(() => {
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = Scheduler;
 
         process = spawn();
 
@@ -660,7 +658,6 @@ describe("ActionScheduler", () => {
       afterEach(() => {
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = null;
       });
 
       it("warns once for an unlinked process on a left page, and handles the actions as usual", () => {

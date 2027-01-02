@@ -11,6 +11,7 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServers do
   alias Hologram.Compiler.Bytecode.BeamFile
 
   @starters %{
+    elixir_sup: {:hologram_kernel, :start_elixir_sup, 0},
     erl_signal_server: {:hologram_kernel, :start_erl_signal_server, 0},
     global_name_server: {:hologram_kernel, :start_global_name_server, 0},
     kernel_sup: {:hologram_kernel, :start_kernel_sup, 0}

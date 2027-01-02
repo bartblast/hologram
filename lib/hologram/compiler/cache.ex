@@ -21,11 +21,11 @@ defmodule Hologram.Compiler.Cache do
   # JavaScript, the esbuild version, the PCRE2 version, the settings that change what is built)
   # are kept with the bundles, so that a compile whose inputs differ forgets them. Started on
   # first use and not linked to the caller, so it outlives the compile that started it. A compile
-  # that finds the module infos untrusted here (no editable modules kept), or the call graph built
-  # with pausable execution set the other way, starts from the build dir, so nothing depends on
-  # the cache for correctness. The cache also registers Hologram.Compiler.Tracer when it starts,
-  # and owns its table: the modules the tracer records are only of use to a compile that has the
-  # kept state to apply them to, so the two live and die together.
+  # that finds the module infos untrusted here (no editable modules kept) starts from the build
+  # dir, so nothing depends on the cache for correctness. The cache also registers
+  # Hologram.Compiler.Tracer when it starts, and owns its table: the modules the tracer records are
+  # only of use to a compile that has the kept state to apply them to, so the two live and die
+  # together.
 
   use GenServer
 
@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 19
+  @dump_version 21
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see
@@ -68,10 +68,9 @@ defmodule Hologram.Compiler.Cache do
   # chunk with the runtime's atoms, with the signature :runtime_atoms, unless the runtime looks up
   # atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), the code loader's and the code
   # table's, with the signatures :code_loader and :code_table (see
-  # Hologram.Compiler.put_code_chunks/1), and the file system's, with the signature :file_system,
-  # unless pausable execution is off (see Hologram.Compiler.put_file_system_chunk/1). The chunks of
-  # the exception callbacks are among them too, with signatures of their own (see
-  # Hologram.Compiler.CallGraph.chunk_key).
+  # Hologram.Compiler.put_code_chunks/1), and the file system's, with the signature :file_system (see
+  # Hologram.Compiler.put_file_system_chunk/1). The chunks of the exception callbacks are among them
+  # too, with signatures of their own (see Hologram.Compiler.CallGraph.chunk_key).
   # The ported MFAs are the manually ported functions the app's client code can call (see
   # Hologram.Compiler.CallGraph.list_reached_ported_mfas/2): the runtime ships them, but they're a fact of
   # the walk that lists the chunks, so a compile without that walk finds them here.

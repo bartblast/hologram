@@ -45,7 +45,7 @@ export default class ComponentProcesses {
   // that is back. Called after each change of what decides it: a page is left or restored, or an action
   // that waited is over.
   static followPage() {
-    if (ERTS.scheduler === null || $.#pages.size === 0) {
+    if ($.#pages.size === 0) {
       return;
     }
 

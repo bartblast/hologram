@@ -9,9 +9,6 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Io from "../../../assets/js/erlang/io.mjs";
-import ERTS from "../../../assets/js/erts.mjs";
-import NodeTable from "../../../assets/js/erts/node_table.mjs";
-import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -21,7 +18,7 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Io", () => {
-  // Private, so it has no Elixir consistency test. IOANSITest in the differential tests compares it
+  // Client-only: a private function of the port. IOANSITest in the differential tests compares it
   // with IO.ANSI.
   describe("_format_ansi_fragment/1", () => {
     const formatFragment = Erlang_Io["_format_ansi_fragment/1"];
@@ -121,7 +118,7 @@ describe("Erlang_Io", () => {
     });
   });
 
-  // Private, so it has no Elixir consistency test. The private ports it calls are tested through it.
+  // Client-only: a private function of the port. The private ports it calls are tested through it.
   describe("_style_ansi_text/2", () => {
     const styleText = Erlang_Io["_style_ansi_text/2"];
 
@@ -326,94 +323,6 @@ describe("Erlang_Io", () => {
         "a%cb",
         "color: #cd3131",
       ]);
-    });
-  });
-
-  // A local function of :io, so it has no Elixir consistency test. Used only without pausable
-  // execution, so these tests run without a scheduler.
-  describe("execute_request/3", () => {
-    const execute_request = Erlang_Io["execute_request/3"];
-
-    const errorTag = Type.atom("my_error_tag");
-    let writes;
-
-    function execute(pid, request) {
-      return execute_request(
-        pid,
-        Type.tuple([Type.boolean(false), request]),
-        errorTag,
-      );
-    }
-
-    function putChars(text) {
-      return Type.tuple([
-        Type.atom("put_chars"),
-        Type.atom("unicode"),
-        Type.bitstring(text),
-      ]);
-    }
-
-    function taggedError(reason) {
-      return Type.tuple([errorTag, Type.atom(reason)]);
-    }
-
-    beforeEach(() => {
-      StandardDevices.reset();
-
-      writes = [];
-      StandardDevices.terminal = {write: (...args) => writes.push(args)};
-    });
-
-    afterEach(() => {
-      StandardDevices.reset();
-    });
-
-    it("has the devices handle the request and gives their reply", () => {
-      const ok = Type.atom("ok");
-
-      assertBoxedStrictEqual(
-        execute(StandardDevices.userPid, putChars("a")),
-        ok,
-      );
-
-      assertBoxedStrictEqual(
-        execute(StandardDevices.standardErrorPid, putChars("b")),
-        ok,
-      );
-
-      assert.deepStrictEqual(writes, [
-        ["a", "user"],
-        ["b", "standard_error"],
-      ]);
-    });
-
-    it("gives an error reply of the device as it is", () => {
-      assertBoxedStrictEqual(
-        execute(StandardDevices.userPid, Type.atom("my_request")),
-        Type.tuple([Type.atom("error"), Type.atom("request")]),
-      );
-    });
-
-    it("refuses the process itself", () => {
-      assertBoxedStrictEqual(
-        execute(ERTS.INIT_PID, putChars("a")),
-        taggedError("calling_self"),
-      );
-    });
-
-    it("tells that a process that isn't alive has terminated", () => {
-      for (const pid of [
-        Type.pid(NodeTable.CLIENT_NODE, [99, 0, NodeTable.clientCreation]),
-        Type.pid("my_node@my_host", [1, 0, 0]),
-        Type.pid(NodeTable.CLIENT_NODE, [1, 0, 1]),
-      ]) {
-        assertBoxedStrictEqual(
-          execute(pid, putChars("a")),
-          taggedError("terminated"),
-        );
-      }
-
-      assert.deepStrictEqual(writes, []);
     });
   });
 

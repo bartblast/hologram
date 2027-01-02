@@ -54,7 +54,6 @@ defmodule Hologram.Compiler.Bytecode.MemoryTest do
 
     assert run_js(compile_erlang(@source), calls, tmp_dir,
              other_modules: [memory_beam_file()],
-             pausable: :listed,
              stacktraces: true
            ) == [
              {:ok, {:error, :notsup, {:erlang, :memory, 0}, []}},

@@ -46,6 +46,7 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="exit_action_with_struct"> End action with struct </button>
       <button $click="exit_process_with_struct"> End process with struct </button>
       <button $click="kill_awaiting_process"> Kill awaiting process </button>
+      <button $click="list_processes"> List processes </button>
       <button $click="list_tables"> List tables </button>
       <button $click="monitor_in_action"> Monitor in action </button>
       <button $click="monitor_process"> Monitor process </button>
@@ -240,6 +241,28 @@ defmodule HologramFeatureTests.ProcessesPage do
       end
 
     put_state(component, :result, {reason, later_sum, late_message, Process.alive?(pid)})
+  end
+
+  def action(:list_processes, _params, component) do
+    {pid, ref} = spawn_monitor(fn -> Process.sleep(:infinity) end)
+
+    pids = Process.list()
+    same_count? = length(pids) == :erlang.system_info(:process_count)
+
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, :killed} -> :ok
+    end
+
+    result = %{
+      has_self?: self() in pids,
+      has_spawned?: pid in pids,
+      same_count?: same_count?,
+      has_killed?: pid in Process.list()
+    }
+
+    put_state(component, :result, result)
   end
 
   def action(:list_tables, _params, component) do

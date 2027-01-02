@@ -13,7 +13,6 @@ import {
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang_Erts_Code_Purger from "../../../assets/js/erlang/erts_code_purger.mjs";
-import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -48,14 +47,8 @@ describe("Erlang_Erts_Code_Purger", () => {
     return process;
   };
 
-  beforeEach(() => {
-    Scheduler.reset();
-    ERTS.scheduler = Scheduler;
-  });
-
   afterEach(() => {
     Scheduler.reset();
-    ERTS.scheduler = null;
     CodeTable.reset();
   });
 
@@ -107,7 +100,7 @@ describe("Erlang_Erts_Code_Purger", () => {
       assert.isFalse(CodeLoader.hasPendingCode(NAME));
     });
 
-    // Client-only test: on the server the caller waits forever.
+    // Client-only: on the server the caller waits forever, or the purger's crash stops the VM.
     it("raises ArgumentError for a module that isn't being loaded, or an argument of another type", () => {
       const cases = [
         [module, Type.boolean(true)],

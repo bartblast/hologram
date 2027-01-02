@@ -230,6 +230,15 @@ describe("ERTS", () => {
     });
   });
 
+  describe("initCall()", () => {
+    it("is the frame of erl_init:start/2", () => {
+      assert.deepStrictEqual(
+        ERTS.initCall(),
+        ERTS.callStack.newFrame("erl_init", "start", 2),
+      );
+    });
+  });
+
   describe("isPromiseTask()", () => {
     it("returns true for a task registered for a promise", () => {
       const task = ERTS.registerPromise(Promise.resolve(42));
@@ -621,10 +630,7 @@ describe("ERTS", () => {
     });
 
     it("has the worker's root process as the owner in a web worker", () => {
-      const originalScheduler = ERTS.scheduler;
-
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -639,7 +645,6 @@ describe("ERTS", () => {
       } finally {
         Scheduler.reset();
         Threads.reset();
-        ERTS.scheduler = originalScheduler;
         ERTS.threads = null;
       }
     });
@@ -759,7 +764,6 @@ describe("ERTS", () => {
 
       afterEach(() => {
         ERTS.referenceCounter = referenceCounter;
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Scheduler.reset();
         Threads.reset();
@@ -768,7 +772,6 @@ describe("ERTS", () => {
       // Makes the running code act for the given slot, as the root process of its thread.
       const actAs = (slot) => {
         Scheduler.reset();
-        ERTS.scheduler = Scheduler;
         ERTS.threads = Threads;
         Threads.ownSlot = slot;
       };

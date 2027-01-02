@@ -38,7 +38,6 @@ import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import DevTools from "../../assets/js/dev_tools.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -542,7 +541,6 @@ describe("PageTransition", () => {
     it("pauses the processes of the left page's components", async () => {
       ComponentProcesses.reset();
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         const process = ComponentProcesses.take(
@@ -557,7 +555,6 @@ describe("PageTransition", () => {
       } finally {
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 

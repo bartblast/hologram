@@ -4,7 +4,7 @@ defmodule HologramFeatureTests.FunctionCalls.LocalFunctionTest do
 
   # IMPORTANT!
   # Keep consistent with Elixir/JavaScript consistency tests
-  # in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call local function section).
+  # in test/elixir/hologram/ex_js_consistency/interpreter/calls_test.exs (call named function section).
 
   # public function / no args / single clause / single-expression body
   feature "basic case", %{session: session} do

@@ -38,9 +38,6 @@ defmodule Hologram.Test.OtpModules do
 
   Every gated call is followed (see `Hologram.Compiler.CallGraph.gated_call_vertex/3`). With
   `gated_calls: :needed`, only the ones a build would follow are.
-
-  Needs pausable execution on (see `Hologram.pausable_execution?/0`), since a function with a
-  receive isn't compiled without it.
   """
   @spec reached_modules([mfa], opts) :: [BeamFile.t()]
   def reached_modules(mfas, opts \\ []) do
@@ -55,7 +52,7 @@ defmodule Hologram.Test.OtpModules do
   @doc """
   Returns the functions the call graph reaches from the given functions, hand-ported ones included.
   They are the ones of Erlang modules and of the Elixir modules in the `:elixir_modules` option. Takes
-  the options of `reached_modules/2`, and needs pausable execution on like it does.
+  the options of `reached_modules/2`.
   """
   @spec reached_mfas([mfa], opts) :: [mfa]
   def reached_mfas(mfas, opts \\ []) do
@@ -164,9 +161,8 @@ defmodule Hologram.Test.OtpModules do
         read_info(module)
 
       beam_path ->
-        # The info's digest depends on both settings.
-        name =
-          {:info, module, Hologram.pausable_execution?(), Hologram.client_stacktraces?()}
+        # The info's digest depends on the setting.
+        name = {:info, module, Hologram.client_stacktraces?()}
 
         cached(name, beam_path, fn -> read_info(module) end)
     end
@@ -207,10 +203,6 @@ defmodule Hologram.Test.OtpModules do
 
   # The reached functions of the modules the walk follows, and the info of each of those modules.
   defp walk(mfas, opts) do
-    if not Hologram.pausable_execution?() do
-      raise ArgumentError, "pausable execution is off"
-    end
-
     elixir_modules = opts[:elixir_modules] || []
 
     # The graph reads which callbacks an Elixir module has from here.

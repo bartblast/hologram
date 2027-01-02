@@ -120,19 +120,9 @@ const definePageScriptTwice = (fun, laterFun) => {
 describe("CodeLoader", () => {
   const compileModule = CodeLoader.compileModule;
 
-  beforeEach(() => {
-    Scheduler.reset();
-    ERTS.scheduler = Scheduler;
-
-    // The loader was installed without the scheduler (see defineRuntimeGlobals()).
-    Scheduler.startMarker = CodeLoader.startMarker;
-  });
-
   afterEach(() => {
     sinon.restore();
     Scheduler.reset();
-    Scheduler.startMarker = null;
-    ERTS.scheduler = null;
     CodeTable.reset();
     CodeTable.takeModule(NAME);
     CodeTable.takeModule(OTHER_NAME);
@@ -160,6 +150,23 @@ describe("CodeLoader", () => {
 
       assert.deepStrictEqual(isRunningIn, [true, false]);
       assert.isFalse(CodeLoader.isOnLoadRunning(NAME));
+    });
+
+    it("runs the function in a process that is in no call it was spawned with", () => {
+      let restingCall = null;
+
+      const code = prepare(NAME, "v1", (stack) => {
+        restingCall = Scheduler.current().restingCall;
+        Scheduler.state.x[0] = Type.atom("ok");
+
+        return stack.pop();
+      });
+
+      CodeLoader.finishLoading([code]);
+      restingCall = "not run";
+      CodeLoader.callOnLoad(NAME);
+
+      assert.isNull(restingCall);
     });
 
     it("still runs after a nested call of the function returns", () => {
@@ -479,18 +486,6 @@ describe("CodeLoader", () => {
     });
   });
 
-  describe("prepare()", () => {
-    it("raises a clear error in a build with pausable execution off", () => {
-      ERTS.scheduler = null;
-
-      assert.throws(
-        () => prepare(NAME, "v1"),
-        HologramInterpreterError,
-        "loading a module on the client needs pausable execution, which is off",
-      );
-    });
-  });
-
   describe("preparedCode()", () => {
     it("returns null for terms that aren't prepared code", () => {
       const reference = ERTS.registerNativeObject({});
@@ -714,6 +709,16 @@ describe("CodeLoader", () => {
       Scheduler.lookup(
         Type.isPid(result) ? result : Type.tupleToArray(result)[0],
       );
+
+    it("has the call it was spawned with as its initial call", () => {
+      loadWithFun();
+      const {initialCall} = processOf(otherStarts["spawn/3 of a function"]());
+
+      assert.deepStrictEqual(
+        initialCall,
+        ERTS.callStack.newFrame(NAME, "wait", 0),
+      );
+    });
 
     for (const [title, start] of Object.entries(funStarts)) {
       it(`${title} with its fun runs it before its first turn`, () => {
@@ -2028,7 +2033,6 @@ describe("CodeLoader", () => {
       Copy.install({
         ERTS,
         HologramBoxedError,
-        HologramInterpreterError,
         Interpreter,
         Type,
       });
@@ -2044,7 +2048,6 @@ describe("CodeLoader", () => {
         CodeLoader.install({
           ERTS,
           HologramBoxedError,
-          HologramInterpreterError,
           Interpreter,
           Type,
         });
@@ -2088,7 +2091,7 @@ describe("CodeLoader", () => {
             argErrors: {value: new Map()},
             codeLoader: {value: undefined, writable: true},
             codeTable: {value: undefined, writable: true},
-            scheduler: {value: null},
+            scheduler: {value: Object.create(Scheduler)},
           }),
           HologramBoxedError,
           Interpreter: Object.create(Interpreter),
@@ -2096,17 +2099,10 @@ describe("CodeLoader", () => {
         };
 
         const scripts = {
-          loader: ({
-            ERTS,
-            HologramBoxedError,
-            HologramInterpreterError,
-            Interpreter,
-            Type,
-          }) =>
+          loader: ({ERTS, HologramBoxedError, Interpreter, Type}) =>
             LoaderCopy.install({
               ERTS,
               HologramBoxedError,
-              HologramInterpreterError,
               Interpreter,
               Type,
             }),

@@ -17,7 +17,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
       Inspect.DateTime | elixir_modules(DateTime)
     ]
 
-    [prepared_other_modules: prepare_other_modules(other_modules)]
+    [prepared_other_modules: prepare_other_modules(other_modules, main: DateTime)]
   end
 
   test "DateTime", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do

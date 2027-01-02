@@ -39,9 +39,6 @@ export default class StandardDevices {
   static #standardErrorPid = null;
   static #userPid = null;
 
-  // Null stands for the default, the user device.
-  static #groupLeader = null;
-
   // The name of the device that holds an unfinished line, the line, and the timeout that prints it.
   // The device and the timeout are null, and the line empty, when nothing is held.
   static #heldDevice = null;
@@ -53,17 +50,6 @@ export default class StandardDevices {
   static #style = {};
 
   static #terminal = null;
-
-  // The group leader of the root process in a build without pausable execution. With the scheduler, each
-  // process has its own, and the root process only starts with this one. ERTS.groupLeader picks between
-  // the two. This one never asks the scheduler, which reads it to make the root process.
-  static get groupLeader() {
-    return $.#groupLeader ?? $.userPid;
-  }
-
-  static set groupLeader(pid) {
-    $.#groupLeader = pid;
-  }
 
   static get standardErrorPid() {
     $.#standardErrorPid = $.#pidFor($.#standardErrorPid, 2);
@@ -152,7 +138,6 @@ export default class StandardDevices {
     $.#heldText = "";
     $.#heldTimeout = null;
 
-    $.#groupLeader = null;
     $.#style = {};
     $.#terminal = null;
   }

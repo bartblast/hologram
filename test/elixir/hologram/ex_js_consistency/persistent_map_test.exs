@@ -1,7 +1,7 @@
 defmodule Hologram.ExJsConsistency.PersistentMapTest do
   @moduledoc """
   IMPORTANT!
-  Each Elixir consistency test has a related JavaScript test in test/javascript/persistent_map/persistent_map_test.mjs (consistency tests section)
+  Each Elixir consistency test has a related JavaScript test in test/javascript/ex_js_consistency/persistent_map_test.mjs
   Always update both together.
   """
   use Hologram.Test.BasicCase, async: true

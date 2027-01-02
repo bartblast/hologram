@@ -25,8 +25,6 @@ defmodule Hologram.ExJsConsistency.Erlang.OsTest do
     _error -> hd(wrap_term(__STACKTRACE__))
   end
 
-  # The JS test file also has client-only tests: a valid command raises ArgumentError on the client,
-  # which has no shell, while the BEAM would run it.
   describe "cmd/1" do
     for {name, command} <- [
           {"a binary", "ls"},

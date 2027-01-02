@@ -11,7 +11,6 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Error_Handler from "../../../assets/js/erlang/error_handler.mjs";
-import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
@@ -208,68 +207,65 @@ describe("Erlang_Error_Handler", () => {
       );
     });
 
-    // The cases below are only on the client, so they have no consistency tests.
-    describe("client-only", () => {
-      it("raises undef for a function that exists only on the server, without calling the handler", () => {
-        const name = Type.atom("on_server");
-        defineHandler(["my_fun/1", "on_server/1"]);
+    // Client-only: on the server the function exists.
+    it("raises undef for a function that exists only on the server, without calling the handler", () => {
+      const name = Type.atom("on_server");
+      defineHandler(["my_fun/1", "on_server/1"]);
 
+      assertUndef(
+        () => undefined_function(module, name, args),
+        [module, name, args],
+      );
+    });
+
+    // Client-only: on the server every module has its info.
+    it("raises undef for module_info/0 of a module whose info isn't on the page", () => {
+      const name = Type.atom("module_info");
+
+      assertUndef(
+        () => undefined_function(module, name, Type.list()),
+        [module, name, Type.list()],
+      );
+    });
+
+    it("doesn't ask the process's own error handler", () => {
+      const name = Type.atom("missing");
+
+      Interpreter.defineErlangFunction(
+        "aaa_handler",
+        "undefined_function",
+        3,
+        () => Type.atom("asked"),
+      );
+
+      Scheduler.current().flags = new Map([
+        ["error_handler", Type.atom("aaa_handler")],
+      ]);
+
+      try {
         assertUndef(
           () => undefined_function(module, name, args),
           [module, name, args],
         );
-      });
+      } finally {
+        Scheduler.reset();
+      }
+    });
 
-      it("raises undef for module_info/0 of a module whose info isn't on the page", () => {
-        const name = Type.atom("module_info");
+    // Client-only: on the server any function can wait.
+    it("raises if the function has to wait", () => {
+      Interpreter.defineWaitingPort(
+        "aaa_bbb",
+        "my_fun",
+        1,
+        async () => integer,
+      );
 
-        assertUndef(
-          () => undefined_function(module, name, Type.list()),
-          [module, name, Type.list()],
-        );
-      });
-
-      it("doesn't ask the process's own error handler", () => {
-        const name = Type.atom("missing");
-
-        Interpreter.defineErlangFunction(
-          "aaa_handler",
-          "undefined_function",
-          3,
-          () => Type.atom("asked"),
-        );
-
-        ERTS.scheduler = Scheduler;
-
-        Scheduler.current().flags = new Map([
-          ["error_handler", Type.atom("aaa_handler")],
-        ]);
-
-        try {
-          assertUndef(
-            () => undefined_function(module, name, args),
-            [module, name, args],
-          );
-        } finally {
-          Scheduler.reset();
-          ERTS.scheduler = null;
-        }
-      });
-
-      it("raises if the function has to wait", () => {
-        Interpreter.defineWaitingPort(
-          "aaa_bbb",
-          "my_fun",
-          1,
-          async () => integer,
-        );
-
-        assertBoxedError(
-          () => undefined_function(module, Type.atom("my_fun"), args),
-          "Hologram.MisuseError",
-          buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun/1"),
-        );
-      });
+      assertBoxedError(
+        () => undefined_function(module, Type.atom("my_fun"), args),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun/1"),
+      );
     });
   });
 
@@ -364,7 +360,7 @@ describe("Erlang_Error_Handler", () => {
       );
     });
 
-    // Only on the client, so it has no consistency test.
+    // Client-only: on the server a fun of a loaded module always has its code.
     it("raises undef if the fun's code isn't on the page", () => {
       const fun = buildFun(Interpreter.PENDING_LAMBDA);
 

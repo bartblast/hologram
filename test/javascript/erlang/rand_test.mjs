@@ -42,16 +42,15 @@ describe("Erlang_Rand", () => {
   describe("uniform/0", () => {
     const uniform = Erlang_Rand["uniform/0"];
 
-    // The BEAM stores a default seed here, which the port leaves out on purpose, so this test has
-    // no Elixir counterpart.
+    // Client-only: the BEAM stores a default seed here, which the port leaves out on purpose.
     it("doesn't store a state when the process dictionary holds no seed", () => {
       uniform();
 
       assert.isUndefined(ERTS.processDictionary.get(seedKey));
     });
 
-    // The compiled uniform_s/1 is stubbed, so these tests have no Elixir counterpart. The
-    // bytecode differential test runs them on the compiled one.
+    // Client-only: the compiled uniform_s/1 is stubbed. The bytecode differential test runs them on
+    // the compiled one.
     describe("with a seed in the process dictionary", () => {
       afterEach(() => {
         delete Erlang_Rand["uniform_s/1"];
@@ -95,16 +94,15 @@ describe("Erlang_Rand", () => {
   describe("uniform/1", () => {
     const uniform = Erlang_Rand["uniform/1"];
 
-    // The BEAM stores a default seed here, which the port leaves out on purpose, so this test has
-    // no Elixir counterpart.
+    // Client-only: the BEAM stores a default seed here, which the port leaves out on purpose.
     it("doesn't store a state when the process dictionary holds no seed", () => {
       uniform(Type.integer(10));
 
       assert.isUndefined(ERTS.processDictionary.get(seedKey));
     });
 
-    // The compiled uniform_s/2 is stubbed, so these tests have no Elixir counterpart. The
-    // bytecode differential test runs them on the compiled one.
+    // Client-only: the compiled uniform_s/2 is stubbed. The bytecode differential test runs them on
+    // the compiled one.
     describe("with a seed in the process dictionary", () => {
       afterEach(() => {
         delete Erlang_Rand["uniform_s/2"];
@@ -173,7 +171,7 @@ describe("Erlang_Rand", () => {
       }
     });
 
-    // The draws below are stubbed, so these tests have no Elixir counterpart.
+    // Client-only: the draws are stubbed.
     describe("with stubbed Math.random", () => {
       // Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
       // 2n ** 53n + 3n draws 54 bits: a 22-bit top chunk, then a 32-bit chunk.

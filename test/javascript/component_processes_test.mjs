@@ -33,7 +33,6 @@ describe("ComponentProcesses", () => {
     PendingActions.lists.clear();
     ComponentProcesses.reset();
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
   });
 
   afterEach(() => {
@@ -41,7 +40,6 @@ describe("ComponentProcesses", () => {
     PendingActions.lists.clear();
     ComponentProcesses.reset();
     Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   describe("followPage()", () => {
@@ -193,15 +191,6 @@ describe("ComponentProcesses", () => {
       assert.isTrue(newProcess.isPaused);
     });
 
-    it("does nothing with no scheduler", () => {
-      const process = ComponentProcesses.take(1, cid1, module1);
-      ERTS.scheduler = null;
-
-      follow(2);
-
-      assert.isFalse(process.isPaused);
-    });
-
     it("does nothing when no component has had a process", () => {
       const holdSpy = sinon.spy(Scheduler, "holdResidents");
 
@@ -327,13 +316,8 @@ describe("ComponentProcesses", () => {
     });
 
     it("does nothing when the component has no process, also with no scheduler", () => {
-      ERTS.scheduler = null;
-
       ComponentProcesses.retire(1, cid1);
-
-      ERTS.scheduler = Scheduler;
       ComponentProcesses.take(1, cid1, module1);
-      ERTS.scheduler = null;
 
       ComponentProcesses.retire(1, cid2);
     });
@@ -381,8 +365,6 @@ describe("ComponentProcesses", () => {
     });
 
     it("does nothing when there are no processes, also with no scheduler", () => {
-      ERTS.scheduler = null;
-
       ComponentProcesses.retireAll();
     });
   });

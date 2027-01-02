@@ -25,7 +25,6 @@ import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -812,7 +811,6 @@ describe("BackForward", () => {
       const reloadStub = sinon.stub(BrowserLocation, "reload");
       ComponentProcesses.reset();
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         const process = ComponentProcesses.take(
@@ -833,7 +831,6 @@ describe("BackForward", () => {
       } finally {
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = null;
         reloadStub.restore();
         sessionStorage.clear();
         PageEpochs.domEpoch = 0;

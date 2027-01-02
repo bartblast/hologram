@@ -15,6 +15,10 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/pid_test.exs
+// Always update both together.
+
 describe("Elixir_Inspect_PID", () => {
   describe("inspect/2", () => {
     const inspect = Elixir_Inspect_PID["inspect/2"];

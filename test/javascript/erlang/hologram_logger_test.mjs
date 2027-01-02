@@ -2,8 +2,6 @@
 
 import {
   assert,
-  assertBoxedFalse,
-  assertBoxedTrue,
   assertConsoleErrorReported,
   defineInspectFixture,
   defineRuntimeGlobals,
@@ -13,11 +11,9 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Hologram_Logger from "../../../assets/js/erlang/hologram_logger.mjs";
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
-import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
-import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -60,34 +56,7 @@ function terminateReport(entries = {}) {
 // Client-only: the server has no :hologram_logger, so these tests have no Elixir consistency tests. The
 // module's compiled functions are tested in
 // test/elixir/hologram/compiler/bytecode/hologram_logger_test.exs.
-
 describe("Erlang_Hologram_Logger", () => {
-  describe("can_spawn/0", () => {
-    const canSpawn = Erlang_Hologram_Logger["can_spawn/0"];
-
-    let originalScheduler;
-
-    beforeEach(() => {
-      originalScheduler = ERTS.scheduler;
-    });
-
-    afterEach(() => {
-      ERTS.scheduler = originalScheduler;
-    });
-
-    it("returns true with the scheduler", () => {
-      ERTS.scheduler = Scheduler;
-
-      assertBoxedTrue(canSpawn());
-    });
-
-    it("returns false without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assertBoxedFalse(canSpawn());
-    });
-  });
-
   describe("format_gen_server_terminate/2", () => {
     const format = (report, primaryLevel = "debug") =>
       Bitstring.toText(

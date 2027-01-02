@@ -24,9 +24,9 @@ defmodule Hologram.ExJsConsistency.Erlang.InitTest do
       assert is_list(root_path)
     end
 
-    # The client answers {:ok, [[]]}, as a BEAM started with these flags does. The one that runs the
-    # tests isn't.
-    test ":nocookie and :no_epmd flags" do
+    @tag server_only:
+           "the client answers as a BEAM started with these flags, and the one that runs the tests isn't"
+    test ":nocookie and :no_epmd flags, not given at the start" do
       assert :init.get_argument(:nocookie) == :error
       assert :init.get_argument(:no_epmd) == :error
     end
