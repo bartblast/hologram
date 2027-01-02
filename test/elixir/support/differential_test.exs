@@ -1148,6 +1148,7 @@ defmodule Hologram.Test.DifferentialTest do
     run = run_module(run_binary(), tmp_dir, only: [{:grow, 1}], calls: 1)
 
     assert run.skipped_calls == %{beam_limit: 1}
+    assert [{:grow, [_size]}] = run.limited_calls
     assert run.passed == 0
   end
 

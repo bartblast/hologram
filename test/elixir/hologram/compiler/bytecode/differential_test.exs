@@ -814,6 +814,32 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # Only the args listed here run, since an iterator that goes through the process table gives the PIDs
+  # of this VM. Those are in processes_iterator_test.exs.
+  test ":erlang.processes_iterator/0 and :erlang.processes_next/1", %{tmp_dir: tmp_dir} do
+    iterators = [
+      {0, [:a]},
+      {1, [:a | :b]},
+      {:x, [1]},
+      {1_048_576, []},
+      {:x, []},
+      {0, :a},
+      {-1, []},
+      {},
+      {0, [], 1},
+      :a
+    ]
+
+    assert_module_runs_like_beam(:erlang, tmp_dir,
+      args: %{
+        {:processes_iterator, 0} => [[]],
+        {:processes_next, 1} => Enum.map(iterators, &[&1])
+      },
+      calls: 0,
+      only: [processes_iterator: 0, processes_next: 1]
+    )
+  end
+
   # Only the args listed here run, since the others could change the code path or the modules of this
   # VM. The calls that need a loaded module are in code_loading_test.exs.
   test ":code", %{tmp_dir: tmp_dir} do
@@ -2036,12 +2062,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, opts)
   end
 
-  # The functions of Elixir that replaced hand-written ports. An app env with a value is tested in
+  # The functions of Elixir that replaced hand-written ports. An app env that a call sets is tested in
   # "application env".
-  test "Application.get_env/3, Code.ensure_loaded/1 and URI.encode/2", %{tmp_dir: tmp_dir} do
+  test "Application.get_env/3, Code.ensure_loaded/1, Module.concat/1 and URI.encode/2",
+       %{tmp_dir: tmp_dir} do
     source = """
     -module(former_elixir_ports).
-    -export([encode/2, encode_long/1, ensure_loaded/1, get_env/3]).
+    -export([concat/1, encode/2, encode_long/1, ensure_loaded/1, get_env/3]).
+
+    concat(Parts) -> 'Elixir.Module':concat(Parts).
 
     encode(String, Predicate) -> 'Elixir.URI':encode(String, predicate(Predicate)).
 
@@ -2054,16 +2083,20 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     predicate(all) -> fun(_) -> true end;
     predicate(arity_2) -> fun(_, _) -> true end;
+    predicate(lowercase) -> fun(Char) -> Char >= $a andalso Char =< $z end;
     predicate(none) -> fun(_) -> false end;
     predicate(not_space) -> fun(Char) -> Char =/= $\\s end;
     predicate(truthy) -> fun($a) -> keep; ($b) -> false; (_) -> nil end;
     predicate(unreserved) -> fun 'Elixir.URI':'char_unreserved?'/1;
+    predicate(uppercase) -> fun(Char) -> Char >= $A andalso Char =< $Z end;
     predicate(Term) -> Term.
     """
 
     strings = [
       "",
       "abcXYZ019-._~",
+      "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+      "Hello123",
       ":/?#[]@!$&'()*+,;=",
       "hello%20world",
       "line1\nline2\ttab",
@@ -2074,28 +2107,45 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       :abc
     ]
 
+    predicates = [
+      :all,
+      :arity_2,
+      :lowercase,
+      :none,
+      :not_a_fun,
+      :not_space,
+      :truthy,
+      :unreserved,
+      :uppercase
+    ]
+
     encode_calls =
-      for string <- strings,
-          predicate <- [:all, :arity_2, :none, :not_a_fun, :not_space, :truthy, :unreserved] do
-        {:encode, [string, predicate]}
-      end
+      for string <- strings, predicate <- predicates, do: {:encode, [string, predicate]}
 
     calls =
       encode_calls ++
         [
+          # Elixir. takes 7 of the 255 characters a name can have.
+          concat: [[String.duplicate("A", 248)]],
+          concat: [[String.duplicate("A", 249)]],
           encode_long: [20_000],
+          ensure_loaded: [String.Chars],
           ensure_loaded: [URI],
           ensure_loaded: [MyModule],
           ensure_loaded: [1],
           get_env: [:my_app_not_set, :my_key, :default],
-          get_env: ["my_app", :my_key, :default]
+          get_env: ["my_app", :my_key, :default],
+          get_env: [:elixir, :time_zone_database, nil]
         ]
 
     other_modules =
-      Enum.map([:binary, Application, Code, URI], fn module ->
-        {^module, binary, _path} = :code.get_object_code(module)
-        binary
-      end)
+      Enum.map(
+        [:binary, :elixir_aliases, Application, Code, Module, String.Chars, URI],
+        fn module ->
+          {^module, binary, _path} = :code.get_object_code(module)
+          binary
+        end
+      )
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
   end
@@ -2768,7 +2818,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         [:abc],
         [[:abc]]
       ],
-      {:fun_info, 1} => [[&:erlang.abs/1], [&Enum.map/2], [:abc]],
+      {:fun_info, 1} => [
+        [&:erlang.node/0],
+        [&:erlang.abs/1],
+        [&Enum.map/2],
+        [MadeFun.build(0, {:args})],
+        [MadeFun.build(1, {:args})],
+        [MadeFun.build(2, {:args, {:value, 1}})],
+        [:abc]
+      ],
       {:garbage_collect, 1} => [[:abc], [1]],
       {:garbage_collect, 2} => [
         [1, []],
@@ -3777,6 +3835,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     iv = Base.decode16!("F0F1F2F3F4F5F6F7F8F9FAFBFCFDFEFF")
     data = [iv, "0123456789", ["abcdef"]]
     hashes = [:sha224, :sha256, :sha384, :sha512, :bad]
+    hash_inputs = ["", [], data, [?a, ["b" | "c"]], :bad]
+
+    # A key for each size the aliases pick the cipher by, and keys that aren't iodata.
+    alias_keys = [key, key <> binary_part(iv, 0, 8), key <> iv, :abc, <<5::3>>]
 
     ciphers = [
       :aes_128_ctr,
@@ -3809,14 +3871,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         [:aes_128_ecb, key, "abc", [encrypt: true, padding: :none]],
         [:aes_128_ecb, "short", data, true],
         [:aes_128_ecb, key, :bad, true]
+        | for(alias_key <- alias_keys, do: [:aes_ecb, alias_key, data, true])
       ],
       {:crypto_one_time, 5} => [
         [:aes_128_ctr, key, iv, data, true],
         [:aes_256_ctr, [key, iv], iv, "abc", false],
         [:aes_128_ctr, key, "short", data, true],
         [:bad, key, iv, data, true]
+        | for(alias_key <- alias_keys, do: [:aes_ctr, alias_key, iv, data, true])
       ],
-      {:hash, 2} => for(type <- hashes, input <- ["", data, :bad], do: [type, input]),
+      {:hash, 2} => for(type <- hashes, input <- hash_inputs, do: [type, input]),
       {:hash_init, 1} => Enum.map(hashes, &[&1])
     }
   end

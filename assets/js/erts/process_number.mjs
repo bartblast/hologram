@@ -12,9 +12,12 @@
 // The id counts per pair of spawner and home. So no two threads can make the same number, although
 // they don't ask each other, and the spawner knows the PID at once. The processes the page spawns for
 // itself have the numbers from 3 on, with the serial 0.
+//
+// The root process of each thread has the id 0 of the pair of its slot with itself, see ofRoot(). It's the
+// number 0 in the page. So every number tells the slot of its process.
 export default class ProcessNumber {
-  // The numbers below, with the serial 0, are the root process's and the ones of the standard output
-  // devices. The ids of every other pair start here too.
+  // The numbers below are the ones of the page's root process and standard output devices. The ids of the
+  // processes of every other pair start here too.
   static FIRST_SPAWNED = 3;
 
   // The BEAM's local PID id is 28 bits (see list_to_pid/1).
@@ -49,6 +52,11 @@ export default class ProcessNumber {
     $.#nextIndexes.set(pair, index + 1);
 
     return $.encode(spawnerSlot, homeSlot, index);
+  }
+
+  // The number of the root process of the thread with the given slot.
+  static ofRoot(slot) {
+    return $.encode(slot, slot, 0);
   }
 
   static reset() {

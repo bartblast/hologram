@@ -6,19 +6,24 @@ import {
   assertTermRefused,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
+  buildMatchErrorMsg,
   defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
 
 import * as Elixir_Inspect_BitString from "../../../../assets/js/elixir/inspect/bit_string.mjs";
+import Erlang_Maps from "../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/bit_string_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_BitString", () => {
   describe("inspect/2", () => {
@@ -90,13 +95,67 @@ describe("Elixir_Inspect_BitString", () => {
       );
     });
 
-    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
+    it("raises MatchError for a binary and options that aren't an %Inspect.Opts{}", () => {
+      for (const term of [Type.bitstring(""), Type.bitstring("a")]) {
+        assertBoxedError(
+          () => inspect(term, Type.list()),
+          "MatchError",
+          buildMatchErrorMsg(Type.list()),
+        );
+      }
+    });
+
+    it("raises FunctionClauseError for another bitstring and options that aren't an %Inspect.Opts{}", () => {
       const args = [Type.bitstring([1, 0, 1]), Type.list()];
 
+      assertTermRefused("Inspect.BitString", inspect, args, {
+        errorType: "FunctionClauseError",
+        message: buildFunctionClauseErrorMsg(
+          "Inspect.BitString.inspect_bitstring/2",
+          args,
+        ),
+        frames: [
+          ["Inspect.BitString", "inspect_bitstring", args],
+          ["my_module", "my_fun", 1],
+        ],
+      });
+    });
+
+    it("raises FunctionClauseError for options that are another map with a limit", () => {
+      const opts = Type.map([[Type.atom("limit"), Type.integer(1)]]);
+      const args = [Type.bitstring("<<"), Type.atom("binary"), opts];
+
+      assertTermRefused(
+        "Inspect.BitString",
+        inspect,
+        [Type.bitstring([1, 0, 1]), opts],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", args],
+            ["Inspect.BitString", "inspect_bitstring", 2],
+          ],
+        },
+      );
+    });
+
+    it("raises FunctionClauseError with the bits left for an %Inspect.Opts{} without a base", () => {
+      const opts = Erlang_Maps["remove/2"](
+        Type.atom("base"),
+        inspectOptsFixture(),
+      );
+
       assertBoxedError(
-        () => inspect(...args),
+        () => inspect(Type.bitstring([1, 0, 1]), opts),
         "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.BitString.inspect/2", args),
+        buildFunctionClauseErrorMsg("Inspect.Integer.inspect/2", [
+          Type.integer(5),
+          opts,
+        ]),
       );
     });
 

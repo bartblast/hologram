@@ -9,6 +9,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErrorHandlerTest do
 
   @moduletag :consistency
 
+  defmodule OwnHandler do
+    @spec undefined_function(module, atom, list) :: atom
+    def undefined_function(_module, _name, _args), do: :asked
+  end
+
   defmodule WithHandler do
     # credo:disable-for-next-line Credo.Check.Readability.Specs
     def unquote(:"$handle_undefined_function")(name, args), do: {:handled, name, args}
@@ -118,6 +123,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErrorHandlerTest do
       assert_error ArgumentError, ~r/1st argument: not a list/, fn ->
         :error_handler.undefined_function(WithoutHandler, :my_fun, wrap_term([1 | 1]))
       end
+    end
+
+    test "doesn't ask the process's own error handler" do
+      result =
+        fn ->
+          Process.flag(:error_handler, OwnHandler)
+
+          # The process's own handler is the one that the VM calls.
+          # credo:disable-for-next-line Credo.Check.Refactor.Apply
+          assert apply(WithoutHandler, :missing, [1]) == :asked
+
+          try do
+            :error_handler.undefined_function(WithoutHandler, :missing, [1])
+          catch
+            kind, reason ->
+              [frame | _rest] = __STACKTRACE__
+              {kind, reason, frame}
+          end
+        end
+        |> Task.async()
+        |> Task.await()
+
+      assert result == {:error, :undef, {WithoutHandler, :missing, [1], []}}
     end
   end
 

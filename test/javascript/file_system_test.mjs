@@ -5,6 +5,7 @@ import {gunzipSync} from "node:zlib";
 
 import {
   assert,
+  callFromAnotherTab,
   defineRuntimeGlobals,
   droppedFile,
   droppedFolder,
@@ -14,6 +15,7 @@ import {
 import Bitstring from "../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../assets/js/erts.mjs";
+import FileLocks from "../../assets/js/file_locks.mjs";
 import FileSystem from "../../assets/js/file_system.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -105,6 +107,7 @@ describe("FileSystem", () => {
 
   beforeEach(() => {
     originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
+    FileLocks.pending = new Set();
     opfs = installOpfs();
     originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
 
@@ -126,6 +129,7 @@ describe("FileSystem", () => {
   afterEach(() => {
     DroppedFileRegistry.entries = new Map();
     ERTS.workingDirectory = FILES;
+    ERTS.workingDirectoryChangeHook = null;
 
     if (originalStorage) {
       Object.defineProperty(navigator, "storage", originalStorage);
@@ -1102,7 +1106,9 @@ describe("FileSystem", () => {
           it(`${label}, ${path}`, async () => {
             afterCall(isPicked(path), async () => {
               leave();
-              await write(path, "-other", {append: true});
+              await callFromAnotherTab(() =>
+                write(path, "-other", {append: true}),
+              );
             });
 
             assert.deepStrictEqual(
@@ -1122,7 +1128,9 @@ describe("FileSystem", () => {
     it("an append isn't run again when it was lost after the call of close()", async () => {
       afterCall(calls("close"), async () => {
         leave();
-        await write("a.txt", "-other", {append: true});
+        await callFromAnotherTab(() =>
+          write("a.txt", "-other", {append: true}),
+        );
       });
 
       assert.deepStrictEqual(
@@ -1133,10 +1141,28 @@ describe("FileSystem", () => {
       assert.equal((await tree())["a.txt"], "a-own-other");
     });
 
+    it("an append to a file in a folder runs again, and keeps the one of another tab", async () => {
+      afterCall(calls("createWritable"), async () => {
+        leave();
+        await callFromAnotherTab(() =>
+          write("dir/b.txt", "-other", {append: true}),
+        );
+      });
+
+      assert.deepStrictEqual(
+        await write("dir/b.txt", "-own", {append: true}),
+        ok(Type.nil()),
+      );
+
+      assert.equal((await tree()).dir["b.txt"], "bb-other-own");
+    });
+
     it("is noticed without a pagehide event", async () => {
       afterCall(calls("createWritable"), async () => {
         opfs.dropLocks();
-        await write("a.txt", "-other", {append: true});
+        await callFromAnotherTab(() =>
+          write("a.txt", "-other", {append: true}),
+        );
       });
 
       assert.deepStrictEqual(
@@ -1251,16 +1277,19 @@ describe("FileSystem", () => {
       it(`a request that waits is made again, ${label}`, async () => {
         const {promise, resolve: release} = Promise.withResolvers();
 
-        const holding = navigator.locks
-          .request("hologram_files", () => promise)
-          .catch(() => {});
+        // Another tab has the lock of each file.
+        const holding = Promise.all(
+          ["hologram_files/A.TXT", "hologram_files/NEW.TXT"].map((name) =>
+            navigator.locks.request(name, () => promise).catch(() => {}),
+          ),
+        );
 
         const results = [
           write("new.txt", "new"),
           FileSystem.deleteFile("a.txt"),
         ];
 
-        // Time for the holder to get the lock.
+        // Time for the holders to get the locks.
         await new Promise((resolve) => setTimeout(resolve));
         lose();
         release();
@@ -1296,7 +1325,7 @@ describe("FileSystem", () => {
       it("a file that another tab filled in the meantime", async () => {
         afterCall(makes("new.txt"), async () => {
           leave();
-          await write("new.txt", "other");
+          await callFromAnotherTab(() => write("new.txt", "other"));
         });
 
         assert.deepStrictEqual(await writeExclusive(), error("eexist"));
@@ -1306,8 +1335,8 @@ describe("FileSystem", () => {
       it("a file that another tab replaced with a directory in the meantime", async () => {
         afterCall(makes("new.txt"), async () => {
           leave();
-          await FileSystem.deleteFile("new.txt");
-          await FileSystem.makeDirectory("new.txt");
+          await callFromAnotherTab(() => FileSystem.deleteFile("new.txt"));
+          await callFromAnotherTab(() => FileSystem.makeDirectory("new.txt"));
         });
 
         assert.deepStrictEqual(await writeExclusive(), error("eexist"));
@@ -1317,7 +1346,7 @@ describe("FileSystem", () => {
       it("an empty file that another tab made before the first run did", async () => {
         afterCall(looksUp("new.txt"), async () => {
           leave();
-          await write("new.txt", "");
+          await callFromAnotherTab(() => write("new.txt", ""));
         });
 
         assert.deepStrictEqual(await writeExclusive(), error("eexist"));
@@ -1330,7 +1359,7 @@ describe("FileSystem", () => {
       const loseBefore = (change) =>
         afterCall(makes("hologram_files"), async () => {
           leave();
-          await change();
+          await callFromAnotherTab(change);
         });
 
       it("an exclusive write finds the empty file of another tab", async () => {
@@ -1378,7 +1407,7 @@ describe("FileSystem", () => {
       it("after the loss leaves the file that another tab filled", async () => {
         afterCall(makes("new.txt"), async () => {
           leave();
-          await write("new.txt", "other");
+          await callFromAnotherTab(() => write("new.txt", "other"));
           failWrites();
         });
 
@@ -1395,7 +1424,7 @@ describe("FileSystem", () => {
         afterCall(calls("removeEntry"), async () => {
           leave();
           setStorage(storage);
-          await write("new.txt", "");
+          await callFromAnotherTab(() => write("new.txt", ""));
         });
 
         assert.deepStrictEqual(
@@ -1414,7 +1443,7 @@ describe("FileSystem", () => {
         afterCall(calls("write"), async () => {
           leave();
           setStorage(storage);
-          await write("new.txt", "other");
+          await callFromAnotherTab(() => write("new.txt", "other"));
         });
 
         assert.deepStrictEqual(
@@ -1430,8 +1459,8 @@ describe("FileSystem", () => {
       it("runs again when it was lost before the file was removed", async () => {
         afterCall(looksUp("a.txt"), async () => {
           leave();
-          await FileSystem.deleteFile("a.txt");
-          await FileSystem.makeDirectory("a.txt");
+          await callFromAnotherTab(() => FileSystem.deleteFile("a.txt"));
+          await callFromAnotherTab(() => FileSystem.makeDirectory("a.txt"));
         });
 
         assert.deepStrictEqual(
@@ -1445,7 +1474,7 @@ describe("FileSystem", () => {
       it("isn't run again when it was lost after that", async () => {
         afterCall(calls("removeEntry"), async () => {
           leave();
-          await write("a.txt", "other");
+          await callFromAnotherTab(() => write("a.txt", "other"));
         });
 
         assert.deepStrictEqual(
@@ -1463,8 +1492,8 @@ describe("FileSystem", () => {
       it("runs again when it was lost before the directory was removed", async () => {
         afterCall(calls("keys"), async () => {
           leave();
-          await FileSystem.deleteDirectory("empty");
-          await write("empty", "other");
+          await callFromAnotherTab(() => FileSystem.deleteDirectory("empty"));
+          await callFromAnotherTab(() => write("empty", "other"));
         });
 
         assert.deepStrictEqual(
@@ -1491,7 +1520,7 @@ describe("FileSystem", () => {
       it("runs again when it was lost before the directory was made", async () => {
         afterCall(looksUp("new"), async () => {
           leave();
-          await FileSystem.makeDirectory("new");
+          await callFromAnotherTab(() => FileSystem.makeDirectory("new"));
         });
 
         assert.deepStrictEqual(
@@ -1536,7 +1565,7 @@ describe("FileSystem", () => {
         (method) => method === "getFile" && ++fileCount === 2,
         async () => {
           leave();
-          await write("a.txt", "other");
+          await callFromAnotherTab(() => write("a.txt", "other"));
         },
       );
 
@@ -2036,7 +2065,7 @@ describe("FileSystem", () => {
       it("looks up an empty file twice, without the lock", async () => {
         const calls = emptyFirstFile(() => files().set("a.txt", ""));
 
-        await navigator.locks.request("hologram_files", async () => {
+        await navigator.locks.request("hologram_files/A.TXT", async () => {
           const [, info] = Type.tupleToArray(await FileSystem.info("a.txt"));
 
           assert.deepStrictEqual(Type.tupleGet(info, 1), Type.integer(0));
@@ -2091,6 +2120,318 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(result, error("enotdir"));
     });
+  });
+
+  describe("locks", () => {
+    const files = () => opfs.files.get("hologram_files");
+    const inThisTab = (call) => call();
+
+    const tabs = [
+      ["in one tab", inThisTab],
+      ["in two tabs", callFromAnotherTab],
+    ];
+
+    const write = (path, text = "new") =>
+      FileSystem.writeFile(path, new TextEncoder().encode(text));
+
+    // Time for the operations to get as far as they can.
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+    const holdCommits = () => {
+      const entries = files();
+
+      opfs = installOpfs({holdCommits: true});
+      opfs.files.set("hologram_files", entries);
+    };
+
+    const heldNames = () => opfs.heldCommits.map(({name}) => name).sort();
+
+    const commitAll = () =>
+      opfs.heldCommits.splice(0).forEach((commit) => commit.succeed());
+
+    // Gives the requests for locks that are made from now on, as names and modes.
+    const spyOnLocks = () => {
+      const {locks} = navigator;
+      const requests = [];
+
+      setLocks({
+        request: (name, options, callback) => {
+          requests.push([name, options.mode]);
+
+          return locks.request(name, options, callback);
+        },
+      });
+
+      return requests;
+    };
+
+    for (const [label, paths] of [
+      ["in the app's folder", ["new.txt", "other.txt"]],
+      ["in one folder", ["dir/new.txt", "dir/other.txt"]],
+      ["in two folders", ["dir/new.txt", "dir/sub/other.txt"]],
+    ]) {
+      it(`writes two files ${label} at the same time`, async () => {
+        holdCommits();
+
+        const results = paths.map((path) => write(path));
+        await settle();
+
+        assert.deepStrictEqual(heldNames(), ["new.txt", "other.txt"]);
+
+        commitAll();
+
+        assert.deepStrictEqual(await Promise.all(results), [
+          ok(Type.nil()),
+          ok(Type.nil()),
+        ]);
+      });
+    }
+
+    it("a write doesn't wait for another tab that changes another file", async () => {
+      const {promise, resolve: release} = Promise.withResolvers();
+
+      const otherTab = navigator.locks.request(
+        "hologram_files/OTHER.TXT",
+        () => promise,
+      );
+
+      assert.deepStrictEqual(await write("new.txt"), ok(Type.nil()));
+
+      release();
+      await otherTab;
+    });
+
+    for (const [label, callSecond] of tabs) {
+      it(`deleting a folder waits for a write inside it, ${label}`, async () => {
+        files().set("empty", new Map());
+        holdCommits();
+
+        const writing = write("empty/new.txt");
+        await settle();
+
+        let isDeletingDone = false;
+
+        const deleting = callSecond(() =>
+          FileSystem.deleteDirectory("empty"),
+        ).finally(() => {
+          isDeletingDone = true;
+        });
+
+        await settle();
+
+        assert.isFalse(isDeletingDone);
+
+        commitAll();
+
+        assert.deepStrictEqual(await writing, ok(Type.nil()));
+        assert.deepStrictEqual(await deleting, error("eexist"));
+      });
+
+      it(`a write waits for deleting the folder it's in, ${label}`, async () => {
+        files().set("empty", new Map());
+        holdCommits();
+
+        const {promise, resolve: release} = Promise.withResolvers();
+        const {storage} = navigator;
+
+        setStorage({
+          getDirectory: async () => {
+            const root = await storage.getDirectory();
+            const directory = await root.getDirectoryHandle("hologram_files");
+
+            const removeEntry = async (name) => {
+              await promise;
+
+              return directory.removeEntry(name);
+            };
+
+            return {
+              getDirectoryHandle: async () => ({...directory, removeEntry}),
+            };
+          },
+        });
+
+        const deleting = FileSystem.deleteDirectory("empty");
+        await settle();
+
+        const writing = callSecond(() => write("empty/new.txt"));
+        await settle();
+
+        assert.deepStrictEqual(heldNames(), []);
+
+        release();
+
+        assert.deepStrictEqual(await deleting, ok(Type.nil()));
+        assert.deepStrictEqual(await writing, error("enoent"));
+      });
+
+      it(`making a folder that is there doesn't wait for a write inside it, ${label}`, async () => {
+        holdCommits();
+
+        const writing = write("dir/new.txt");
+        await settle();
+
+        assert.deepStrictEqual(
+          await callSecond(() => FileSystem.makeDirectory("dir")),
+          error("eexist"),
+        );
+
+        commitAll();
+        await writing;
+      });
+
+      it(`a write waits for one of the same name in another case, ${label}`, async () => {
+        holdCommits();
+
+        const first = write("a.txt");
+        await settle();
+
+        const second = callSecond(() => write("A.txt"));
+        await settle();
+
+        assert.deepStrictEqual(heldNames(), ["a.txt"]);
+
+        commitAll();
+        await first;
+        await settle();
+
+        assert.deepStrictEqual(heldNames(), ["A.txt"]);
+
+        commitAll();
+        await second;
+      });
+    }
+
+    it("making a folder that is there, called while a write inside it runs, doesn't hold up a later write", async () => {
+      holdCommits();
+
+      const first = write("dir/new.txt");
+      await settle();
+
+      const making = FileSystem.makeDirectory("dir");
+      const second = write("dir/other.txt");
+      await settle();
+
+      assert.deepStrictEqual(heldNames(), ["new.txt", "other.txt"]);
+
+      commitAll();
+      await Promise.all([first, making, second]);
+    });
+
+    for (const path of ["new/new.txt", "new/../new.txt"]) {
+      it(`a write of ${path} right after making the folder works`, async () => {
+        assert.deepStrictEqual(
+          await Promise.all([FileSystem.makeDirectory("new"), write(path)]),
+          [ok(Type.nil()), ok(Type.nil())],
+        );
+      });
+    }
+
+    it("a read of an empty file doesn't wait for a write of another one", async () => {
+      files().set("empty.txt", "");
+      holdCommits();
+
+      const writing = write("new.txt");
+      await settle();
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile("empty.txt"),
+        ok(Bitstring.fromBytes(new Uint8Array())),
+      );
+
+      commitAll();
+      await writing;
+    });
+
+    it("a read that needs the locks shares the folders above the file", async () => {
+      files().get("dir").get("sub").set("c.txt", "");
+
+      const requests = spyOnLocks();
+      await FileSystem.readFile("dir/sub/c.txt");
+
+      assert.deepStrictEqual(requests, [
+        ["hologram_files/DIR", "shared"],
+        ["hologram_files/DIR/SUB", "shared"],
+        ["hologram_files/DIR/SUB/C.TXT", "shared"],
+      ]);
+    });
+
+    it("making a folder shares it, and has a lock of its own", async () => {
+      const requests = spyOnLocks();
+      await FileSystem.makeDirectory("dir/new");
+
+      assert.deepStrictEqual(requests, [
+        ["hologram_files/DIR", "shared"],
+        ["hologram_files/DIR/NEW", "shared"],
+        ["hologram_files/DIR/NEW/", "exclusive"],
+      ]);
+    });
+
+    const A = ["hologram_files/A.TXT", "exclusive"];
+    const B = ["hologram_files/DIR/B.TXT", "exclusive"];
+    const DIR = ["hologram_files/DIR", "shared"];
+    const SUB = ["hologram_files/DIR/SUB", "shared"];
+
+    for (const [path, workingDirectory, expected] of [
+      ["a.txt", FILES, [A]],
+      ["./a.txt", FILES, [A]],
+      [".//a.txt", FILES, [A]],
+      [`//$hologram/../$hologram/./files/a.txt`, "/", [A]],
+      [`/../..${FILES}/a.txt`, FILES, [A]],
+      ["../files/a.txt", FILES, [A]],
+      ["dir/../a.txt", FILES, [A, DIR]],
+      ["dir/sub/../../a.txt", FILES, [A, DIR, SUB]],
+      ["../a.txt", `${FILES}/dir`, [A, DIR]],
+      ["dir//b.txt", FILES, [DIR, B]],
+      ["b.txt", `${FILES}/dir`, [DIR, B]],
+      ["files/dir/b.txt", "/$hologram", [DIR, B]],
+    ]) {
+      it(`a write of ${path} in ${workingDirectory} takes the locks of the file it leads to`, async () => {
+        ERTS.workingDirectory = workingDirectory;
+
+        const requests = spyOnLocks();
+
+        assert.deepStrictEqual(await write(path), ok(Type.nil()));
+        assert.deepStrictEqual(requests, expected);
+      });
+    }
+
+    it("a write of new/.. right after making the folder gives eisdir", async () => {
+      assert.deepStrictEqual(
+        await Promise.all([FileSystem.makeDirectory("new"), write("new/..")]),
+        [ok(Type.nil()), error("eisdir")],
+      );
+    });
+
+    for (const [path, writeReason, makeReason, deleteReason, expected = []] of [
+      ["/", "eisdir", "eexist", "ebusy"],
+      ["/new", "eacces", "eacces", "enoent"],
+      ["/$hologram", "eisdir", "eexist", "erofs"],
+      ["/$hologram/new", "erofs", "erofs", "erofs"],
+      [FILES, "eisdir", "eexist", "erofs"],
+      [".", "eisdir", "eexist", "einval"],
+      ["dir/..", "eisdir", "eexist", "einval", [DIR, DIR, DIR]],
+      ["dir/../../new", "erofs", "erofs", "erofs", [DIR, DIR, DIR]],
+      [`${DROPS}/new`, "erofs", "erofs", "erofs"],
+    ]) {
+      it(`a change of ${path} asks for ${expected.length > 0 ? "the locks of the folders it goes through" : "no lock"}`, async () => {
+        const requests = spyOnLocks();
+
+        assert.deepStrictEqual(
+          [
+            await write(path),
+            await FileSystem.makeDirectory(path),
+            await FileSystem.deleteDirectory(path),
+          ],
+          [writeReason, makeReason, deleteReason].map((reason) =>
+            error(reason),
+          ),
+        );
+
+        assert.deepStrictEqual(requests, expected);
+        assert.deepStrictEqual(await tree(), TREE);
+      });
+    }
   });
 
   describe("makeDirectory()", () => {
@@ -2337,9 +2678,12 @@ describe("FileSystem", () => {
       assert.deepStrictEqual(requests, []);
     });
 
-    it("doesn't wait for a change of another file", async () => {
+    it("an undisturbed file doesn't wait for a change of it that hasn't replaced it yet", async () => {
       const {promise, resolve: release} = Promise.withResolvers();
-      const otherTab = navigator.locks.request("hologram_files", () => promise);
+      const otherTab = navigator.locks.request(
+        "hologram_files/A.TXT",
+        () => promise,
+      );
 
       assert.deepStrictEqual(
         await FileSystem.readFile("a.txt"),
@@ -2384,7 +2728,7 @@ describe("FileSystem", () => {
               assert.equal(reads.count, 2);
 
               assert.deepStrictEqual(requests, [
-                ["hologram_files", {mode: "shared"}],
+                ["hologram_files/A.TXT", {mode: "shared"}],
               ]);
             });
           }
@@ -2447,7 +2791,7 @@ describe("FileSystem", () => {
 
           assert.deepStrictEqual(
             requests,
-            isLocked ? [["hologram_files", {mode: "shared"}]] : [],
+            isLocked ? [["hologram_files/A.TXT", {mode: "shared"}]] : [],
           );
         });
       }
@@ -2459,12 +2803,15 @@ describe("FileSystem", () => {
 
         const {promise, resolve: release} = Promise.withResolvers();
 
-        const otherTab = navigator.locks.request("hologram_files", async () => {
-          await promise;
-          put("longer", NOW);
-          await new Promise((resolve) => setTimeout(resolve, 5));
-          put("new", NOW);
-        });
+        const otherTab = navigator.locks.request(
+          "hologram_files/A.TXT",
+          async () => {
+            await promise;
+            put("longer", NOW);
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            put("new", NOW);
+          },
+        );
 
         const result = FileSystem.readFile("a.txt");
 
@@ -2551,7 +2898,7 @@ describe("FileSystem", () => {
       aroundFirstRead("before", () => {
         put("half", 2000);
 
-        otherTab = navigator.locks.request("hologram_files", async () => {
+        otherTab = navigator.locks.request("hologram_files/A.TXT", async () => {
           await promise;
           put("whole", 3000);
         });
@@ -2684,6 +3031,40 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(result, error("enotdir"));
       assert.equal(ERTS.workingDirectory, `${FILES}/dir`);
+    });
+
+    it("calls the hook with the new path before each change, and not after an error", async () => {
+      const calls = [];
+
+      ERTS.workingDirectoryChangeHook = (path) =>
+        calls.push([path, ERTS.workingDirectory]);
+
+      await FileSystem.setWorkingDirectory("dir/./sub/");
+      await FileSystem.setWorkingDirectory("missing");
+      await FileSystem.setWorkingDirectory("c.txt");
+      await FileSystem.setWorkingDirectory("..");
+
+      assert.deepStrictEqual(calls, [
+        [`${FILES}/dir/sub`, FILES],
+        [`${FILES}/dir`, `${FILES}/dir/sub`],
+      ]);
+    });
+
+    it("keeps the old one when the hook raises", async () => {
+      ERTS.workingDirectoryChangeHook = () => {
+        throw new Error("my_error");
+      };
+
+      let raised = null;
+
+      try {
+        await FileSystem.setWorkingDirectory("dir");
+      } catch (error) {
+        raised = error;
+      }
+
+      assert.equal(raised?.message, "my_error");
+      assert.equal(ERTS.workingDirectory, FILES);
     });
   });
 
@@ -2957,42 +3338,31 @@ describe("FileSystem", () => {
         await assertContent("new.txt", "second");
       });
 
-      it("starts a change only when the one before it is done", async () => {
+      it("starts a change only when the one before it of the same file is done", async () => {
         opfs = installOpfs({holdCommits: true});
 
-        const first = write("new.txt", "first");
-        const second = write("other.txt", "second");
+        const results = [write("new.txt", "first"), write("new.txt", "second")];
 
-        const settle = async (name) => {
+        for (const text of ["first", "second"]) {
           while (opfs.heldCommits.length === 0) {
             await new Promise((resolve) => setTimeout(resolve));
           }
 
           // Time for the other change to get here too, if it doesn't wait.
           await new Promise((resolve) => setTimeout(resolve, 10));
-
-          assert.deepStrictEqual(
-            opfs.heldCommits.map((commit) => commit.name),
-            [name],
-          );
+          assert.equal(opfs.heldCommits.length, 1);
 
           opfs.heldCommits.shift().succeed();
-        };
-
-        await settle("new.txt");
-        await settle("other.txt");
-
-        assert.deepStrictEqual(await Promise.all([first, second]), [
-          ok(Type.nil()),
-          ok(Type.nil()),
-        ]);
+          await results.shift();
+          assert.deepStrictEqual(await tree(), {"new.txt": text});
+        }
       });
 
       it("waits for a change of another tab", async () => {
         const {promise, resolve: release} = Promise.withResolvers();
 
         const otherTab = navigator.locks.request(
-          "hologram_files",
+          "hologram_files/NEW.TXT",
           () => promise,
         );
 
@@ -3009,7 +3379,10 @@ describe("FileSystem", () => {
       });
 
       it("runs a change after one that failed", async () => {
-        const results = await Promise.all([write("dir"), write("new.txt")]);
+        const results = await Promise.all([
+          write("new.txt/"),
+          write("new.txt"),
+        ]);
 
         assert.deepStrictEqual(results, [error("eisdir"), ok(Type.nil())]);
       });
@@ -3019,8 +3392,8 @@ describe("FileSystem", () => {
       ERTS.workingDirectory = `${FILES}/dir`;
 
       const first = write("new.txt", "first");
-      // This one waits for the lock.
-      const second = write("../new.txt", "second");
+      // It's the same file, so this one waits for the first.
+      const second = write("../dir/new.txt", "-second", {append: true});
 
       ERTS.workingDirectory = "/";
 
@@ -3029,8 +3402,7 @@ describe("FileSystem", () => {
         ok(Type.nil()),
       ]);
 
-      await assertContent(`${FILES}/dir/new.txt`, "first");
-      await assertContent(`${FILES}/new.txt`, "second");
+      await assertContent(`${FILES}/dir/new.txt`, "first-second");
     });
 
     describe("options", () => {

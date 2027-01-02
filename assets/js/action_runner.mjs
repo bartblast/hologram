@@ -7,6 +7,7 @@ import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
 import CallStack from "./erts/call_stack.mjs";
 import Client from "./client.mjs";
+import ComponentProcesses from "./component_processes.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import ERTS from "./erts.mjs";
 import Hologram from "./hologram.mjs";
@@ -23,8 +24,8 @@ import PerformanceTimer from "./performance_timer.mjs";
 import Renderer from "./renderer.mjs";
 import Type from "./type.mjs";
 
-// Walks the action queue (see ActionQueue), runs each action on it in a process of its own (see
-// Scheduler.start) and commits what each one returns: its component's struct, its batch, the render,
+// Walks the action queue (see ActionQueue), runs each action on it in its component's process (see
+// ComponentProcesses) and commits what each one returns: its component's struct, its batch, the render,
 // and the command, the action and the page it asks for next.
 export default class ActionRunner {
   // How many results have been held so far, which numbers them in the order they settled (see
@@ -93,6 +94,10 @@ export default class ActionRunner {
     const params = Erlang_Maps["get/2"](Type.atom("params"), action);
     const target = Erlang_Maps["get/2"](Type.atom("target"), action);
 
+    // Worked out before the action runs, since another page's components can be in the registry by the
+    // time an action that waits fails.
+    const hint = $.#swappedArgumentsHint(action);
+
     // getComponentModule() answers with plain null for a cid the registry does not hold, and null
     // reaching callNamedFunction faults on reading a module name off it - a raw TypeError naming
     // neither the cid nor the action, which UncaughtErrors.handle drops because it isn't boxed.
@@ -102,7 +107,6 @@ export default class ActionRunner {
     // a dispatch that outlived its own page - raised boxed, the way the error overlay reads it.
     if (!ComponentRegistry.isCidRegistered(target)) {
       const message = `invalid action target, there is no component with CID: ${Interpreter.inspect(target)}`;
-      const hint = $.#swappedArgumentsHint(action);
 
       Interpreter.raiseArgumentError(
         hint === null ? message : `${message}. ${hint}`,
@@ -134,6 +138,7 @@ export default class ActionRunner {
         args,
         context,
         batch,
+        target,
         epoch,
       );
     } catch (error) {
@@ -142,14 +147,7 @@ export default class ActionRunner {
       // did.
       Hologram.dataLayer?.discardBatch(batch);
 
-      // Both errors it's for come before the action can wait, so a promise never rejects with one.
-      if ($.#isUnhandledActionError(error, name)) {
-        const hint = $.#swappedArgumentsHint(action);
-
-        if (hint !== null) {
-          error.addNote(hint);
-        }
-      }
+      $.#addSwappedArgumentsHint(error, name, hint);
 
       throw error;
     }
@@ -170,6 +168,7 @@ export default class ActionRunner {
           ),
         (error) => {
           Hologram.dataLayer?.discardBatch(batch);
+          $.#addSwappedArgumentsHint(error, name, hint);
 
           throw error;
         },
@@ -448,6 +447,16 @@ export default class ActionRunner {
     );
   }
 
+  // Adds the hint, which swappedArgumentsHint() gave before the action ran, to the error the action
+  // failed with, when the error is that no action/3 handles the action. Such an error rejects a promise
+  // when the component's process was suspended, as the action then starts later, and when the action
+  // waited before it handed over to another module's action/3.
+  static #addSwappedArgumentsHint(error, name, hint) {
+    if (hint !== null && $.#isUnhandledActionError(error, name)) {
+      error.addNote(hint);
+    }
+  }
+
   // Applies the results held for the page on screen, in the order they settled, as on a page that
   // stays, while the page can run actions. Each belongs to the page now, so it's applied under the
   // page's epoch, and under the count of changes of the logged-in user its entry holds, which is
@@ -584,14 +593,16 @@ export default class ActionRunner {
     }
   }
 
-  // Calls the action's function in a process of its own. Returns its result, or a promise of it when
-  // the action waits. The batch is in the slot whenever the process runs, and out of it while the
-  // process waits, since other actions can run in full before it goes on. The end needs no slot: the
-  // action names its batch then.
+  // Calls the action's function in its component's process. Returns its result, or a promise of it when
+  // the action waits. The component's next action isn't run meanwhile (see AwaitingActions), so the
+  // process is never in the middle of another one. The batch is in the slot whenever the process runs,
+  // and out of it while the process waits, since other actions can run in full before it goes on. The
+  // end needs no slot: the action names its batch then.
   //
-  // The process works for the action's page and the user of now, which run() has just checked the
-  // action is for. The count the action was stamped with can be an older one (see PageUser.isCurrent).
-  static #callAction(componentModule, args, context, batch, epoch) {
+  // During the action the process works for the action's page and the user of now, which run() has just
+  // checked the action is for. The count the action was stamped with can be an older one (see
+  // PageUser.isCurrent).
+  static #callAction(componentModule, args, context, batch, target, epoch) {
     const actionFun = Interpreter.namedFunction(
       componentModule,
       "action",
@@ -599,7 +610,9 @@ export default class ActionRunner {
       context,
     );
 
-    return ERTS.scheduler.start(actionFun, args, {
+    const process = ComponentProcesses.take(epoch, target, componentModule);
+
+    return ERTS.scheduler.runIn(process, actionFun, args, {
       origin: PageUser.originOf(epoch),
       switchIn: () => Hologram.dataLayer?.resumeBatch(batch),
       switchOut: () => Hologram.dataLayer?.suspendBatch(),

@@ -15,16 +15,18 @@ defmodule Hologram.FrameworkTest do
   # The call graph takes seconds to build, and far longer on a busy machine, so every build is here:
   # a test's setup and body share its 60 s limit, while setup_all has none.
   setup_all do
+    erlang_js_dir_with_removed_ports =
+      copy_erlang_js_dir_without_ports(
+        "with_removed_ports",
+        erlang: [binary_to_atom: 2, binary_part: 3]
+      )
+
     [
       client_runtime_status: client_runtime_status(@erlang_js_dir),
       erlang_funs_availability: erlang_funs_availability(@erlang_js_dir),
       erlang_funs_availability_with_removed_ports:
-        erlang_funs_availability(
-          copy_erlang_js_dir_without_ports(
-            "with_removed_ports",
-            erlang: [binary_to_atom: 2, binary_part: 3]
-          )
-        ),
+        erlang_funs_availability(erlang_js_dir_with_removed_ports),
+      erlang_js_dir_with_removed_ports: erlang_js_dir_with_removed_ports,
       stdlib_call_graph: build_stdlib_call_graph(),
       stdlib_deps: elixir_stdlib_erlang_deps(),
       stdlib_refused_deps: elixir_stdlib_refused_deps()
@@ -168,9 +170,6 @@ defmodule Hologram.FrameworkTest do
 
       assert status.erlang_funs_info[{:elixir_aliases, :concat, 1}].method == :auto
       assert status.erlang_funs_info[{:lists, :keyfind, 3}].method == :manual
-
-      assert %{method: :manual, status: :todo} =
-               status.erlang_funs_info[{:erlang, :processes, 0}]
     end
 
     test "returns the warnings about the labels", %{client_runtime_status: {_status, warnings}} do
@@ -1400,12 +1399,13 @@ defmodule Hologram.FrameworkTest do
     end
 
     test "returns :manual for a function neither ported by hand nor compiled", %{
-      erlang_funs_availability: availability
+      erlang_funs_availability_with_removed_ports: availability,
+      erlang_js_dir_with_removed_ports: erlang_js_dir
     } do
-      mfa = {:erlang, :processes, 0}
+      mfa = {:erlang, :binary_to_atom, 2}
 
       assert availability[mfa] == :missing
-      assert erlang_funs_methods([mfa], @erlang_js_dir) == %{mfa => :manual}
+      assert erlang_funs_methods([mfa], erlang_js_dir) == %{mfa => :manual}
     end
 
     test "returns the method of each function of the same and of different modules" do

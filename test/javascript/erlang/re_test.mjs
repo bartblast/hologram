@@ -376,7 +376,7 @@ describe("Erlang_Re", () => {
       assertOkResult(result, 0, 0, 0);
     });
 
-    // Client-only mechanics, no Elixir consistency test counterpart
+    // Client-only: the test looks into the client's pattern registry.
     it("stores the compiled pattern in the registry", () => {
       const result = compileWithOpts(Type.bitstring("ab"), []);
       const ref = assertOkResult(result, 0, 0, 0);
@@ -384,7 +384,7 @@ describe("Erlang_Re", () => {
       assert.isNotNull(ERTS.regexPatternRegistry.get(ref));
     });
 
-    // Client-only mechanics, no Elixir consistency test counterpart
+    // Client-only: the test looks into the client's pattern registry.
     it("releases the compiled patterns that are no longer in memory", async () => {
       ERTS.regexPatternRegistry.clear();
       const heldPattern = compilePattern("a(b)");
@@ -1319,6 +1319,8 @@ describe("Erlang_Re", () => {
       }
     });
 
+    // Client-only: the client compiles the exported source again, while the server imports the
+    // blobs.
     describe("client-only behaviour", () => {
       const assertNotExported = (exported) =>
         assertBoxedError(
@@ -1717,7 +1719,8 @@ describe("Erlang_Re", () => {
     });
   });
 
-  // The engine's script sets it, so a page whose script isn't in has none.
+  // Client-only: the server always has the regex engine. Here the engine's script sets it, so a
+  // page whose script isn't in has none.
   describe("with no regex engine loaded", () => {
     const ref = Type.reference(
       ERTS.nodeTable.CLIENT_NODE,
@@ -1845,6 +1848,7 @@ describe("Erlang_Re", () => {
     });
   });
 
+  // Client-only: the server always has the regex compiler.
   describe("without the regex compiler loaded", () => {
     let originalCompiler;
 
@@ -8158,6 +8162,38 @@ describe("Erlang_Re", () => {
       ]);
     });
 
+    const runForBinaries = (subject, pattern) =>
+      Type.listItems(
+        Type.tupleGet(
+          run(subject, Type.bitstring(pattern), [
+            captureOption(Type.atom("all"), "binary"),
+          ]),
+          1,
+        ),
+      );
+
+    it("returns the whole binary for a capture of a whole iolist subject in byte mode", () => {
+      const subject = Type.list([
+        Bitstring.fromBytes([97]),
+        Bitstring.fromBytes([233, 98]),
+      ]);
+
+      const [fullMatch] = runForBinaries(subject, ".+");
+
+      assert.deepEqual(fullMatch, Bitstring.fromBytes([97, 233, 98]));
+    });
+
+    it("returns new binaries for captures that only touch one end of the subject in byte mode", () => {
+      const subject = Bitstring.fromBytes([97, 98, 99]);
+      const [prefix] = runForBinaries(subject, "ab");
+      const [suffix] = runForBinaries(subject, "bc");
+
+      assert.deepEqual(prefix, Bitstring.fromBytes([97, 98]));
+      assert.deepEqual(suffix, Bitstring.fromBytes([98, 99]));
+    });
+
+    // Client-only: the server's process exits on some of these patterns, copies a capture of the whole
+    // subject, and runs the patterns with the parts that the client's engine lacks.
     describe("client-only behaviour", () => {
       // The server's process exits here, which a consistency test can't catch
       it("raises when a match ends before its start", () => {
@@ -8183,16 +8219,6 @@ describe("Erlang_Re", () => {
         );
       });
 
-      const runForBinaries = (subject, pattern) =>
-        Type.listItems(
-          Type.tupleGet(
-            run(subject, Type.bitstring(pattern), [
-              captureOption(Type.atom("all"), "binary"),
-            ]),
-            1,
-          ),
-        );
-
       it("returns the subject itself for a capture of the whole subject in byte mode", () => {
         const subject = Bitstring.fromBytes([97, 233, 98]);
         const [fullMatch, group] = runForBinaries(subject, "a(.+)");
@@ -8207,26 +8233,6 @@ describe("Erlang_Re", () => {
         const [fullMatch] = runForBinaries(subject, "");
 
         assert.strictEqual(fullMatch, subject);
-      });
-
-      it("returns the whole binary for a capture of a whole iolist subject in byte mode", () => {
-        const subject = Type.list([
-          Bitstring.fromBytes([97]),
-          Bitstring.fromBytes([233, 98]),
-        ]);
-
-        const [fullMatch] = runForBinaries(subject, ".+");
-
-        assert.deepEqual(fullMatch, Bitstring.fromBytes([97, 233, 98]));
-      });
-
-      it("returns new binaries for captures that only touch one end of the subject in byte mode", () => {
-        const subject = Bitstring.fromBytes([97, 98, 99]);
-        const [prefix] = runForBinaries(subject, "ab");
-        const [suffix] = runForBinaries(subject, "bc");
-
-        assert.deepEqual(prefix, Bitstring.fromBytes([97, 98]));
-        assert.deepEqual(suffix, Bitstring.fromBytes([98, 99]));
       });
 
       // The server runs these patterns

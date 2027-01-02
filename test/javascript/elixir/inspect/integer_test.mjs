@@ -6,7 +6,6 @@ import {
   assertTermRefused,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
-  buildKeyErrorMsg,
   defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
@@ -19,8 +18,11 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/integer_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_Integer", () => {
   describe("inspect/2", () => {
@@ -59,13 +61,13 @@ describe("Elixir_Inspect_Integer", () => {
       );
     });
 
-    it("raises KeyError for an %Inspect.Opts{} without its fields", () => {
-      const opts = Type.struct("Inspect.Opts", []);
+    it("raises FunctionClauseError for an %Inspect.Opts{} without its fields", () => {
+      const args = [Type.integer(255), Type.struct("Inspect.Opts", [])];
 
       assertBoxedError(
-        () => inspect(Type.integer(255), opts),
-        "KeyError",
-        buildKeyErrorMsg(Type.atom("base"), opts),
+        () => inspect(...args),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg("Inspect.Integer.inspect/2", args),
       );
     });
 
@@ -87,6 +89,7 @@ describe("Elixir_Inspect_Integer", () => {
       }
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses a query term with its struct in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         assertTermRefused(
@@ -105,6 +108,7 @@ describe("Elixir_Inspect_Integer", () => {
       });
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses wrong options with the structs of query terms in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         for (const [args, boxedArgs] of [

@@ -278,6 +278,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
         do: struct!(Inspect.Opts, opts ++ @sorted_maps)
   end
 
+  # %Inspect.Opts{} structs that lack one field each, and one that lacks them all.
+  defp incomplete_opts(opts \\ []) do
+    opts = struct!(Inspect.Opts, opts ++ @sorted_maps)
+    fields = Map.keys(opts) -- [:__struct__]
+
+    [%{__struct__: Inspect.Opts} | Enum.map(fields, &Map.delete(opts, &1))]
+  end
+
   defp lists do
     [
       [],
@@ -459,6 +467,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     ]
   end
 
+  # The implementations, each with terms it prints in different ways and terms of another type.
+  defp terms_of_each_impl do
+    built_in_terms = terms_of_each_type() ++ bitstrings() ++ lists() ++ nested_terms()
+
+    for({impl, _wrong_term} <- built_in_impls(), do: {impl, built_in_terms}) ++
+      [{Inspect.Hologram.Query, queries()}, {Inspect.Regex, regexes()}]
+  end
+
   # Without pids, ports and references (see built_in_terms/0).
   defp terms_of_each_type do
     [
@@ -478,6 +494,22 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
   end
 
   defp terms, do: scalars() ++ bitstrings() ++ lists() ++ ranges() ++ nested_terms()
+
+  # Options that aren't an %Inspect.Opts{}, some of them with the fields of one.
+  defp wrong_opts do
+    [
+      nil,
+      [],
+      :a,
+      1,
+      %{},
+      %{limit: 0},
+      %{limit: 1},
+      %{custom_options: []},
+      %{__struct__: Foo},
+      Map.from_struct(%Inspect.Opts{})
+    ]
+  end
 
   test "no options", context do
     long_texts = [String.duplicate("a", 4_096), String.duplicate("a", 5_000)]
@@ -675,11 +707,21 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     )
   end
 
-  # Without terms that aren't structs, which Elixir 1.20 takes for native records.
+  # Elixir 1.19 refuses these terms, and the client prints them on each version.
+  @tag skip: Version.match?(System.version(), "< 1.20.0")
+  test "the implementation of structs that have none with terms that aren't structs", context do
+    calls =
+      for term <- terms_of_each_type() ++ bitstrings() ++ lists() ++ [{}, {[a: 1], "b"}, %{}],
+          opts <- [nil, [], :a, %{limit: 1}, %Inspect.Opts{}, %Inspect.Opts{limit: 0}],
+          do: [Inspect.Any, term, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
   test "the implementation of structs that have none", context do
     calls =
       for term <- [%Module8{}, 1..2, ~D[2026-01-02], %RuntimeError{} | queries()],
-          opts <- [nil, [], %{limit: 1}, %Query{entity: Foo} | impl_opts()],
+          opts <- [%Query{entity: Foo} | wrong_opts()] ++ impl_opts(),
           do: [Inspect.Any, term, opts]
 
     assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
@@ -841,11 +883,55 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     assert_calls_run_like_beam(%{{:twice, 3} => calls}, context)
   end
 
-  test "options that aren't an %Inspect.Opts{}", context do
-    wrong_opts = [nil, [], %{limit: 1}, %{__struct__: Foo}]
+  test "the implementations with options that aren't an %Inspect.Opts{}", context do
+    calls =
+      for {impl, terms} <- terms_of_each_impl(),
+          term <- terms,
+          opts <- wrong_opts(),
+          do: [impl, term, opts]
 
-    doc_calls = for term <- [1, "a", [1]], opts <- wrong_opts, do: [term, opts]
-    impl_calls = for opts <- wrong_opts, do: [1, opts]
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "the implementations with an %Inspect.Opts{} without a field", context do
+    calls =
+      for {impl, terms} <- terms_of_each_impl(),
+          term <- terms,
+          opts <- incomplete_opts(),
+          do: [impl, term, opts]
+
+    assert_calls_run_like_beam(%{{:impl, 3} => calls}, context)
+  end
+
+  test "Inspect.Algebra.to_doc/2 and to_doc_with_opts/2 with an %Inspect.Opts{} without a field",
+       context do
+    calls =
+      for term <- [
+            1,
+            "a",
+            <<1::3>>,
+            :a,
+            1.5,
+            [1],
+            [a: 1],
+            {1},
+            %{a: 1},
+            1..2,
+            struct!(Regex, opts: [], source: "a")
+          ],
+          opts <- incomplete_opts() ++ incomplete_opts(syntax_colors: [number: :pink]),
+          opts <- [opts, Map.delete(opts, :safe)],
+          do: [term, opts]
+
+    assert_calls_run_like_beam(
+      %{{:to_doc, 2} => calls, {:to_doc_with_opts, 2} => calls},
+      context
+    )
+  end
+
+  test "options that aren't an %Inspect.Opts{}", context do
+    doc_calls = for term <- [1, "a", [1]], opts <- wrong_opts(), do: [term, opts]
+    impl_calls = for opts <- wrong_opts(), do: [1, opts]
 
     assert_calls_run_like_beam(
       %{

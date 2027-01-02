@@ -1079,6 +1079,11 @@ jobs:
           mix holo.check.test_file_names test/conformance
           mix holo.check.test_file_names test/elixir
 
+      # Step: Check that each lib consistency test has a twin on the other side or a mark that says why
+      # it can't have one.
+      - name: Check lib consistency tests are paired
+        run: mix holo.check.consistency_tests
+
       # Step: Run lib JavaScript static code analysis with ESLint.
       - name: Run lib JavaScript static code analysis with ESLint
         run: mix eslint
@@ -1109,16 +1114,16 @@ jobs:
       #
       # Each version is split across several runners, because all the suites together take too long
       # on one:
-      # - slow runs the slow suites that have ci_job: :slow in their test files. Mix deals files
-      #   out by name, not by how long they take, so without it the slow suites could land
-      #   together, and a new file could move them.
+      # - slow_1 and slow_2 run the slow suites that have ci_job: :slow_1 or ci_job: :slow_2 in
+      #   their test files. Mix deals files out by name, not by how long they take, so without
+      #   them the slow suites could land together, and a new file could move them.
       # - bs_utf runs bs_utf_SUITE alone, because one of its cases goes through all the code
       #   points, which takes longer than any other whole job. That's why its limits are longer.
       # - 1, 2, 3 and 4 share the rest, dealt out by name.
       #
-      # When one of the numbered jobs gets too slow, give its slowest suite ci_job: :slow, or add
-      # a part when the slow job has no room left. The values of ci_job are in
-      # test/elixir/support/stdlib_case.ex, and each one needs a part here.
+      # When one of the numbered jobs gets too slow, give its slowest suite the ci_job of the
+      # slow job with the most room, or add a part when none has room left. The values of ci_job
+      # are in test/elixir/support/stdlib_case.ex, and each one needs a part here.
       #
       # Every version runs every part. The numbered parts must go from 1 to their --partitions
       # value: a missing one silently skips its files.
@@ -1129,8 +1134,12 @@ jobs:
           - elixir: "1.20.5"
             otp: "29.2"
         part:
-          - name: slow
-            test_args: --only stdlib:slow
+          - name: slow_1
+            test_args: --only stdlib:slow_1
+            step_minutes: 30
+            job_minutes: 35
+          - name: slow_2
+            test_args: --only stdlib:slow_2
             step_minutes: 30
             job_minutes: 35
           - name: bs_utf

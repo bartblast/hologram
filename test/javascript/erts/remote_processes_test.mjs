@@ -1,0 +1,4333 @@
+/* eslint-disable hologram/no-term-field-access -- the envelopes and processes, not terms */
+
+"use strict";
+
+import {
+  assert,
+  defineRuntimeGlobals,
+  sinon,
+  waitForEventLoop,
+} from "../support/helpers.mjs";
+
+import Deserializer from "../../../assets/js/deserializer.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
+import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
+import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
+import RemoteProcesses from "../../../assets/js/erts/remote_processes.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Serializer from "../../../assets/js/serializer.mjs";
+import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
+import Type from "../../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+describe("RemoteProcesses", () => {
+  const originalHandlers = Threads.handlers;
+  const originalWorkerPool = ERTS.workerPool;
+
+  const erlang = Type.atom("erlang");
+
+  let ports;
+
+  // The worker's ends of the channels of connectWorker(), by its slot.
+  let peerPorts;
+
+  // The lambda registry can't be emptied, so each test uses a module of its own.
+  let moduleCounter = 0;
+
+  const a = Type.atom("a");
+  const b = Type.atom("b");
+  const c = Type.atom("c");
+
+  // Counts the tests that have ended, so nothing polls on for one that timed out.
+  let endedTests = 0;
+
+  // Goes on with the faked timers of the timer tests too.
+  const waitUntil = async (condition) => {
+    const endedBefore = endedTests;
+
+    while (!condition()) {
+      if (endedTests !== endedBefore) {
+        throw new Error("the test has ended");
+      }
+
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+
+  const openChannel = () => {
+    const {port1, port2} = new MessageChannel();
+    ports.push(port1, port2);
+
+    return [port1, port2];
+  };
+
+  // Makes this thread the worker with the slot, with a root process that has that worker's PID.
+  const becomeWorker = (slot) => {
+    Scheduler.reset();
+    Threads.ownSlot = slot;
+  };
+
+  // Connects a slot of this thread with a started worker, and returns the envelopes the worker gets.
+  const connectWorker = (peerSlot, slot = 0) => {
+    const [port1, port2] = openChannel();
+    const received = [];
+    port2.onmessage = ({data}) => received.push(data);
+    peerPorts.set(peerSlot, port2);
+
+    Threads.slotStates.set(peerSlot, "ready");
+    Threads.connect(slot, peerSlot, port1);
+
+    return received;
+  };
+
+  // Makes the page stand in for the slot, so what is sent there comes back to this thread.
+  const adoptSlot = (slot) => {
+    const [port1, port2] = openChannel();
+
+    Threads.slotStates.set(slot, "adopted");
+    Threads.connect(0, slot, port1);
+    Threads.connect(slot, 0, port2);
+  };
+
+  const receive = async (received, count) => {
+    await waitUntil(() => received.length >= count);
+    return received;
+  };
+
+  const applyEntry = (name, ...args) => ({
+    type: "apply",
+    module: erlang,
+    name: Type.atom(name),
+    args: Type.list(args),
+  });
+
+  const entry = applyEntry("self");
+
+  // Sends the body to this thread as the worker with the slot.
+  const postFrom = (peerSlot, body, knownSpawns = []) =>
+    peerPorts.get(peerSlot).postMessage({
+      body: body,
+      clock: 0,
+      knows: {entries: [], spawns: knownSpawns},
+      now: 0,
+    });
+
+  // Returns once everything posted to this thread before has been handled.
+  const settle = async (slot, peerSlot) => {
+    const type = "settle";
+    let isSettled = false;
+
+    Threads.handlers[type] = () => {
+      isSettled = true;
+    };
+
+    Threads.post(peerSlot, {type: type}, slot);
+    await waitUntil(() => isSettled);
+  };
+
+  // Returns once everything that the worker with the slot posted before has been handled.
+  const settleFrom = async (peerSlot) => {
+    let isSettled = false;
+
+    Threads.handlers.settle = () => {
+      isSettled = true;
+    };
+
+    postFrom(peerSlot, {type: "settle"});
+    await waitUntil(() => isSettled);
+  };
+
+  // Returns the bodies of everything posted so far from the slot to the worker, whose envelopes are received.
+  const bodiesSoFar = async (received, peerSlot = 1, slot = 0) => {
+    const isMarker = ({body}) => body.type === "marker";
+
+    Threads.post(peerSlot, {type: "marker"}, slot);
+    await waitUntil(() => received.some(isMarker));
+    received.splice(received.findIndex(isMarker), 1);
+
+    return received.map(({body}) => body);
+  };
+
+  // The PID of a process that the slot has started itself. This thread knows nothing of it.
+  const remotePid = (slot, index = 3) =>
+    Scheduler.pidFor(ProcessNumber.encode(slot, slot, index));
+
+  // The PID of the root process of the worker with the slot.
+  const rootPidOf = (slot) => Scheduler.pidFor(ProcessNumber.ofRoot(slot));
+
+  // Calls fun with the slot as the acting one, and returns its result.
+  const actingFor = (slot, fun) => {
+    const stub = sinon.stub(Threads, "actingSlot").get(() => slot);
+
+    try {
+      return fun();
+    } finally {
+      stub.restore();
+    }
+  };
+
+  // A reference that the slot has made.
+  const referenceOf = (slot) => actingFor(slot, () => ERTS.uniqueReference());
+
+  // Starts a process of this thread that lives on the slot and waits after its first turn, in which it
+  // calls fun.
+  const startOn = (slot, fun = () => {}) => {
+    const process = actingFor(slot, () =>
+      Scheduler.spawn(() => {
+        fun();
+        return Scheduler.pause((stack) => stack.pop());
+      }, []),
+    );
+
+    Scheduler.run();
+
+    return process;
+  };
+
+  const kill = (process) =>
+    Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+  const bodyTypes = (envelopes) => envelopes.map(({body}) => body.type);
+
+  // Spawns a process with the slot picked for it, as the spawn functions do.
+  const spawnOn = (slot, describedEntry, opts) => {
+    Threads.nextSpawnSlot = slot;
+    return Scheduler.spawnDescribed(describedEntry, opts);
+  };
+
+  // Lets fun run as the code of the process, which startOn() has started. Returns what fun returns.
+  const runIn = (process, fun) => {
+    let result;
+
+    process.stack.push(() => Scheduler.pause((stack) => stack.pop()));
+
+    process.next = (stack) => {
+      result = fun();
+      return stack.pop();
+    };
+
+    Scheduler.resume(process);
+    Scheduler.run();
+
+    return result;
+  };
+
+  const spawnFrom = (parent, slot, describedEntry, opts) =>
+    runIn(parent, () => spawnOn(slot, describedEntry, opts));
+
+  // Returns the process with the PID once it has come to its home and ended, along with what it had before
+  // it ran, when its end drops that. startDescribed is what starts it.
+  const arrival = async (pid, startDescribed = Scheduler.startDescribed) => {
+    let atStart = null;
+
+    sinon.stub(Scheduler, "startDescribed").callsFake((...args) => {
+      const process = startDescribed(...args);
+
+      atStart = {
+        flags: process.flags,
+        found: Scheduler.lookup(pid),
+        groupLeader: process.groupLeader,
+        origin: process.origin,
+        process: process,
+        stack: [...process.stack],
+      };
+
+      return process;
+    });
+
+    await waitUntil(() => atStart !== null);
+    await waitUntil(() => atStart.process.exitReason !== null);
+
+    assert.strictEqual(atStart.found, atStart.process);
+
+    return atStart;
+  };
+
+  // A compiled fun without args that returns its env values in a tuple. Its code is there only when it's
+  // defined.
+  const compiledFun = (env, isDefined = true) => {
+    const module = `remote_processes_test_module_${++moduleCounter}`;
+    const name = "-my_fun/0-fun-0-";
+
+    if (isDefined) {
+      Interpreter.defineCompiledLambda(
+        module,
+        name,
+        env.length,
+        0,
+        12345,
+        (...values) => Type.tuple(values),
+      );
+    }
+
+    return Type.compiledFunction(
+      Type.atom(module),
+      name,
+      0,
+      0,
+      12345,
+      env,
+      isDefined
+        ? Interpreter.compiledLambda(module, 0, 12345).lambda
+        : Interpreter.PENDING_LAMBDA,
+    );
+  };
+
+  const createTable = (heirSetting, isNamed = false) =>
+    EtsTables.create({
+      hasDecentralizedCounters: false,
+      hasReadConcurrency: false,
+      heir: heirSetting,
+      isCompressed: false,
+      isNamed: isNamed,
+      keypos: 1,
+      name: Type.atom("my_table"),
+      protection: "protected",
+      type: "set",
+      writeConcurrency: false,
+    });
+
+  // No thread can send another one a plain JS function.
+  const unwritableFun = () => compiledFun([() => null]);
+
+  // Calls fun each time it's written for another thread.
+  const termRunning = (fun) =>
+    compiledFun([
+      {
+        toJSON: () => {
+          fun();
+          return null;
+        },
+      },
+    ]);
+
+  beforeEach(() => {
+    ports = [];
+    peerPorts = new Map();
+
+    Scheduler.reset();
+    Threads.reset();
+
+    Threads.handlers = {...originalHandlers};
+    ERTS.threads = Threads;
+  });
+
+  afterEach(() => {
+    ++endedTests;
+    sinon.restore();
+
+    ports.forEach((port) => port.close());
+
+    Scheduler.reset();
+    Threads.reset();
+
+    Threads.handlers = originalHandlers;
+    ERTS.clockFloor = 0;
+    ERTS.clockOffset = 0;
+    ERTS.pageOrigin = null;
+    ERTS.systemFlags.reset();
+    ERTS.threads = null;
+    ERTS.workerPool = originalWorkerPool;
+  });
+
+  it("handles the spawn bodies that arrive", () => {
+    assert.strictEqual(originalHandlers.spawn, RemoteProcesses.handleSpawn);
+  });
+
+  describe("spawn()", () => {
+    it("returns at once the PID of a process that lives on the slot", () => {
+      connectWorker(1);
+
+      const pid1 = spawnOn(1, entry);
+      const pid2 = spawnOn(1, entry);
+
+      assert.deepStrictEqual(
+        pid1,
+        Scheduler.pidFor(ProcessNumber.encode(0, 1, 3)),
+      );
+
+      assert.deepStrictEqual(
+        pid2,
+        Scheduler.pidFor(ProcessNumber.encode(0, 1, 4)),
+      );
+
+      assert.isNull(Scheduler.lookup(pid1));
+    });
+
+    it("posts the process before anything that can have its PID", async () => {
+      const received = connectWorker(1);
+
+      spawnOn(1, entry);
+      Threads.post(1, {type: "message"});
+
+      const envelopes = await receive(received, 2);
+
+      assert.deepStrictEqual(
+        envelopes.map(({body}) => body.type),
+        ["spawn", "message"],
+      );
+    });
+
+    it("posts what the process starts with", async () => {
+      const received = connectWorker(1);
+      const origin = {epoch: 1, actorKeyChanges: 2};
+      const groupLeader = Scheduler.pidFor(100);
+
+      ERTS.pageOrigin = () => origin;
+      Scheduler.current().groupLeader = groupLeader;
+      ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(5));
+
+      spawnOn(1, entry, {
+        flags: new Map([["min_heap_size", Type.integer(300)]]),
+      });
+
+      const [{body}] = await receive(received, 1);
+
+      assert.strictEqual(body.number, ProcessNumber.encode(0, 1, 3));
+      assert.strictEqual(body.entryType, "apply");
+
+      assert.deepStrictEqual(
+        Deserializer.deserialize(body.entry),
+        Type.tuple([erlang, Type.atom("self"), Type.list()]),
+      );
+
+      assert.deepStrictEqual(
+        body.flags.map(([name, value]) => [
+          name,
+          Deserializer.deserialize(value),
+        ]),
+        [
+          ["fullsweep_after", Type.integer(5)],
+          ["min_heap_size", Type.integer(300)],
+        ],
+      );
+
+      assert.deepStrictEqual(
+        Deserializer.deserialize(body.groupLeader),
+        groupLeader,
+      );
+
+      assert.deepStrictEqual(body.origin, origin);
+    });
+
+    it("posts null for no flags and no origin", async () => {
+      const received = connectWorker(1);
+      spawnOn(1, entry);
+      const [{body}] = await receive(received, 1);
+
+      assert.isNull(body.flags);
+      assert.isNull(body.origin);
+    });
+
+    for (const [name, value] of [
+      ["the fun", null],
+      ["an arg", "arg"],
+    ]) {
+      it(`starts the process here when ${name} can't be written`, async () => {
+        const received = connectWorker(1);
+        const fun = unwritableFun();
+
+        const pid = spawnOn(
+          1,
+          value === null
+            ? {type: "fun", fun: fun}
+            : applyEntry("apply", fun, Type.list()),
+        );
+
+        const process = Scheduler.lookup(pid);
+
+        // No number of the other slot's is used up.
+        assert.strictEqual(process.id, ProcessNumber.encode(0, 0, 3));
+
+        assert.deepStrictEqual(
+          spawnOn(1, entry),
+          Scheduler.pidFor(ProcessNumber.encode(0, 1, 3)),
+        );
+
+        Scheduler.run();
+        assert.strictEqual(process.status, "done");
+
+        await receive(received, 1);
+        assert.lengthOf(received, 1);
+      });
+    }
+
+    it("starts nothing when writing the entry ends the running process", async () => {
+      const received = connectWorker(1);
+      const startDescribed = sinon.spy(Scheduler, "startDescribed");
+      let hasGoneOn = false;
+
+      const process = startOn(0, () => {
+        const fun = termRunning(() => kill(Scheduler.current()));
+        spawnOn(1, {type: "fun", fun: fun});
+        hasGoneOn = true;
+      });
+
+      assert.isFalse(hasGoneOn);
+      assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+      sinon.assert.notCalled(startDescribed);
+      assert.deepStrictEqual(await bodiesSoFar(received), []);
+    });
+
+    it("links and monitors a process that starts here because it can't be written", () => {
+      connectWorker(1);
+
+      const pid = spawnOn(
+        1,
+        {type: "fun", fun: unwritableFun()},
+        {
+          link: {isPriority: false},
+          monitor: {ref: ERTS.uniqueReference(), options: {}},
+        },
+      );
+
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.links.size, 1);
+      assert.strictEqual(process.monitoredBy.size, 1);
+    });
+
+    it("links the two before the process runs, with the priority option", async () => {
+      const received = connectWorker(1);
+      const parent = startOn(0);
+
+      const pid = spawnFrom(parent, 1, entry, {link: {isPriority: true}});
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(
+        [...parent.links.values()],
+        [{pid, priority: true, unlinkId: null, relinkedId: null}],
+      );
+
+      assert.isTrue(body.isLinked);
+      assert.strictEqual(body.parentNumber, parent.id);
+    });
+
+    it("links nothing without the link option", async () => {
+      const received = connectWorker(1);
+      spawnOn(1, entry);
+      const [{body}] = await receive(received, 1);
+
+      assert.isNull(Scheduler.current().links);
+      assert.isFalse(body.isLinked);
+    });
+
+    it("posts from the slot of the process that spawns", async () => {
+      const receivedFromPage = connectWorker(1, 0);
+      const receivedFromStandIn = connectWorker(1, 3);
+      let pid;
+
+      const spawner = Scheduler.startDescribed(entry, {
+        number: ProcessNumber.next(3, 3),
+        flags: null,
+        groupLeader: Scheduler.current().groupLeader,
+        origin: null,
+      });
+
+      const block = spawner.stack[0];
+
+      spawner.stack[0] = (stack) => {
+        pid = spawnOn(1, entry);
+        return block(stack);
+      };
+
+      Scheduler.run();
+
+      const [{body}] = await receive(receivedFromStandIn, 1);
+
+      assert.strictEqual(body.number, ProcessNumber.encode(3, 1, 3));
+      assert.deepStrictEqual(pid, Scheduler.pidFor(body.number));
+      assert.lengthOf(receivedFromPage, 0);
+    });
+
+    it("starts an unstarted slot on the page before it posts", async () => {
+      let received;
+
+      ERTS.workerPool = {
+        startSlot: sinon.spy((slot) => {
+          received = connectWorker(slot);
+        }),
+      };
+
+      spawnOn(2, entry);
+
+      sinon.assert.calledOnceWithExactly(ERTS.workerPool.startSlot, 2);
+      const [{body}] = await receive(received, 1);
+      assert.strictEqual(body.type, "spawn");
+    });
+
+    it("asks the page to start an unstarted slot from a worker", async () => {
+      becomeWorker(1);
+      const receivedByPage = connectWorker(0, 1);
+      const received = connectWorker(2, 1);
+      Threads.slotStates.clear();
+
+      spawnOn(2, entry);
+
+      const [{body: startBody}] = await receive(receivedByPage, 1);
+      const [{body: spawnBody}] = await receive(received, 1);
+
+      assert.deepStrictEqual(startBody, {type: "start", slot: 2});
+      assert.strictEqual(spawnBody.number, ProcessNumber.encode(1, 2, 3));
+    });
+  });
+
+  describe("handleSpawn()", () => {
+    beforeEach(() => adoptSlot(1));
+
+    it("starts the process with the spawner's PID on its home", async () => {
+      const pid = spawnOn(1, entry);
+      assert.isNull(Scheduler.lookup(pid));
+
+      const {process} = await arrival(pid);
+
+      assert.strictEqual(ProcessNumber.homeSlot(process.id), 1);
+      assert.deepStrictEqual(process.result, pid);
+    });
+
+    it("calls a function with its args", async () => {
+      const {process} = await arrival(
+        spawnOn(1, applyEntry("+", Type.integer(1), Type.integer(2))),
+      );
+
+      assert.deepStrictEqual(process.result, Type.integer(3));
+    });
+
+    it("calls a fun with its captured values", async () => {
+      const values = [
+        Type.tuple([Type.atom("a"), Type.integer(1)]),
+        Type.bitstring("abc"),
+        ERTS.uniqueReference(),
+      ];
+
+      const {process} = await arrival(
+        spawnOn(1, {type: "fun", fun: compiledFun(values)}),
+      );
+
+      assert.deepStrictEqual(process.result, Type.tuple(values));
+    });
+
+    it("gives the process the group leader, the flags and the origin of the spawner", async () => {
+      const origin = {epoch: 1, actorKeyChanges: 2};
+      const groupLeader = Scheduler.pidFor(100);
+
+      ERTS.pageOrigin = () => origin;
+      Scheduler.current().groupLeader = groupLeader;
+
+      const pid = spawnOn(1, entry, {
+        flags: new Map([["min_heap_size", Type.integer(300)]]),
+      });
+
+      // What the home has at that time doesn't matter.
+      ERTS.pageOrigin = null;
+      Scheduler.current().groupLeader = Scheduler.pidFor(101);
+      ERTS.systemFlags.setProcessDefault("fullsweep_after", Type.integer(5));
+
+      const atStart = await arrival(pid);
+
+      assert.deepStrictEqual(atStart.groupLeader, groupLeader);
+      assert.deepStrictEqual(atStart.origin, origin);
+
+      assert.deepStrictEqual(
+        atStart.flags,
+        new Map([["min_heap_size", Type.integer(300)]]),
+      );
+    });
+
+    it("gives the process no flags and no origin when it has none", async () => {
+      const {flags, origin} = await arrival(spawnOn(1, entry));
+
+      assert.isNull(flags);
+      assert.isNull(origin);
+    });
+
+    it("ends the process with undef for a fun whose code isn't there", async () => {
+      sinon.stub(console, "error");
+
+      const {process} = await arrival(
+        spawnOn(1, {type: "fun", fun: compiledFun([], false)}),
+      );
+
+      assert.deepStrictEqual(process.exitReason[0], Type.atom("undef"));
+    });
+
+    it("ends the process with an error when the entry can't be read", async () => {
+      sinon.stub(console, "error");
+
+      // The serializer's delimiter is in the name of the node.
+      const pid = Type.pid("a\x7Fb@host", [1, 2, 3]);
+      const {process} = await arrival(spawnOn(1, applyEntry("hd", pid)));
+
+      assert.isTrue(Type.isBinary(process.exitReason[0]));
+    });
+
+    it("ends the process with an error when the group leader can't be read", async () => {
+      sinon.stub(console, "error");
+
+      const ownGroupLeader = Scheduler.current().groupLeader;
+      Scheduler.current().groupLeader = Type.pid("a\x7Fb@host", [1, 2, 3]);
+      const pid = spawnOn(1, entry);
+      Scheduler.current().groupLeader = ownGroupLeader;
+
+      const {groupLeader, process} = await arrival(pid);
+
+      assert.deepStrictEqual(groupLeader, ownGroupLeader);
+      assert.isTrue(Type.isBinary(process.exitReason[0]));
+    });
+
+    it("puts the start marker of the home's code on the stack", async () => {
+      const originalStartMarker = Scheduler.startMarker;
+      const marker = (stack) => stack.pop();
+      Scheduler.startMarker = () => marker;
+
+      try {
+        const {stack} = await arrival(spawnOn(1, entry));
+        assert.strictEqual(stack[1], marker);
+      } finally {
+        Scheduler.startMarker = originalStartMarker;
+      }
+    });
+  });
+
+  describe("send()", () => {
+    it("posts the message to the home of the process", async () => {
+      const received = connectWorker(1);
+
+      Scheduler.send(remotePid(1), a);
+      Scheduler.send(remotePid(1), b, true);
+
+      const envelopes = await receive(received, 2);
+      const number = ProcessNumber.encode(1, 1, 3);
+
+      assert.deepStrictEqual(
+        envelopes.map(({body}) => ({
+          ...body,
+          message: Deserializer.deserialize(body.message),
+        })),
+        [
+          {type: "message", number: number, message: a, isPriority: false},
+          {type: "message", number: number, message: b, isPriority: true},
+        ],
+      );
+    });
+
+    it("delivers the message at the home", async () => {
+      adoptSlot(1);
+      const process = startOn(1);
+      const message = Type.tuple([a, Type.list([b]), process.pid]);
+
+      Scheduler.send(process.pid, message);
+
+      // It goes over the channel, also between two slots of one thread.
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+
+      await waitUntil(() => process.mailbox.toArray().length > 0);
+      assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+    });
+
+    it("puts a message with priority first", async () => {
+      adoptSlot(1);
+      const process = startOn(1);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.send(process.pid, b, true);
+      await settle(0, 1);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [b, a]);
+    });
+
+    it("keeps the order of messages sent by PID and by alias", async () => {
+      adoptSlot(1);
+      const process = startOn(1);
+      const ref = referenceOf(1);
+      Scheduler.alias(process, ref, "explicit_unalias", false);
+
+      Scheduler.send(process.pid, a);
+      Scheduler.sendToAlias(ref, b);
+      Scheduler.send(process.pid, c);
+      await settle(0, 1);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [a, b, c]);
+    });
+
+    it("goes over the channel from an adopted slot to the page's own one", async () => {
+      adoptSlot(1);
+      const receiver = startOn(0);
+
+      startOn(1, () => Scheduler.send(receiver.pid, a));
+      assert.deepStrictEqual(receiver.mailbox.toArray(), []);
+
+      await settle(1, 0);
+      assert.deepStrictEqual(receiver.mailbox.toArray(), [a]);
+    });
+
+    it("goes straight to a process of the sender's slot", () => {
+      adoptSlot(1);
+      const receiver = startOn(1);
+
+      startOn(1, () => Scheduler.send(receiver.pid, a));
+
+      assert.deepStrictEqual(receiver.mailbox.toArray(), [a]);
+    });
+
+    describe("by the page's root process while it handles envelopes", () => {
+      let process;
+
+      // Has the page's root process run fun as the handler of an envelope for the slot, at once.
+      const handleOn = (slot, fun) => {
+        const [port] = openChannel();
+        Threads.connect(slot, 2, port);
+        Threads.handlers.run = ({fun}) => fun();
+
+        port.onmessage({
+          data: {
+            body: {type: "run", fun: fun},
+            clock: 0,
+            knows: {entries: [], spawns: []},
+            now: 0,
+          },
+        });
+      };
+
+      beforeEach(() => {
+        adoptSlot(1);
+        process = startOn(1);
+      });
+
+      it("keeps the order, whichever slot each envelope was for", async () => {
+        handleOn(0, () => Scheduler.send(process.pid, a));
+        handleOn(1, () => Scheduler.send(process.pid, b));
+        await settle(0, 1);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [a, b]);
+      });
+
+      it("keeps the order of messages sent by PID and by alias", async () => {
+        const ref = referenceOf(1);
+        Scheduler.alias(process, ref, "explicit_unalias", false);
+
+        handleOn(0, () => Scheduler.send(process.pid, a));
+        handleOn(1, () => Scheduler.sendToAlias(ref, b));
+        await settle(0, 1);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [a, b]);
+      });
+    });
+
+    it("drops the message for a process that has ended", async () => {
+      adoptSlot(1);
+      const process = startOn(1);
+      kill(process);
+
+      Scheduler.send(process.pid, a);
+      await settle(0, 1);
+
+      assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("sends and starts nothing for a made-up PID of an unstarted slot", () => {
+      ERTS.workerPool = {startSlot: sinon.spy()};
+
+      Scheduler.send(remotePid(9), a);
+
+      sinon.assert.notCalled(ERTS.workerPool.startSlot);
+    });
+
+    it("sends nothing for a made-up PID from a worker", async () => {
+      becomeWorker(1);
+      const receivedByPage = connectWorker(0, 1);
+      const received = connectWorker(9, 1);
+      Threads.slotStates.clear();
+
+      Scheduler.send(remotePid(9), a);
+      await waitForEventLoop();
+
+      assert.lengthOf(receivedByPage, 0);
+      assert.lengthOf(received, 0);
+    });
+
+    it("starts the unstarted slot of a process that another thread has told of", async () => {
+      let received;
+
+      connectWorker(1);
+
+      ERTS.workerPool = {
+        startSlot: sinon.spy((slot) => {
+          received = connectWorker(slot);
+        }),
+      };
+
+      let isTold = false;
+
+      Threads.handlers.told = () => {
+        isTold = true;
+      };
+
+      postFrom(1, {type: "told"}, [[ProcessNumber.slotPair(1, 2), 1]]);
+      await waitUntil(() => isTold);
+
+      Scheduler.send(Scheduler.pidFor(ProcessNumber.encode(1, 2, 3)), a);
+
+      sinon.assert.calledOnceWithExactly(ERTS.workerPool.startSlot, 2);
+      assert.deepStrictEqual(bodyTypes(await receive(received, 1)), [
+        "message",
+      ]);
+    });
+
+    it("raises when the message can't be written, with nothing sent", async () => {
+      const received = connectWorker(1);
+
+      assert.throws(() => Scheduler.send(remotePid(1), unwritableFun()));
+      assert.throws(() =>
+        Scheduler.sendToAlias(referenceOf(1), unwritableFun()),
+      );
+
+      await waitForEventLoop();
+      assert.lengthOf(received, 0);
+    });
+
+    it("delivers a message that can't be written to a process of the sender's slot", () => {
+      const process = startOn(0);
+      const fun = unwritableFun();
+
+      Scheduler.send(process.pid, fun);
+
+      assert.strictEqual(process.mailbox.toArray()[0], fun);
+    });
+
+    it("reports a message that can't be read, and goes on with the next ones", async () => {
+      const originalReportError = globalThis.reportError;
+      globalThis.reportError = sinon.stub();
+
+      try {
+        adoptSlot(1);
+        const process = startOn(1);
+
+        // The serializer's delimiter is in the name of the node.
+        Scheduler.send(process.pid, Type.pid("a\x7Fb@host", [1, 2, 3]));
+        Scheduler.send(process.pid, a);
+        await settle(0, 1);
+
+        sinon.assert.calledOnce(globalThis.reportError);
+        assert.deepStrictEqual(process.mailbox.toArray(), [a]);
+      } finally {
+        globalThis.reportError = originalReportError;
+      }
+    });
+  });
+
+  describe("sendToAlias()", () => {
+    it("posts the message to the slot that made the alias", async () => {
+      const received = connectWorker(1);
+      const ref = referenceOf(1);
+
+      Scheduler.sendToAlias(ref, a, true);
+
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(
+        {
+          ...body,
+          message: Deserializer.deserialize(body.message),
+          ref: Deserializer.deserialize(body.ref),
+        },
+        {type: "aliasMessage", ref: ref, message: a, isPriority: true},
+      );
+    });
+
+    it("takes a reply alias away at the home", async () => {
+      adoptSlot(1);
+      const process = startOn(1);
+      const ref = referenceOf(1);
+      Scheduler.alias(process, ref, "reply", false);
+
+      Scheduler.sendToAlias(ref, a);
+      Scheduler.sendToAlias(ref, b);
+      await settle(0, 1);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [a]);
+      assert.isNull(Scheduler.lookupAlias(ref));
+    });
+
+    it("sends nothing for a made-up reference", () => {
+      ERTS.workerPool = {startSlot: sinon.spy()};
+
+      Scheduler.sendToAlias(referenceOf(9), a);
+
+      sinon.assert.notCalled(ERTS.workerPool.startSlot);
+    });
+  });
+
+  describe("to a name on another slot of this thread", () => {
+    const name = Type.atom("my_name");
+
+    beforeEach(() => adoptSlot(1));
+
+    it("goes over the channel, in order with what is sent by PID", async () => {
+      const process = startOn(1);
+      Scheduler.register(name, process);
+
+      Scheduler.send(process.pid, a);
+      assert.isTrue(Scheduler.sendToName(name, b));
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+
+      await settle(0, 1);
+      assert.deepStrictEqual(process.mailbox.toArray(), [a, b]);
+    });
+
+    it("goes over the channel to the page's root process", async () => {
+      const root = Scheduler.current();
+      Scheduler.register(name, root);
+
+      startOn(1, () => Scheduler.sendToName(name, a));
+      assert.deepStrictEqual(root.mailbox.toArray(), []);
+
+      await settle(1, 0);
+      assert.deepStrictEqual(root.mailbox.toArray(), [a]);
+    });
+  });
+
+  describe("the transfer of an ETS table to a process on another slot", () => {
+    let heir;
+
+    const transfer = (table, owner, data) =>
+      Type.tuple([Type.atom("ETS-TRANSFER"), table.id, owner.pid, data]);
+
+    beforeEach(() => {
+      adoptSlot(1);
+      heir = startOn(0);
+    });
+
+    it("comes after what its ended owner sent", async () => {
+      let table;
+
+      const owner = startOn(1, () => {
+        table = createTable({pid: heir.pid, data: b});
+        Scheduler.send(heir.pid, a);
+      });
+
+      kill(owner);
+      await settle(1, 0);
+
+      assert.strictEqual(table.owner, heir.pid);
+
+      assert.deepStrictEqual(heir.mailbox.toArray(), [
+        a,
+        transfer(table, owner, b),
+      ]);
+    });
+
+    it("goes to the page's root process over the channel too", async () => {
+      const root = Scheduler.current();
+      let table;
+
+      const owner = startOn(1, () => {
+        table = createTable({pid: root.pid, data: b});
+        Scheduler.send(root.pid, a);
+      });
+
+      kill(owner);
+      await settle(1, 0);
+
+      assert.deepStrictEqual(root.mailbox.toArray(), [
+        a,
+        transfer(table, owner, b),
+      ]);
+    });
+
+    it("has the inspected text of data that can't be written, when the owner ended", async () => {
+      const data = unwritableFun();
+      let table;
+
+      const owner = startOn(1, () => {
+        table = createTable({pid: heir.pid, data: data});
+      });
+
+      kill(owner);
+      await settle(1, 0);
+
+      assert.strictEqual(table.owner, heir.pid);
+
+      assert.deepStrictEqual(heir.mailbox.toArray(), [
+        transfer(table, owner, Type.bitstring(Interpreter.inspect(data))),
+      ]);
+    });
+
+    it("has the name that the table had when its owner ended", async () => {
+      let id, table;
+
+      const owner = startOn(1, () => {
+        createTable({
+          pid: heir.pid,
+          data: termRunning(() => EtsTables.rename(table, b)),
+        });
+
+        table = createTable({pid: heir.pid, data: c}, true);
+        id = table.id;
+      });
+
+      kill(owner);
+      await settle(1, 0);
+
+      assert.strictEqual(table.id, b);
+
+      assert.deepStrictEqual(
+        heir.mailbox.toArray()[1],
+        transfer({id}, owner, c),
+      );
+    });
+
+    it("leaves no table with an heir that ends while the data is inspected", () => {
+      let table;
+
+      const owner = startOn(1, () => {
+        table = createTable({pid: heir.pid, data: unwritableFun()});
+      });
+
+      sinon.stub(Interpreter, "inspect").callsFake(() => {
+        kill(heir);
+        return "my text";
+      });
+
+      kill(owner);
+
+      assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+      assert.isFalse(EtsTables.owned.has(heir.pid));
+    });
+
+    describe("when the code that inspects the data sends an exit signal", () => {
+      const killed = Type.atom("killed");
+
+      let other, owner, third;
+
+      const exitMessage = (process) =>
+        Type.tuple([Type.atom("EXIT"), process.pid, killed]);
+
+      // Only for the data. The reason in the text of a ProcessExit is inspected too.
+      const inspectWith = (fun) => {
+        const inspect = sinon.stub(Interpreter, "inspect").returns("my text");
+
+        inspect.onFirstCall().callsFake(() => {
+          fun();
+          return "my text";
+        });
+      };
+
+      beforeEach(() => {
+        other = startOn(1);
+        third = startOn(1);
+        third.trapExit = true;
+
+        owner = startOn(1, () => {
+          createTable({pid: heir.pid, data: unwritableFun()});
+        });
+      });
+
+      it("ends a linked heir, and the others hear", async () => {
+        Scheduler.linkPid(owner, heir.pid);
+        Scheduler.link(owner, third);
+        Scheduler.linkPid(heir, third.pid);
+        await settle(0, 1);
+        await settle(1, 0);
+        inspectWith(() => kill(heir));
+
+        kill(owner);
+        await settle(0, 1);
+
+        assert.deepStrictEqual(heir.exitReason, killed);
+        assert.isFalse(EtsTables.owned.has(heir.pid));
+
+        assert.deepStrictEqual(third.mailbox.toArray(), [
+          exitMessage(owner),
+          exitMessage(heir),
+        ]);
+      });
+
+      it("ends a linked process that isn't the heir, and the others hear", async () => {
+        Scheduler.link(owner, other);
+        Scheduler.link(owner, third);
+        Scheduler.link(other, third);
+        inspectWith(() => kill(other));
+
+        kill(owner);
+        await settle(1, 0);
+
+        assert.deepStrictEqual(other.exitReason, killed);
+        assert.strictEqual(heir.mailbox.toArray().length, 1);
+
+        assert.deepStrictEqual(third.mailbox.toArray(), [
+          exitMessage(owner),
+          exitMessage(other),
+        ]);
+      });
+
+      it("ends the running process when it's linked to the one that ends, and the others hear", async () => {
+        let hasInspected = false;
+        let hasGoneOn = false;
+
+        Scheduler.link(owner, third);
+        Scheduler.link(other, third);
+
+        inspectWith(() => {
+          kill(other);
+          hasInspected = true;
+        });
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.link(Scheduler.current(), other);
+          Scheduler.link(Scheduler.current(), third);
+          kill(owner);
+          hasGoneOn = true;
+        });
+
+        await settle(1, 0);
+
+        assert.isTrue(hasInspected);
+        assert.isFalse(hasGoneOn);
+        assert.deepStrictEqual(runningProcess.exitReason, killed);
+        assert.strictEqual(heir.mailbox.toArray().length, 1);
+
+        assert.deepStrictEqual(third.mailbox.toArray(), [
+          exitMessage(owner),
+          exitMessage(other),
+          exitMessage(runningProcess),
+        ]);
+      });
+
+      it("ends the running process when writing the data sends the signal, and the others hear", async () => {
+        let hasGoneOn = false;
+        const data = termRunning(() => kill(Scheduler.current()));
+
+        const ownerOfData = startOn(1, () => {
+          createTable({pid: heir.pid, data: data});
+        });
+
+        Scheduler.link(ownerOfData, third);
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.link(Scheduler.current(), third);
+          kill(ownerOfData);
+          hasGoneOn = true;
+        });
+
+        await settle(1, 0);
+
+        assert.isFalse(hasGoneOn);
+        assert.deepStrictEqual(runningProcess.exitReason, killed);
+        assert.strictEqual(heir.mailbox.toArray().length, 1);
+
+        assert.deepStrictEqual(third.mailbox.toArray(), [
+          exitMessage(ownerOfData),
+          exitMessage(runningProcess),
+        ]);
+      });
+
+      it("stops the root process's code when that is the running one", () => {
+        const root = Scheduler.current();
+        let hasInspected = false;
+
+        Scheduler.link(owner, third);
+
+        inspectWith(() => {
+          kill(root);
+          hasInspected = true;
+        });
+
+        let error;
+
+        try {
+          kill(owner);
+        } catch (caught) {
+          error = caught;
+        }
+
+        assert.isTrue(hasInspected);
+        assert.strictEqual(error?.name, "ProcessExit");
+        assert.deepStrictEqual(error.reason, killed);
+        assert.deepStrictEqual(third.mailbox.toArray(), [exitMessage(owner)]);
+      });
+
+      it("ignores one for the root process when the loop is between two processes", () => {
+        const consoleError = sinon.stub(console, "error");
+        const root = Scheduler.current();
+
+        Scheduler.link(owner, third);
+        Scheduler.link(other, third);
+
+        inspectWith(() => {
+          kill(root);
+          kill(other);
+        });
+
+        // The owner ends in the loop, with nothing running.
+        Scheduler.resume(owner);
+        Scheduler.run();
+
+        sinon.assert.calledOnce(consoleError);
+        assert.deepStrictEqual(owner.exitReason, Type.atom("normal"));
+        assert.deepStrictEqual(other.exitReason, killed);
+
+        assert.deepStrictEqual(third.mailbox.toArray(), [
+          Type.tuple([Type.atom("EXIT"), owner.pid, Type.atom("normal")]),
+          exitMessage(other),
+        ]);
+      });
+
+      it("ends the running process with the reason of the first one that ends it", () => {
+        inspectWith(() => {
+          Erlang["exit/2"](Scheduler.current().pid, a);
+          kill(other);
+        });
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.link(Scheduler.current(), other);
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(other.exitReason, killed);
+        assert.deepStrictEqual(runningProcess.exitReason, a);
+      });
+
+      it("finds the other tables of the owner with their heirs", () => {
+        let first, second, secondTableOwner;
+
+        const ownerOfTwo = startOn(1, () => {
+          first = createTable({pid: heir.pid, data: unwritableFun()});
+          second = createTable({pid: other.pid, data: b});
+        });
+
+        inspectWith(() => {
+          secondTableOwner = second.owner;
+        });
+
+        kill(ownerOfTwo);
+
+        assert.strictEqual(first.owner, heir.pid);
+        assert.strictEqual(secondTableOwner, other.pid);
+      });
+
+      it("delivers a later signal after a delivery that threw", () => {
+        const error = new Error("my message");
+        sinon.stub(Scheduler, "sendAnywayFor").throws(error);
+
+        assert.throws(() => kill(owner), "my message");
+        kill(other);
+
+        assert.deepStrictEqual(other.exitReason, killed);
+      });
+
+      it("delivers a later signal after a reset during the delivery", () => {
+        let process;
+
+        Scheduler.link(owner, third);
+
+        inspectWith(() => {
+          Scheduler.reset();
+          process = startOn(0);
+          kill(process);
+        });
+
+        kill(owner);
+        assert.deepStrictEqual(process.exitReason, killed);
+
+        process = startOn(0);
+        kill(process);
+        assert.deepStrictEqual(process.exitReason, killed);
+      });
+    });
+
+    describe("when the code that inspects the data takes back what the end sends", () => {
+      let owner;
+
+      const inspectWith = (fun) =>
+        sinon.stub(Interpreter, "inspect").callsFake(() => {
+          fun();
+          return "my text";
+        });
+
+      const monitor = (process) => {
+        const ref = ERTS.uniqueReference();
+
+        Scheduler.monitor(
+          Scheduler.current(),
+          process,
+          ref,
+          Type.atom("process"),
+          process.pid,
+        );
+
+        return ref;
+      };
+
+      const demonitor = (ref) =>
+        Erlang["demonitor/2"](
+          ref,
+          Type.list([Type.atom("flush"), Type.atom("info")]),
+        );
+
+      beforeEach(() => {
+        owner = startOn(1, () => {
+          createTable({pid: heir.pid, data: unwritableFun()});
+        });
+      });
+
+      it("unlink/1 drops the exit signal of the link", () => {
+        inspectWith(() => Erlang["unlink/1"](owner.pid));
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.link(Scheduler.current(), owner);
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(owner.exitReason, Type.atom("killed"));
+        assert.isNull(runningProcess.exitReason);
+      });
+
+      it("unlink/1 drops the exit signal of a link made since the end too", () => {
+        inspectWith(() => {
+          Erlang["link/1"](owner.pid);
+          Erlang["unlink/1"](owner.pid);
+        });
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.current().trapExit = true;
+          Scheduler.link(Scheduler.current(), owner);
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(runningProcess.mailbox.toArray(), []);
+      });
+
+      it("link/1 does nothing while the exit signal of the last link waits", () => {
+        let result;
+
+        inspectWith(() => {
+          result = Erlang["link/1"](owner.pid);
+        });
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.current().trapExit = true;
+          Scheduler.link(Scheduler.current(), owner);
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(result, Type.boolean(true));
+
+        assert.deepStrictEqual(runningProcess.mailbox.toArray(), [
+          Type.tuple([Type.atom("EXIT"), owner.pid, Type.atom("killed")]),
+        ]);
+      });
+
+      it("link/1 gives noproc while only the exit signal to another process waits", () => {
+        const other = startOn(1);
+        other.trapExit = true;
+        Scheduler.link(other, owner);
+        inspectWith(() => Erlang["link/1"](owner.pid));
+
+        const runningProcess = startOn(1, () => {
+          Scheduler.current().trapExit = true;
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(runningProcess.mailbox.toArray(), [
+          Type.tuple([Type.atom("EXIT"), owner.pid, Type.atom("noproc")]),
+        ]);
+      });
+
+      it("demonitor/2 drops the DOWN message, and counts the monitor as active", () => {
+        let ref, wasActive;
+
+        inspectWith(() => {
+          wasActive = demonitor(ref);
+        });
+
+        const runningProcess = startOn(1, () => {
+          ref = monitor(owner);
+          kill(owner);
+        });
+
+        assert.deepStrictEqual(wasActive, Type.boolean(true));
+        assert.deepStrictEqual(runningProcess.mailbox.toArray(), []);
+      });
+
+      it("demonitor/2 flushes a DOWN message that is delivered already", () => {
+        const first = startOn(1);
+        Scheduler.link(first, owner);
+        let ref, wasActive;
+
+        inspectWith(() => {
+          wasActive = demonitor(ref);
+        });
+
+        const runningProcess = startOn(1, () => {
+          ref = monitor(first);
+          kill(first);
+        });
+
+        assert.deepStrictEqual(wasActive, Type.boolean(false));
+        assert.deepStrictEqual(runningProcess.mailbox.toArray(), []);
+      });
+
+      it("demonitor/2 leaves the DOWN message of another process's monitor", () => {
+        const watching = startOn(1);
+        const ref = ERTS.uniqueReference();
+        let wasActive;
+
+        Scheduler.monitor(
+          watching,
+          owner,
+          ref,
+          Type.atom("process"),
+          owner.pid,
+        );
+
+        inspectWith(() => {
+          wasActive = demonitor(ref);
+        });
+
+        kill(owner);
+
+        assert.deepStrictEqual(wasActive, Type.boolean(false));
+        assert.strictEqual(watching.mailbox.toArray().length, 1);
+      });
+    });
+
+    it("leaves the data as it is for an heir on the owner's slot", () => {
+      const data = unwritableFun();
+      let table;
+
+      const owner = startOn(0, () => {
+        table = createTable({pid: heir.pid, data: data});
+      });
+
+      kill(owner);
+
+      assert.strictEqual(Type.tupleGet(heir.mailbox.toArray()[0], 3), data);
+      assert.strictEqual(table.owner, heir.pid);
+    });
+
+    it("raises for a gift with data that can't be written, and the owner keeps the table", () => {
+      let error, table;
+
+      const owner = startOn(1, () => {
+        table = createTable(null);
+
+        try {
+          EtsTables.giveAway(table, heir, unwritableFun());
+        } catch (caught) {
+          error = caught;
+        }
+      });
+
+      assert.isDefined(error);
+      assert.strictEqual(table.owner, owner.pid);
+      assert.isTrue(EtsTables.owned.get(owner.pid).has(table));
+    });
+
+    describe("as a gift, when the code that writes the data", () => {
+      // Gives the heir a table of a process on slot 1, and calls fun with the table while the data is written.
+      const giveWhile = (fun, isNamed = false) => {
+        let error, table;
+
+        const owner = startOn(1, () => {
+          table = createTable(null, isNamed);
+
+          try {
+            Erlang_Ets["give_away/3"](
+              table.reference,
+              heir.pid,
+              termRunning(() => fun(table)),
+            );
+          } catch (caught) {
+            error = caught;
+          }
+        });
+
+        return {error, owner, table};
+      };
+
+      const assertBadarg = (error) =>
+        assert.deepStrictEqual(error?.value, Type.atom("badarg"));
+
+      it("changes nothing, gives the table and sends the message", async () => {
+        const {error, owner, table} = giveWhile(() => {});
+        await settle(1, 0);
+
+        assert.isUndefined(error);
+        assert.strictEqual(table.owner, heir.pid);
+        assert.isFalse(EtsTables.owned.has(owner.pid));
+        assert.strictEqual(heir.mailbox.toArray().length, 1);
+      });
+
+      it("ends the new owner, raises and leaves the table to its owner", () => {
+        const {error, owner, table} = giveWhile(() => kill(heir));
+
+        assertBadarg(error);
+        assert.strictEqual(table.owner, owner.pid);
+        assert.isTrue(EtsTables.owned.get(owner.pid).has(table));
+        assert.isFalse(EtsTables.owned.has(heir.pid));
+      });
+
+      it("deletes the table, raises and sends nothing", async () => {
+        const {error} = giveWhile((table) => EtsTables.delete(table));
+        await settle(1, 0);
+
+        assertBadarg(error);
+        assert.isFalse(EtsTables.owned.has(heir.pid));
+        assert.deepStrictEqual(heir.mailbox.toArray(), []);
+      });
+
+      it("gives the table to another process, raises and leaves it there", async () => {
+        const other = startOn(1);
+
+        const {error, table} = giveWhile((table) =>
+          EtsTables.giveAway(table, other, null),
+        );
+
+        await settle(1, 0);
+
+        assertBadarg(error);
+        assert.strictEqual(table.owner, other.pid);
+        assert.isFalse(EtsTables.owned.has(heir.pid));
+        assert.deepStrictEqual(heir.mailbox.toArray(), []);
+      });
+
+      it("deletes the table and makes another with its name, raises and leaves that one", async () => {
+        let other;
+
+        const {error, owner} = giveWhile((table) => {
+          EtsTables.delete(table);
+          other = createTable(null, true);
+        }, true);
+
+        await settle(1, 0);
+
+        assertBadarg(error);
+        assert.strictEqual(other.owner, owner.pid);
+        assert.deepStrictEqual(heir.mailbox.toArray(), []);
+      });
+
+      it("renames the table on each write, gives it with its earlier name", async () => {
+        const names = [b, c, Type.atom("d")];
+        let writes = 0;
+        let earlierName;
+
+        const {error, owner, table} = giveWhile((table) => {
+          earlierName ??= table.id;
+          EtsTables.rename(table, names[writes++]);
+        }, true);
+
+        await settle(1, 0);
+
+        assert.isUndefined(error);
+        assert.strictEqual(writes, 1);
+        assert.strictEqual(table.id, b);
+        assert.strictEqual(table.owner, heir.pid);
+
+        const messages = heir.mailbox.toArray();
+        assert.strictEqual(messages.length, 1);
+
+        assert.deepStrictEqual(messages[0].slice(0, 3), [
+          Type.atom("ETS-TRANSFER"),
+          earlierName,
+          owner.pid,
+        ]);
+      });
+    });
+  });
+
+  describe("sendAnyway()", () => {
+    const number = ProcessNumber.encode(1, 1, 3);
+    const fixedText = Type.bitstring("a term that can't be inspected");
+
+    let originalReportError, received;
+
+    beforeEach(() => {
+      originalReportError = globalThis.reportError;
+      globalThis.reportError = sinon.stub();
+
+      received = connectWorker(1);
+    });
+
+    afterEach(() => {
+      globalThis.reportError = originalReportError;
+    });
+
+    // Returns the message that the worker gets.
+    const sentFor = async (term) => {
+      const wrap = (sentTerm) => Type.tuple([a, sentTerm]);
+      RemoteProcesses.sendAnyway(number, term, wrap, 0);
+
+      const [{body}] = await receive(received, 1);
+      assert.strictEqual(body.type, "message");
+      assert.strictEqual(body.number, number);
+
+      return Deserializer.deserialize(body.message);
+    };
+
+    it("sends a term that can be written, written once", async () => {
+      const serialize = sinon.spy(Serializer, "serialize");
+
+      assert.deepStrictEqual(await sentFor(b), Type.tuple([a, b]));
+      sinon.assert.calledOnce(serialize);
+    });
+
+    it("sends the inspected text of a term that can't be written", async () => {
+      const term = unwritableFun();
+
+      assert.deepStrictEqual(
+        await sentFor(term),
+        Type.tuple([a, Type.bitstring(Interpreter.inspect(term))]),
+      );
+
+      sinon.assert.notCalled(globalThis.reportError);
+    });
+
+    it("sends a fixed text and reports the error when the term can't be inspected either", async () => {
+      const error = new Error("my message");
+      sinon.stub(Interpreter, "inspect").throws(error);
+
+      assert.deepStrictEqual(
+        await sentFor(unwritableFun()),
+        Type.tuple([a, fixedText]),
+      );
+
+      sinon.assert.calledOnceWithExactly(globalThis.reportError, error);
+    });
+
+    it("doesn't raise when the error can't be reported", async () => {
+      sinon.stub(Interpreter, "inspect").throws(new Error("my message"));
+      globalThis.reportError.throws(new Error("my other message"));
+
+      assert.deepStrictEqual(
+        await sentFor(unwritableFun()),
+        Type.tuple([a, fixedText]),
+      );
+    });
+  });
+
+  describe("a worker's root process", () => {
+    const messageBody = (number, term) => ({
+      type: "message",
+      number: number,
+      message: Serializer.serialize(term, "client"),
+      isPriority: false,
+    });
+
+    describe("in the worker", () => {
+      let receivedByPage, root;
+
+      beforeEach(() => {
+        becomeWorker(1);
+        receivedByPage = connectWorker(0, 1);
+        root = Scheduler.current();
+      });
+
+      it("has a PID of its own", () => {
+        const pid = Erlang["self/0"]();
+
+        assert.strictEqual(pid, root.pid);
+        assert.deepStrictEqual(pid, rootPidOf(1));
+        assert.notDeepEqual(pid, ERTS.INIT_PID);
+      });
+
+      it("is alive, for its own code and for a process", () => {
+        const isAlive = () => Erlang["is_process_alive/1"](root.pid);
+        let inProcess;
+
+        startOn(1, () => {
+          inProcess = isAlive();
+        });
+
+        assert.deepStrictEqual(isAlive(), Type.boolean(true));
+        assert.deepStrictEqual(inProcess, Type.boolean(true));
+      });
+
+      it("gets what it and a process send to its PID", async () => {
+        Scheduler.send(root.pid, a);
+        startOn(1, () => Scheduler.send(root.pid, b));
+
+        assert.deepStrictEqual(root.mailbox.toArray(), [a, b]);
+
+        await waitForEventLoop();
+        assert.lengthOf(receivedByPage, 0);
+      });
+
+      it("gets what the page sends to its PID", async () => {
+        postFrom(0, messageBody(root.id, a));
+        await waitUntil(() => root.mailbox.toArray().length > 0);
+
+        assert.deepStrictEqual(root.mailbox.toArray(), [a]);
+      });
+
+      it("inherits a table when another process kills the owner", async () => {
+        const table = createTable({pid: root.pid, data: b});
+        const owner = startOn(1);
+        EtsTables.giveAway(table, owner, null);
+        startOn(1, () => kill(owner));
+
+        assert.strictEqual(table.owner, root.pid);
+
+        assert.deepStrictEqual(root.mailbox.toArray(), [
+          Type.tuple([Type.atom("ETS-TRANSFER"), table.id, owner.pid, b]),
+        ]);
+
+        await waitForEventLoop();
+        assert.lengthOf(receivedByPage, 0);
+      });
+    });
+
+    it("gets the page's answer to a message that has its PID", async () => {
+      const received = connectWorker(1);
+      const pageRoot = Scheduler.current();
+
+      postFrom(1, messageBody(0, rootPidOf(1)));
+      await waitUntil(() => pageRoot.mailbox.toArray().length > 0);
+
+      const [pid] = pageRoot.mailbox.toArray();
+      assert.deepStrictEqual(pid, rootPidOf(1));
+
+      Scheduler.send(pid, a);
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(body, messageBody(ProcessNumber.ofRoot(1), a));
+    });
+
+    it("doesn't exist on an adopted slot", async () => {
+      adoptSlot(1);
+      const pageRoot = Scheduler.current();
+      let found, rootPid;
+
+      startOn(1, () => {
+        found = Scheduler.lookup(rootPidOf(1));
+        rootPid = Scheduler.rootProcess().pid;
+        Scheduler.send(rootPidOf(1), a);
+      });
+
+      Scheduler.send(rootPidOf(1), b);
+      await settle(0, 1);
+
+      assert.isNull(found);
+      assert.isNull(Scheduler.lookup(rootPidOf(1)));
+      assert.strictEqual(rootPid, ERTS.INIT_PID);
+      assert.strictEqual(pageRoot.pid, ERTS.INIT_PID);
+      assert.deepStrictEqual(pageRoot.mailbox.toArray(), []);
+    });
+  });
+
+  it("a device drops a reply that can't be written for the slot", async () => {
+    const received = connectWorker(1);
+
+    StandardDevices.reset();
+    StandardDevices.terminal = {write: () => {}};
+
+    try {
+      const request = Type.tuple([
+        Type.atom("io_request"),
+        remotePid(1),
+        unwritableFun(),
+        Type.tuple([
+          Type.atom("put_chars"),
+          Type.atom("unicode"),
+          Type.bitstring("my_text"),
+        ]),
+      ]);
+
+      Scheduler.send(StandardDevices.userPid, request);
+
+      await waitForEventLoop();
+      assert.lengthOf(received, 0);
+    } finally {
+      StandardDevices.reset();
+    }
+  });
+
+  it("a device's reply ends the process that sends the request when writing it does", async () => {
+    const received = connectWorker(1);
+    let hasGoneOn = false;
+
+    StandardDevices.reset();
+    StandardDevices.terminal = {write: () => {}};
+
+    try {
+      const process = startOn(0, () => {
+        Scheduler.send(
+          StandardDevices.userPid,
+          Type.tuple([
+            Type.atom("io_request"),
+            remotePid(1),
+            termRunning(() => kill(Scheduler.current())),
+            Type.tuple([
+              Type.atom("put_chars"),
+              Type.atom("unicode"),
+              Type.bitstring("my_text"),
+            ]),
+          ]),
+        );
+
+        hasGoneOn = true;
+      });
+
+      assert.isFalse(hasGoneOn);
+      assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+      assert.deepStrictEqual(await bodiesSoFar(received), []);
+    } finally {
+      StandardDevices.reset();
+    }
+  });
+
+  describe("links and exit signals", () => {
+    const killAtom = Type.atom("kill");
+    const killed = Type.atom("killed");
+    const noproc = Type.atom("noproc");
+    const normal = Type.atom("normal");
+
+    const exitMessage = (pid, reason) =>
+      Type.tuple([Type.atom("EXIT"), pid, reason]);
+
+    const startTrapping = (slot) => {
+      const process = startOn(slot);
+      process.trapExit = true;
+
+      return process;
+    };
+
+    const exitFrom = (process, dest, reason) =>
+      runIn(process, () => Erlang["exit/2"](dest, reason));
+
+    const linkFrom = (process, pid) =>
+      runIn(process, () => Erlang["link/1"](pid));
+
+    const unlinkFrom = (process, pid) =>
+      runIn(process, () => Erlang["unlink/1"](pid));
+
+    const linksOf = (process) =>
+      Type.listToArray(
+        Type.tupleGet(
+          Erlang["process_info/2"](process.pid, Type.atom("links")),
+          1,
+        ),
+      );
+
+    // Ends the process with the reason of its own code.
+    const end = (process, reason) =>
+      runIn(process, () => Erlang["exit/1"](reason));
+
+    describe("with a process of a worker", () => {
+      let process, received, remote, remoteNumber;
+
+      beforeEach(() => {
+        received = connectWorker(1);
+        process = startOn(0);
+        remote = remotePid(1);
+        remoteNumber = ProcessNumber.encode(1, 1, 3);
+      });
+
+      const fromRemote = async (type, fields = {}) => {
+        postFrom(1, {
+          type: type,
+          number: process.id,
+          from: remoteNumber,
+          ...fields,
+        });
+
+        await settleFrom(1);
+      };
+
+      const linkExit = (reason) =>
+        fromRemote("linkExit", {
+          reason: Serializer.serialize(reason, "client"),
+        });
+
+      const bodies = async (count) =>
+        (await receive(received, count)).map(({body}) => body);
+
+      const reasonOf = ({reason}) => Deserializer.deserialize(reason);
+
+      it("link/1 puts the link in place and tells the other side once", async () => {
+        linkFrom(process, remote);
+        linkFrom(process, remote);
+
+        assert.deepStrictEqual(linksOf(process), [remote]);
+
+        assert.deepStrictEqual(await bodiesSoFar(received), [
+          {type: "link", number: remoteNumber, from: process.id},
+        ]);
+      });
+
+      it("link/2 sets the priority option anew on each call", () => {
+        const priority = Type.list([Type.atom("priority")]);
+        const key = Type.encodeMapKey(remote);
+
+        runIn(process, () => Erlang["link/2"](remote, priority));
+        assert.isTrue(process.links.get(key).priority);
+
+        linkFrom(process, remote);
+        assert.isFalse(process.links.get(key).priority);
+      });
+
+      it("link/1 gives noproc at once for a PID that no process can have", async () => {
+        process.trapExit = true;
+        const pid = remotePid(9);
+
+        linkFrom(process, pid);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(pid, noproc),
+        ]);
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("the other side's link puts a link in place", async () => {
+        await fromRemote("link");
+
+        assert.deepStrictEqual(
+          [...process.links.values()],
+          [{pid: remote, priority: false, unlinkId: null, relinkedId: null}],
+        );
+      });
+
+      it("the other side's link leaves the priority option of one that is there", async () => {
+        Scheduler.linkPid(process, remote, true);
+        await fromRemote("link");
+
+        const [link] = process.links.values();
+        assert.isTrue(link.priority);
+      });
+
+      it("the link of a process to one that has ended is answered with noproc", async () => {
+        kill(process);
+        await fromRemote("link");
+
+        const [body] = await bodies(1);
+
+        assert.strictEqual(body.type, "linkExit");
+        assert.strictEqual(body.number, remoteNumber);
+        assert.strictEqual(body.from, process.id);
+        assert.deepStrictEqual(reasonOf(body), noproc);
+      });
+
+      it("the end sends the exit signal after the link request and the messages", async () => {
+        runIn(process, () => {
+          Erlang["link/1"](remote);
+          Scheduler.send(remote, a);
+          Erlang["exit/1"](b);
+        });
+
+        const all = await bodies(3);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "message", "linkExit"],
+        );
+
+        assert.strictEqual(all[2].number, remoteNumber);
+        assert.strictEqual(all[2].from, process.id);
+        assert.deepStrictEqual(reasonOf(all[2]), b);
+      });
+
+      it("the end sends nothing through a link that is being unlinked", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        kill(process);
+
+        const all = await bodiesSoFar(received);
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "unlink"],
+        );
+      });
+
+      it("the end inspects a reason that can't be written", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+        linkFrom(process, remote);
+        end(process, unwritableFun());
+
+        const all = await bodies(2);
+        assert.deepStrictEqual(reasonOf(all[1]), Type.bitstring("my text"));
+      });
+
+      it("the end sends nothing in a process's close, only in the delivery", async () => {
+        linkFrom(process, remote);
+        const order = [];
+
+        process.onEnd = () => order.push("closed");
+
+        sinon
+          .stub(RemoteProcesses, "sendLinkExit")
+          .callsFake(() => order.push("sent"));
+
+        kill(process);
+
+        assert.deepStrictEqual(order, ["closed", "sent"]);
+      });
+
+      it("an exit signal ends the process with the reason, and takes the link away", async () => {
+        linkFrom(process, remote);
+        await linkExit(a);
+
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("a normal exit signal leaves the process, without the link", async () => {
+        linkFrom(process, remote);
+        await linkExit(normal);
+
+        assert.isNull(process.exitReason);
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("a kill through the link isn't killed", async () => {
+        linkFrom(process, remote);
+        await linkExit(killAtom);
+
+        assert.deepStrictEqual(process.exitReason, killAtom);
+      });
+
+      it("a process that traps exits gets a message, ahead with the priority option", async () => {
+        process.trapExit = true;
+        Scheduler.linkPid(process, remote, true);
+        Scheduler.send(process.pid, b);
+        await linkExit(a);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(remote, a),
+          b,
+        ]);
+      });
+
+      it("an exit signal without a link is dropped", async () => {
+        await linkExit(a);
+
+        assert.isNull(process.exitReason);
+      });
+
+      it("an exit signal whose reason can't be read gives the text of the error", async () => {
+        linkFrom(process, remote);
+        await linkExit(Type.pid("a\x7Fb@host", [1, 2, 3]));
+
+        assert.isTrue(Type.isBinary(process.exitReason));
+      });
+
+      it("unlink/1 takes the link out at once, and drops an exit signal on its way", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        assert.deepStrictEqual(linksOf(process), []);
+
+        await linkExit(a);
+        assert.isNull(process.exitReason);
+
+        const all = await bodies(2);
+        assert.strictEqual(all[1].type, "unlink");
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("unlink/1 sends nothing without a link, or twice", async () => {
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        const all = await bodiesSoFar(received);
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "unlink"],
+        );
+      });
+
+      it("a link made during an unlink stays when the late answer comes", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+
+        const all = await bodies(3);
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "unlink", "link"],
+        );
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.deepStrictEqual(linksOf(process), [remote]);
+
+        await linkExit(a);
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("a link made during an unlink outlives the exit signal of the old one", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+        linkFrom(process, remote);
+
+        const all = await bodies(3);
+
+        // The other side sent it before it got the unlink.
+        await linkExit(Type.atom("normal"));
+        assert.deepStrictEqual(linksOf(process), [remote]);
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        await linkExit(Type.atom("noproc"));
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("noproc"));
+      });
+
+      it("the answer to an earlier unlink doesn't end a later one", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        const all = await bodies(4);
+
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.strictEqual(process.links.size, 1);
+
+        await fromRemote("unlinkAnswer", {id: all[3].id});
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("the other side's unlink takes the link away and is answered", async () => {
+        linkFrom(process, remote);
+        await fromRemote("unlink", {id: 7});
+
+        assert.strictEqual(process.links.size, 0);
+
+        assert.deepStrictEqual((await bodies(2))[1], {
+          type: "unlinkAnswer",
+          number: remoteNumber,
+          from: process.id,
+          id: 7,
+        });
+      });
+
+      it("the unlink of a process that has ended is answered too", async () => {
+        kill(process);
+        await fromRemote("unlink", {id: 7});
+
+        assert.deepStrictEqual(bodyTypes(await receive(received, 1)), [
+          "unlinkAnswer",
+        ]);
+      });
+
+      it("the other side's unlink and link during an unlink change nothing here", async () => {
+        linkFrom(process, remote);
+        unlinkFrom(process, remote);
+
+        await fromRemote("unlink", {id: 7});
+        await fromRemote("link");
+
+        assert.deepStrictEqual(linksOf(process), []);
+
+        const all = await bodies(3);
+        await fromRemote("unlinkAnswer", {id: all[1].id});
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("exit/2 sends the reason and the kind", async () => {
+        exitFrom(process, remote, a);
+
+        runIn(process, () => Erlang["exit_signal/2"](remote, normal));
+
+        const all = await bodies(2);
+
+        assert.deepStrictEqual(
+          all.map(({from, kind, number, type}) => ({from, kind, number, type})),
+          ["exit", "signal"].map((kind) => ({
+            from: process.id,
+            kind: kind,
+            number: remoteNumber,
+            type: "exit",
+          })),
+        );
+
+        assert.deepStrictEqual(all.map(reasonOf), [a, normal]);
+      });
+
+      it("exit/2 inspects a reason that can't be written", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+        exitFrom(process, remote, unwritableFun());
+
+        const [body] = await bodies(1);
+        assert.deepStrictEqual(reasonOf(body), Type.bitstring("my text"));
+      });
+
+      it("exit/2 drops a signal to a PID that no process can have", async () => {
+        exitFrom(process, remotePid(9), a);
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("an exit signal that arrives for a process that has ended is dropped", async () => {
+        const reportErrorStub = sinon.stub(globalThis, "reportError");
+        kill(process);
+
+        await fromRemote("exit", {
+          kind: "exit",
+          reason: Serializer.serialize(a, "client"),
+        });
+
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      for (const type of ["exit", "linkExit"]) {
+        it(`the root process logs and ignores an arriving signal of type ${type}`, async () => {
+          const consoleError = sinon.stub(console, "error");
+          const reportErrorStub = sinon.stub(globalThis, "reportError");
+          const root = Scheduler.current();
+          process = root;
+
+          Scheduler.linkPid(root, remote);
+
+          await fromRemote(type, {
+            kind: "exit",
+            reason: Serializer.serialize(a, "client"),
+          });
+
+          sinon.assert.calledOnce(consoleError);
+          sinon.assert.notCalled(reportErrorStub);
+          assert.isNull(root.exitReason);
+        });
+      }
+
+      it("the root process logs the PID of the process that an arriving signal ended", async () => {
+        const consoleError = sinon.stub(console, "error");
+        Scheduler.link(process, Scheduler.current());
+        linkFrom(process, remote);
+        await linkExit(a);
+
+        assert.deepStrictEqual(process.exitReason, a);
+
+        sinon.assert.calledOnceWithMatch(
+          consoleError,
+          "ignored an exit signal from #PID<0.3.0>",
+        );
+      });
+
+      it("the root process logs and ignores an arriving signal to its alias", async () => {
+        const consoleError = sinon.stub(console, "error");
+        const reportErrorStub = sinon.stub(globalThis, "reportError");
+        const ref = Erlang["alias/1"](Type.list());
+
+        await fromRemote("aliasExit", {
+          ref: Serializer.serialize(ref, "client"),
+          reason: Serializer.serialize(a, "client"),
+          isPriority: false,
+        });
+
+        sinon.assert.calledOnce(consoleError);
+        sinon.assert.notCalled(reportErrorStub);
+        assert.isNull(Scheduler.current().exitReason);
+      });
+
+      it("exit/2 from code that a delivery runs goes out after the signals before it", async () => {
+        const reason = unwritableFun();
+        const otherPid = remotePid(1, 4);
+
+        sinon.stub(Interpreter, "inspect").callsFake(() => {
+          Erlang["exit/2"](otherPid, b);
+          return "my text";
+        });
+
+        linkFrom(process, remote);
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        const all = await bodies(3);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["link", "linkExit", "exit"],
+        );
+
+        assert.deepStrictEqual(all.slice(1).map(reasonOf), [
+          Type.bitstring("my text"),
+          b,
+        ]);
+      });
+
+      it("raises for a link of a process that has ended, with nothing sent", async () => {
+        kill(process);
+        const message = "can't link a process that has ended";
+
+        assert.throws(() => Scheduler.linkPid(process, remote), message);
+
+        sinon.stub(Scheduler, "current").returns(process);
+
+        assert.throws(
+          () => spawnOn(1, entry, {link: {isPriority: false}}),
+          message,
+        );
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("a reset drops the links to other slots", async () => {
+        linkFrom(process, remote);
+        Scheduler.reset();
+
+        assert.strictEqual(process.links.size, 0);
+      });
+    });
+
+    describe("with a process of an adopted slot", () => {
+      beforeEach(() => adoptSlot(1));
+
+      // Everything that the two slots have sent, and what that has made them send, has arrived then.
+      const settleAll = async () => {
+        for (let i = 0; i < 3; ++i) {
+          await settle(0, 1);
+          await settle(1, 0);
+        }
+      };
+
+      it("both sides have the link, and unlink/1 takes both away", async () => {
+        const process1 = startOn(0);
+        const process2 = startOn(1);
+
+        linkFrom(process1, process2.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(linksOf(process1), [process2.pid]);
+        assert.deepStrictEqual(linksOf(process2), [process1.pid]);
+
+        unlinkFrom(process2, process1.pid);
+        await settleAll();
+
+        assert.strictEqual(process1.links.size, 0);
+        assert.strictEqual(process2.links.size, 0);
+
+        kill(process1);
+        await settleAll();
+        assert.isNull(process2.exitReason);
+      });
+
+      it("a link made again while the other side ends gives noproc", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        kill(ending);
+        unlinkFrom(process, ending.pid);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(ending.pid, Type.atom("noproc")),
+        ]);
+
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("both sides agree when unlinks and links cross", async () => {
+        // Each step is what the two do before anything arrives: link (l) or unlink (u), in order.
+        const choices = ["", "l", "u", "lu", "ul", "ulu", "ulul"];
+
+        for (const isLinkedBefore of [false, true]) {
+          for (const steps1 of choices) {
+            for (const steps2 of choices) {
+              const process1 = startOn(0);
+              const process2 = startOn(1);
+
+              if (isLinkedBefore) {
+                linkFrom(process1, process2.pid);
+                await settleAll();
+              }
+
+              const act = (process, other, steps) => {
+                for (const step of steps) {
+                  (step === "l" ? linkFrom : unlinkFrom)(process, other.pid);
+                }
+              };
+
+              act(process1, process2, steps1);
+              act(process2, process1, steps2);
+              await settleAll();
+
+              const sizes = [process1, process2].map(
+                ({links}) => links?.size ?? 0,
+              );
+
+              const text = `linked before: ${isLinkedBefore}, ${steps1} and ${steps2}`;
+              assert.strictEqual(sizes[0], sizes[1], text);
+
+              // The outcome is sure when the sides that did something did the same last.
+              const last = new Set(
+                [steps1, steps2]
+                  .filter((steps) => steps !== "")
+                  .map((steps) => steps.at(-1)),
+              );
+
+              if (last.size < 2) {
+                const isLinked =
+                  last.size === 0 ? isLinkedBefore : last.has("l");
+
+                assert.strictEqual(sizes[0], isLinked ? 1 : 0, text);
+              }
+            }
+          }
+        }
+      });
+
+      it("the last link gives one exit signal when links and unlinks cross the other side's end", async () => {
+        // Each step is what the process does before anything arrives: link (l) or unlink (u), in order.
+        for (const isLinkedBefore of [false, true]) {
+          for (const isLinkedBack of [false, true]) {
+            for (const steps of ["", "l", "u", "lu", "ul", "lul", "ulul"]) {
+              const process = startTrapping(0);
+              const ending = startOn(1);
+
+              if (isLinkedBefore) {
+                linkFrom(process, ending.pid);
+                await settleAll();
+              }
+
+              if (isLinkedBack) {
+                linkFrom(ending, process.pid);
+              }
+
+              kill(ending);
+
+              for (const step of steps) {
+                (step === "l" ? linkFrom : unlinkFrom)(process, ending.pid);
+              }
+
+              await settleAll();
+
+              const isLinked =
+                steps === ""
+                  ? isLinkedBefore || isLinkedBack
+                  : steps.endsWith("l");
+
+              const text = `linked before: ${isLinkedBefore}, linked back: ${isLinkedBack}, ${steps}`;
+              const count = process.mailbox.toArray().length;
+
+              assert.strictEqual(process.links?.size ?? 0, 0, text);
+
+              if (isLinked) {
+                assert.strictEqual(count, 1, text);
+              } else if (!isLinkedBack) {
+                assert.strictEqual(count, 0, text);
+              }
+            }
+          }
+        }
+      });
+
+      it("a message sent before the end comes before the exit signal", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(ending, process.pid);
+
+        runIn(ending, () => {
+          Scheduler.send(process.pid, a);
+          Erlang["exit/1"](b);
+        });
+
+        // Nothing goes past the channel.
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          a,
+          exitMessage(ending.pid, b),
+        ]);
+      });
+
+      it("a message sent before the end comes before the exit signal at a worker too", async () => {
+        const received = connectWorker(2, 1);
+        const ending = startOn(1);
+
+        runIn(ending, () => {
+          Erlang["link/1"](remotePid(2));
+          Scheduler.send(remotePid(2), a);
+          Erlang["exit/1"](b);
+        });
+
+        assert.deepStrictEqual(bodyTypes(await receive(received, 3)), [
+          "link",
+          "message",
+          "linkExit",
+        ]);
+      });
+
+      it("exit/2 comes after a message sent before it, at a worker too", async () => {
+        const received = connectWorker(2, 1);
+        const process = startOn(1);
+
+        runIn(process, () => {
+          Scheduler.send(remotePid(2), a);
+          Erlang["exit/2"](remotePid(2), b);
+        });
+
+        assert.deepStrictEqual(bodyTypes(await receive(received, 2)), [
+          "message",
+          "exit",
+        ]);
+      });
+
+      it("a chain that leaves the slot and comes back goes down", async () => {
+        const process1 = startOn(0);
+        const process2 = startOn(1);
+        const process3 = startOn(0);
+        const process4 = startTrapping(0);
+        linkFrom(process1, process2.pid);
+        linkFrom(process2, process3.pid);
+        linkFrom(process3, process4.pid);
+        await settleAll();
+
+        end(process1, a);
+        await settleAll();
+
+        assert.deepStrictEqual(process2.exitReason, a);
+        assert.deepStrictEqual(process3.exitReason, a);
+
+        assert.deepStrictEqual(process4.mailbox.toArray(), [
+          exitMessage(process3.pid, a),
+        ]);
+      });
+
+      it("link/1 to a process that has ended gives noproc, also without trapping exits", async () => {
+        const ended = startOn(1);
+        kill(ended);
+        const process = startOn(0);
+        const trapping = startTrapping(0);
+
+        linkFrom(process, ended.pid);
+        linkFrom(trapping, ended.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.exitReason, noproc);
+
+        assert.deepStrictEqual(trapping.mailbox.toArray(), [
+          exitMessage(ended.pid, noproc),
+        ]);
+
+        assert.strictEqual(trapping.links.size, 0);
+      });
+
+      it("link/1 to a process whose exit signal is on its way gives that one alone", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        end(ending, a);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(ending.pid, a),
+        ]);
+      });
+
+      it("unlink/1 drops an exit signal that is on its way", async () => {
+        const process = startTrapping(0);
+        const ending = startOn(1);
+        linkFrom(process, ending.pid);
+        await settleAll();
+
+        end(ending, a);
+        unlinkFrom(process, ending.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+        assert.strictEqual(process.links.size, 0);
+      });
+
+      it("a spawned process that ends at once sends its exit signal to the spawner", async () => {
+        const parent = startTrapping(0);
+
+        const pid = spawnFrom(parent, 1, applyEntry("exit", a), {
+          link: {isPriority: false},
+        });
+
+        await waitUntil(() => parent.mailbox.toArray().length > 0);
+
+        assert.deepStrictEqual(parent.mailbox.toArray(), [exitMessage(pid, a)]);
+        assert.strictEqual(parent.links.size, 0);
+      });
+
+      it("a spawned process ends with a spawner that ended before it arrived", async () => {
+        const startDescribed = Scheduler.startDescribed;
+
+        // Keeps the process waiting, so only the exit signal can end it.
+        const startWaiting = (...args) => {
+          const process = startDescribed(...args);
+          process.next = () => Scheduler.pause((stack) => stack.pop());
+
+          return process;
+        };
+
+        const parent = startOn(0);
+
+        const pid = spawnFrom(
+          parent,
+          1,
+          {type: "fun", fun: compiledFun([])},
+          {link: {isPriority: false}},
+        );
+
+        end(parent, a);
+        const {process} = await arrival(pid, startWaiting);
+
+        assert.strictEqual(ProcessNumber.homeSlot(process.id), 1);
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("exit/2 ends a process, kill as killed, and normal does nothing", async () => {
+        const process = startOn(0);
+        const [target1, target2, target3] = [1, 1, 1].map(() => startOn(1));
+        target2.trapExit = true;
+
+        exitFrom(process, target1.pid, a);
+        exitFrom(process, target2.pid, killAtom);
+        exitFrom(process, target3.pid, normal);
+        await settleAll();
+
+        assert.deepStrictEqual(target1.exitReason, a);
+        assert.deepStrictEqual(target2.exitReason, killed);
+        assert.isNull(target3.exitReason);
+      });
+
+      it("exit/2 comes after what the process has sent before", async () => {
+        const process = startOn(0);
+        const target = startTrapping(1);
+
+        runIn(process, () => {
+          Scheduler.send(target.pid, a);
+          Erlang["exit/2"](target.pid, b);
+          Scheduler.send(target.pid, c);
+        });
+
+        await settleAll();
+
+        assert.deepStrictEqual(target.mailbox.toArray(), [
+          a,
+          exitMessage(process.pid, b),
+          c,
+        ]);
+      });
+
+      for (const [hasOption, isAhead] of [
+        [true, true],
+        [false, false],
+      ]) {
+        it(`exit/3 to an alias ${hasOption ? "goes ahead" : "goes last"} ${hasOption ? "with" : "without"} the alias's priority option, which its home knows`, async () => {
+          const process = startOn(0);
+          const target = startTrapping(1);
+
+          const ref = runIn(target, () =>
+            Erlang["alias/1"](
+              Type.list(hasOption ? [Type.atom("priority")] : []),
+            ),
+          );
+
+          Scheduler.prepareSendFor(target.pid, target, c)();
+
+          runIn(process, () =>
+            Erlang["exit/3"](ref, a, Type.list([Type.atom("priority")])),
+          );
+
+          await settleAll();
+
+          const message = exitMessage(process.pid, a);
+
+          assert.deepStrictEqual(
+            target.mailbox.toArray(),
+            isAhead ? [message, c] : [c, message],
+          );
+        });
+      }
+
+      it("exit/2 to an alias ends its process, and to one that is gone nothing", async () => {
+        const process = startOn(0);
+        const target = startOn(1);
+
+        const [ref, goneRef] = runIn(target, () => {
+          const refs = [1, 2].map(() => Erlang["alias/1"](Type.list()));
+          Erlang["unalias/1"](refs[1]);
+          return refs;
+        });
+
+        exitFrom(process, goneRef, a);
+        await settleAll();
+        assert.isNull(target.exitReason);
+
+        exitFrom(process, ref, a);
+        await settleAll();
+        assert.deepStrictEqual(target.exitReason, a);
+      });
+
+      describe("by the page's root process in a handler for the adopted slot", () => {
+        const originalWorkerPool = ERTS.workerPool;
+        let root;
+
+        beforeEach(() => {
+          root = Scheduler.rootProcess();
+          root.trapExit = true;
+        });
+
+        afterEach(() => {
+          ERTS.workerPool = originalWorkerPool;
+        });
+
+        // Lets fun run as the code of the root process while an envelope for the adopted slot is handled.
+        // Returns what fun returns, or throws what it throws.
+        const runAsRoot = async (fun) => {
+          let outcome = null;
+
+          Threads.handlers.runAsRoot = (_body, _peerSlot, slot) => {
+            assert.strictEqual(Scheduler.current(), root);
+            assert.strictEqual(slot, 1);
+
+            try {
+              outcome = {result: fun()};
+            } catch (error) {
+              outcome = {error};
+            }
+          };
+
+          Threads.post(1, {type: "runAsRoot"}, 0);
+          await waitUntil(() => outcome !== null);
+
+          if ("error" in outcome) {
+            throw outcome.error;
+          }
+
+          return outcome.result;
+        };
+
+        const exitEntry = (reason) => applyEntry("exit", reason);
+        const link = {isPriority: false};
+
+        for (const slot of [null, 0, 1]) {
+          const text = slot === null ? "no slot picked" : `slot ${slot} picked`;
+
+          it(`a spawn with a link has the link before the process runs, with ${text}`, async () => {
+            const pid = await runAsRoot(() =>
+              spawnOn(slot, exitEntry(a), {link}),
+            );
+
+            Scheduler.run();
+            await settleAll();
+
+            assert.deepStrictEqual(root.mailbox.toArray(), [
+              exitMessage(pid, a),
+            ]);
+
+            assert.strictEqual(root.links.size, 0);
+          });
+
+          it(`unlink/1 right after a spawn with a link takes it away, with ${text}`, async () => {
+            await runAsRoot(() => {
+              const pid = spawnOn(slot, exitEntry(a), {link});
+              Erlang["unlink/1"](pid);
+            });
+
+            Scheduler.run();
+            await settleAll();
+
+            assert.deepStrictEqual(root.mailbox.toArray(), []);
+            assert.strictEqual(root.links.size, 0);
+          });
+        }
+
+        it("link/1 and then exit/2 give it the real reason", async () => {
+          const process = startOn(1);
+
+          await runAsRoot(() => {
+            Erlang["link/1"](process.pid);
+            Erlang["exit/2"](process.pid, a);
+          });
+
+          await settleAll();
+
+          assert.deepStrictEqual(process.exitReason, a);
+
+          assert.deepStrictEqual(root.mailbox.toArray(), [
+            exitMessage(process.pid, a),
+          ]);
+
+          assert.strictEqual(root.links.size, 0);
+        });
+
+        it("link/1 to a process on an unstarted slot starts the slot first", async () => {
+          let received;
+
+          ERTS.workerPool = {
+            startSlot: sinon.spy((slot) => {
+              received = connectWorker(slot);
+            }),
+          };
+
+          const pid = remotePid(2);
+
+          // What a third thread has told of the process.
+          const canHaveProcess = sinon
+            .stub(Threads, "canHaveProcess")
+            .returns(true);
+
+          await runAsRoot(() => Erlang["link/1"](pid));
+          canHaveProcess.restore();
+
+          sinon.assert.calledOnceWithExactly(ERTS.workerPool.startSlot, 2);
+
+          assert.deepStrictEqual(await bodiesSoFar(received, 2), [
+            {
+              type: "link",
+              number: ProcessNumber.encode(2, 2, 3),
+              from: root.id,
+            },
+          ]);
+        });
+      });
+    });
+
+    describe("from a worker, with the page's own processes", () => {
+      let receivedByPage;
+
+      beforeEach(() => {
+        becomeWorker(1);
+        receivedByPage = connectWorker(0, 1);
+      });
+
+      it("link/1 to PIDs 0 to 2 reaches the page, and so does the end", async () => {
+        const process = startOn(1);
+
+        runIn(process, () => {
+          for (const number of [0, 1, 2]) {
+            Erlang["link/1"](Scheduler.pidFor(number));
+          }
+        });
+
+        kill(process);
+
+        const all = (await receive(receivedByPage, 6)).map(({body}) => body);
+
+        assert.deepStrictEqual(
+          all.map(({number, type}) => [type, number]),
+          [
+            ["link", 0],
+            ["link", 1],
+            ["link", 2],
+            ["linkExit", 0],
+            ["linkExit", 1],
+            ["linkExit", 2],
+          ],
+        );
+      });
+
+      it("exit/2 to PID 0 reaches the page, and not the worker's root process", async () => {
+        const process = startOn(1);
+        exitFrom(process, ERTS.INIT_PID, a);
+
+        const [{body}] = await receive(receivedByPage, 1);
+        assert.strictEqual(body.type, "exit");
+        assert.strictEqual(body.number, 0);
+      });
+
+      it("a link to the worker's root process leaves the one to the page's alone", async () => {
+        const root = Scheduler.current();
+        const process = startOn(1);
+
+        // As the root, which runs the code outside any process.
+        Erlang["link/1"](process.pid);
+        linkFrom(process, ERTS.INIT_PID);
+
+        assert.deepStrictEqual(linksOf(process), [root.pid, ERTS.INIT_PID]);
+
+        const consoleError = sinon.stub(console, "error");
+        end(process, a);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(receivedByPage, 0, 1)).map(({number, type}) => [
+            type,
+            number,
+          ]),
+          [
+            ["link", 0],
+            ["linkExit", 0],
+          ],
+        );
+
+        assert.strictEqual(root.links.size, 0);
+        sinon.assert.calledOnce(consoleError);
+      });
+
+      it("an unlink of the page's root process leaves the link to the worker's alone", async () => {
+        const root = Scheduler.current();
+        const process = startOn(1);
+
+        linkFrom(process, ERTS.INIT_PID);
+        Erlang["link/1"](process.pid);
+        unlinkFrom(process, ERTS.INIT_PID);
+
+        assert.deepStrictEqual(linksOf(process), [root.pid]);
+        assert.deepStrictEqual(linksOf(root), [process.pid]);
+
+        unlinkFrom(process, root.pid);
+
+        assert.deepStrictEqual(linksOf(process), []);
+        assert.strictEqual(root.links.size, 0);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(receivedByPage, 0, 1)).map(({number, type}) => [
+            type,
+            number,
+          ]),
+          [
+            ["link", 0],
+            ["unlink", 0],
+          ],
+        );
+      });
+
+      it("the worker's root process logs and ignores an exit signal from the page", async () => {
+        const root = Scheduler.current();
+        const consoleError = sinon.stub(console, "error");
+        const from = ProcessNumber.encode(0, 0, 3);
+
+        postFrom(0, {type: "link", number: root.id, from: from});
+
+        postFrom(0, {
+          type: "linkExit",
+          number: root.id,
+          from: from,
+          reason: Serializer.serialize(a, "client"),
+        });
+
+        await settleFrom(0);
+
+        sinon.assert.calledOnce(consoleError);
+        assert.isNull(root.exitReason);
+        assert.strictEqual(root.links.size, 0);
+      });
+    });
+
+    it("a process on the page can be linked to its own root process and a worker's", async () => {
+      const received = connectWorker(1);
+      const pageRoot = Scheduler.current();
+      const process = startOn(0);
+
+      linkFrom(process, pageRoot.pid);
+      linkFrom(process, rootPidOf(1));
+
+      assert.deepStrictEqual(linksOf(process), [pageRoot.pid, rootPidOf(1)]);
+
+      unlinkFrom(process, pageRoot.pid);
+
+      assert.deepStrictEqual(linksOf(process), [rootPidOf(1)]);
+      assert.strictEqual(pageRoot.links.size, 0);
+
+      kill(process);
+
+      assert.deepStrictEqual(
+        (await bodiesSoFar(received)).map(({number, type}) => [type, number]),
+        [
+          ["link", ProcessNumber.ofRoot(1)],
+          ["linkExit", ProcessNumber.ofRoot(1)],
+        ],
+      );
+    });
+
+    it("the page's devices can be linked from a worker, and stay when it ends", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+
+      postFrom(1, {type: "link", number: 1, from: from});
+      await settleFrom(1);
+
+      const device = Scheduler.lookup(StandardDevices.userPid);
+      assert.strictEqual(device.links.size, 1);
+
+      postFrom(1, {
+        type: "linkExit",
+        number: 1,
+        from: from,
+        reason: Serializer.serialize(killAtom, "client"),
+      });
+
+      await settleFrom(1);
+
+      assert.strictEqual(device.links.size, 0);
+      assert.isNull(device.exitReason);
+      assert.lengthOf(await bodiesSoFar(received), 0);
+    });
+  });
+
+  describe("monitors", () => {
+    const noproc = Type.atom("noproc");
+    const processType = Type.atom("process");
+
+    const monitorFrom = (process, item, ...options) =>
+      runIn(process, () =>
+        options.length === 0
+          ? Erlang["monitor/2"](processType, item)
+          : Erlang["monitor/3"](processType, item, Type.list(options)),
+      );
+
+    const option = (name, value) => Type.tuple([Type.atom(name), value]);
+
+    const demonitorFrom = (process, ref, ...options) =>
+      runIn(process, () =>
+        Erlang["demonitor/2"](ref, Type.list(options.map(Type.atom))),
+      );
+
+    const end = (process, reason) =>
+      runIn(process, () => Erlang["exit/1"](reason));
+
+    const downMessage = (ref, item, reason, tag = Type.atom("DOWN")) =>
+      Type.tuple([tag, ref, processType, item, reason]);
+
+    const messagesOf = (process) => process.mailbox.toArray();
+
+    describe("with a process of a worker", () => {
+      let process, received, remote, remoteNumber;
+
+      beforeEach(() => {
+        received = connectWorker(1);
+        process = startOn(0);
+        remote = remotePid(1);
+        remoteNumber = ProcessNumber.encode(1, 1, 3);
+      });
+
+      const fromRemote = async (type, fields = {}) => {
+        postFrom(1, {
+          type: type,
+          number: process.id,
+          from: remoteNumber,
+          ...fields,
+        });
+
+        await settleFrom(1);
+      };
+
+      const downFrom = (ref, reason) =>
+        fromRemote("down", {
+          key: Type.encodeMapKey(ref),
+          reason: Serializer.serialize(reason, "client"),
+        });
+
+      const reasonOf = ({reason}) => Deserializer.deserialize(reason);
+
+      it("monitor/2 tells the slot of the process, and keeps the entry here", async () => {
+        const ref = monitorFrom(process, remote);
+        const key = Type.encodeMapKey(ref);
+
+        assert.deepStrictEqual(
+          [...process.monitors],
+          [
+            [
+              key,
+              {
+                ref: ref,
+                owner: process,
+                target: null,
+                remoteNumber: remoteNumber,
+                type: processType,
+                item: remote,
+                key: key,
+                tag: null,
+                priority: false,
+              },
+            ],
+          ],
+        );
+
+        assert.deepStrictEqual(await bodiesSoFar(received), [
+          {type: "monitor", number: remoteNumber, from: process.id, key: key},
+        ]);
+
+        assert.deepStrictEqual(messagesOf(process), []);
+      });
+
+      it("monitor/2 gives noproc at once for a PID that no process can have", async () => {
+        const pid = remotePid(9);
+        const ref = monitorFrom(process, pid);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, pid, noproc),
+        ]);
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("a DOWN gives its message with the reason once, and takes the monitor away", async () => {
+        const ref = monitorFrom(process, remote);
+        await downFrom(ref, a);
+        await downFrom(ref, b);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, remote, a),
+        ]);
+
+        assert.strictEqual(process.monitors.size, 0);
+      });
+
+      it("a DOWN wakes a process that waits for a message", async () => {
+        const waiting = actingFor(0, () =>
+          Scheduler.spawn(
+            () => Scheduler.waitForMessage((stack) => stack.pop()),
+            [],
+          ),
+        );
+
+        Scheduler.run();
+        assert.strictEqual(waiting.status, "waiting");
+
+        const ref = ERTS.uniqueReference();
+        Scheduler.monitorPid(waiting, remote, ref, processType, remote);
+
+        postFrom(1, {
+          type: "down",
+          number: waiting.id,
+          from: remoteNumber,
+          key: Type.encodeMapKey(ref),
+          reason: Serializer.serialize(a, "client"),
+        });
+
+        await waitUntil(() => waiting.status === "done");
+      });
+
+      it("a DOWN has the monitor's tag and goes ahead with the priority option", async () => {
+        const ref = monitorFrom(
+          process,
+          remote,
+          option("tag", c),
+          Type.atom("priority"),
+        );
+
+        Scheduler.send(process.pid, b);
+        await downFrom(ref, a);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, remote, a, c),
+          b,
+        ]);
+      });
+
+      it("a DOWN to a process that has ended is dropped", async () => {
+        const ref = monitorFrom(process, remote);
+        kill(process);
+        await downFrom(ref, a);
+
+        assert.isNull(process.mailbox);
+      });
+
+      it("a DOWN whose reason can't be read has the error's text", async () => {
+        const ref = monitorFrom(process, remote);
+
+        await fromRemote("down", {
+          key: Type.encodeMapKey(ref),
+          reason: "not a term",
+        });
+
+        const [message] = messagesOf(process);
+        assert.isTrue(Type.isBinary(Type.tupleGet(message, 4)));
+      });
+
+      it("demonitor/2 takes the monitor away at once and tells the other slot", async () => {
+        const ref = monitorFrom(process, remote);
+        const key = Type.encodeMapKey(ref);
+
+        assert.deepStrictEqual(
+          demonitorFrom(process, ref, "flush", "info"),
+          Type.boolean(true),
+        );
+
+        assert.strictEqual(process.monitors.size, 0);
+
+        // Its DOWN was on its way.
+        await downFrom(ref, a);
+        assert.deepStrictEqual(messagesOf(process), []);
+
+        assert.deepStrictEqual((await bodiesSoFar(received)).slice(1), [
+          {type: "demonitor", number: remoteNumber, from: process.id, key: key},
+        ]);
+      });
+
+      it("demonitor/2 flushes a DOWN that has arrived, with nothing sent", async () => {
+        const ref = monitorFrom(process, remote);
+        await downFrom(ref, a);
+
+        assert.deepStrictEqual(
+          demonitorFrom(process, ref, "flush", "info"),
+          Type.boolean(false),
+        );
+
+        assert.deepStrictEqual(messagesOf(process), []);
+        assert.deepStrictEqual(bodyTypes(await receive(received, 1)), [
+          "monitor",
+        ]);
+      });
+
+      it("the owner's end takes the monitor away, after what it has sent", async () => {
+        const ref = monitorFrom(process, remote);
+
+        runIn(process, () => {
+          Scheduler.send(remote, a);
+          Erlang["exit/1"](b);
+        });
+
+        const all = await bodiesSoFar(received);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["monitor", "message", "demonitor"],
+        );
+
+        assert.deepStrictEqual(all[2], {
+          type: "demonitor",
+          number: remoteNumber,
+          from: process.id,
+          key: Type.encodeMapKey(ref),
+        });
+      });
+
+      it("the end of the process sends a DOWN after the messages and the exit signal", async () => {
+        await fromRemote("monitor", {key: "my_key"});
+        await fromRemote("link");
+
+        runIn(process, () => {
+          Scheduler.send(remote, a);
+          Erlang["exit/1"](b);
+        });
+
+        const all = await bodiesSoFar(received);
+
+        assert.deepStrictEqual(
+          all.map(({type}) => type),
+          ["message", "linkExit", "down"],
+        );
+
+        assert.strictEqual(all[2].number, remoteNumber);
+        assert.strictEqual(all[2].from, process.id);
+        assert.strictEqual(all[2].key, "my_key");
+        assert.deepStrictEqual(reasonOf(all[2]), b);
+      });
+
+      it("the end sends its DOWN messages before it takes its own monitors away", async () => {
+        monitorFrom(process, remote);
+        await fromRemote("monitor", {key: "my_key"});
+        kill(process);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(received)).map(({type}) => type),
+          ["monitor", "down", "demonitor"],
+        );
+      });
+
+      it("the DOWN has the inspected text of a reason that can't be written", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+        await fromRemote("monitor", {key: "my_key"});
+        end(process, unwritableFun());
+
+        const [body] = await bodiesSoFar(received);
+        assert.deepStrictEqual(reasonOf(body), Type.bitstring("my text"));
+      });
+
+      it("monitors of both slots fire oldest first", async () => {
+        const order = [];
+        const watching = startOn(0);
+
+        sinon
+          .stub(RemoteProcesses, "sendDown")
+          .callsFake(({key}) => order.push([key, messagesOf(watching).length]));
+
+        await fromRemote("monitor", {key: "my_key_1"});
+        monitorFrom(watching, process.pid);
+        await fromRemote("monitor", {key: "my_key_2"});
+        kill(process);
+
+        assert.deepStrictEqual(order, [
+          ["my_key_1", 0],
+          ["my_key_2", 1],
+        ]);
+      });
+
+      it("the end sends no DOWN for a monitor that the other side took away", async () => {
+        await fromRemote("monitor", {key: "my_key_1"});
+        await fromRemote("monitor", {key: "my_key_2"});
+        await fromRemote("demonitor", {key: "my_key_1"});
+        kill(process);
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(received)).map(({key}) => key),
+          ["my_key_2"],
+        );
+      });
+
+      it("a monitor on a process that has ended is answered with noproc", async () => {
+        kill(process);
+        await fromRemote("monitor", {key: "my_key"});
+
+        const [body] = await bodiesSoFar(received);
+
+        assert.strictEqual(body.type, "down");
+        assert.strictEqual(body.number, remoteNumber);
+        assert.strictEqual(body.from, process.id);
+        assert.strictEqual(body.key, "my_key");
+        assert.deepStrictEqual(reasonOf(body), noproc);
+      });
+
+      it("a demonitor for a process that has ended or has no monitor does nothing", async () => {
+        await fromRemote("demonitor", {key: "my_key"});
+        kill(process);
+        await fromRemote("demonitor", {key: "my_key"});
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      for (const [mode, isKept] of [
+        ["explicit_unalias", true],
+        ["demonitor", false],
+        ["reply_demonitor", false],
+      ]) {
+        it(`a DOWN ${isKept ? "keeps" : "drops"} the alias with ${mode}`, async () => {
+          const ref = monitorFrom(
+            process,
+            remote,
+            option("alias", Type.atom(mode)),
+          );
+
+          assert.isNotNull(Scheduler.lookupAlias(ref));
+          await downFrom(ref, a);
+          assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept);
+        });
+      }
+
+      it("a message through a reply_demonitor alias takes the monitor away on both slots", async () => {
+        const ref = monitorFrom(
+          process,
+          remote,
+          option("alias", Type.atom("reply_demonitor")),
+        );
+
+        await fromRemote("aliasMessage", {
+          ref: Serializer.serialize(ref, "client"),
+          message: Serializer.serialize(a, "client"),
+          isPriority: false,
+        });
+
+        await downFrom(ref, b);
+
+        assert.deepStrictEqual(messagesOf(process), [a]);
+        assert.isNull(Scheduler.lookupAlias(ref));
+
+        assert.deepStrictEqual(
+          (await bodiesSoFar(received)).map(({type}) => type),
+          ["monitor", "demonitor"],
+        );
+      });
+
+      it("the spawn has the monitor's key, and the spawner the entry and the alias", async () => {
+        const ref = ERTS.uniqueReference();
+
+        const pid = spawnFrom(process, 1, entry, {
+          monitor: {
+            ref: ref,
+            options: {tag: b, alias: "demonitor", priority: true},
+          },
+        });
+
+        const [{body}] = await receive(received, 1);
+        assert.strictEqual(body.monitorKey, Type.encodeMapKey(ref));
+        assert.strictEqual(body.parentNumber, process.id);
+
+        const [monitor] = process.monitors.values();
+        assert.deepStrictEqual(monitor.item, pid);
+        assert.strictEqual(monitor.remoteNumber, body.number);
+        assert.deepStrictEqual(monitor.tag, b);
+        assert.isTrue(monitor.priority);
+        assert.strictEqual(Scheduler.lookupAlias(ref).mode, "demonitor");
+      });
+
+      it("the spawn has no monitor's key without the monitor option", async () => {
+        spawnFrom(process, 1, entry);
+
+        const [{body}] = await receive(received, 1);
+        assert.isNull(body.monitorKey);
+        assert.isNull(process.monitors);
+      });
+
+      it("raises for a monitor of a process that has ended, with nothing sent", async () => {
+        kill(process);
+        const message = "can't monitor from or on a process that has ended";
+        const ref = ERTS.uniqueReference();
+
+        assert.throws(
+          () => Scheduler.monitorPid(process, remote, ref, processType, remote),
+          message,
+        );
+
+        sinon.stub(Scheduler, "current").returns(process);
+
+        assert.throws(
+          () => spawnOn(1, entry, {monitor: {ref: ref, options: {}}}),
+          message,
+        );
+
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("a reset drops the monitors from and on other slots, and no others", async () => {
+        const other = startOn(0);
+        monitorFrom(process, remote);
+        monitorFrom(process, other.pid);
+        monitorFrom(other, process.pid);
+        await fromRemote("monitor", {key: "my_key"});
+        assert.strictEqual(process.monitoredBy.size, 2);
+
+        Scheduler.reset();
+
+        assert.strictEqual(process.monitors.size, 1);
+        assert.strictEqual(process.monitoredBy.size, 1);
+      });
+    });
+
+    describe("with a process of an adopted slot", () => {
+      beforeEach(() => adoptSlot(1));
+
+      const settleAll = async () => {
+        for (let i = 0; i < 3; ++i) {
+          await settle(0, 1);
+          await settle(1, 0);
+        }
+      };
+
+      it("the DOWN comes after a message sent before the end, and after the EXIT", async () => {
+        const process = startOn(0);
+        const ending = startOn(1);
+        process.trapExit = true;
+
+        const ref = monitorFrom(process, ending.pid);
+        runIn(process, () => Erlang["link/1"](ending.pid));
+        await settleAll();
+
+        runIn(ending, () => {
+          Scheduler.send(process.pid, a);
+          Erlang["exit/1"](b);
+        });
+
+        // Nothing goes past the channel.
+        assert.deepStrictEqual(messagesOf(process), []);
+
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(process), [
+          a,
+          Type.tuple([Type.atom("EXIT"), ending.pid, b]),
+          downMessage(ref, ending.pid, b),
+        ]);
+      });
+
+      it("the DOWN comes after the ETS-TRANSFER of the ended process", async () => {
+        const heir = startOn(0);
+        let table;
+
+        const owner = startOn(1, () => {
+          table = createTable({pid: heir.pid, data: c});
+        });
+
+        const ref = monitorFrom(heir, owner.pid);
+        await settleAll();
+        end(owner, a);
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(heir), [
+          Type.tuple([Type.atom("ETS-TRANSFER"), table.id, owner.pid, c]),
+          downMessage(ref, owner.pid, a),
+        ]);
+      });
+
+      it("monitor/2 by name goes over the channel too, and the DOWN has the name", async () => {
+        const name = Type.atom("my_name");
+        const process = startOn(0);
+        const target = startOn(1);
+        Scheduler.register(name, target);
+
+        const ref = monitorFrom(process, name);
+        assert.isNull(target.monitoredBy);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 1);
+
+        end(target, a);
+        await settleAll();
+
+        const item = Type.tuple([name, Type.atom(ERTS.nodeTable.CLIENT_NODE)]);
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, item, a),
+        ]);
+      });
+
+      it("monitor/2 of a process that has ended gives noproc", async () => {
+        const process = startOn(0);
+        const ended = startOn(1);
+        kill(ended);
+
+        const ref = monitorFrom(process, ended.pid);
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, ended.pid, noproc),
+        ]);
+
+        assert.strictEqual(process.monitors.size, 0);
+      });
+
+      it("demonitor/2 with flush drops a DOWN that is on its way", async () => {
+        const process = startOn(0);
+        const ending = startOn(1);
+        const ref = monitorFrom(process, ending.pid);
+        await settleAll();
+
+        end(ending, a);
+
+        assert.deepStrictEqual(
+          demonitorFrom(process, ref, "flush", "info"),
+          Type.boolean(true),
+        );
+
+        await settleAll();
+        assert.deepStrictEqual(messagesOf(process), []);
+      });
+
+      it("demonitor/2 and the owner's end take the monitor away on the other slot", async () => {
+        const process = startOn(0);
+        const target = startOn(1);
+        const ref = monitorFrom(process, target.pid);
+        monitorFrom(process, target.pid);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 2);
+
+        demonitorFrom(process, ref);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 1);
+
+        kill(process);
+        await settleAll();
+        assert.strictEqual(target.monitoredBy.size, 0);
+      });
+
+      it("a spawned process that ends at once sends its DOWN to the spawner", async () => {
+        const parent = startOn(0);
+        const ref = ERTS.uniqueReference();
+
+        const pid = spawnFrom(parent, 1, applyEntry("exit", a), {
+          monitor: {ref: ref, options: {}},
+        });
+
+        await waitUntil(() => messagesOf(parent).length > 0);
+
+        assert.deepStrictEqual(messagesOf(parent), [downMessage(ref, pid, a)]);
+
+        assert.strictEqual(parent.monitors.size, 0);
+      });
+
+      it("a process spawned with a link and a monitor gives the EXIT, then the DOWN", async () => {
+        const parent = startOn(0);
+        parent.trapExit = true;
+        const ref = ERTS.uniqueReference();
+
+        const pid = spawnFrom(parent, 1, applyEntry("exit", a), {
+          link: {isPriority: false},
+          monitor: {ref: ref, options: {}},
+        });
+
+        await waitUntil(() => messagesOf(parent).length > 1);
+
+        assert.deepStrictEqual(messagesOf(parent), [
+          Type.tuple([Type.atom("EXIT"), pid, a]),
+          downMessage(ref, pid, a),
+        ]);
+      });
+
+      it("the root process can have a monitor, and be watched from the other slot", async () => {
+        const root = Scheduler.current();
+        const process = startOn(1);
+
+        const ref = Erlang["monitor/2"](processType, process.pid);
+        monitorFrom(process, root.pid);
+        await settleAll();
+
+        assert.strictEqual(root.monitoredBy.size, 1);
+        assert.deepStrictEqual(messagesOf(process), []);
+
+        end(process, a);
+        await settleAll();
+
+        assert.strictEqual(root.monitoredBy.size, 0);
+
+        assert.deepStrictEqual(messagesOf(root), [
+          downMessage(ref, process.pid, a),
+        ]);
+      });
+
+      it("a process of the adopted slot can watch one of the page's own", async () => {
+        const process = startOn(1);
+        const target = startOn(0);
+
+        const ref = monitorFrom(process, target.pid);
+        await settleAll();
+        end(target, a);
+        await settleAll();
+
+        assert.deepStrictEqual(messagesOf(process), [
+          downMessage(ref, target.pid, a),
+        ]);
+      });
+
+      it("spawn_opt/4 with the monitor option, as in spawn_monitor, watches a process that it starts there", async () => {
+        const parent = startOn(0);
+
+        const result = runIn(parent, () => {
+          Threads.nextSpawnSlot = 1;
+
+          return Erlang["spawn_opt/4"](
+            erlang,
+            Type.atom("exit"),
+            Type.list([a]),
+            Type.list([Type.atom("monitor")]),
+          );
+        });
+
+        const [pid, ref] = Type.tupleToArray(result);
+
+        assert.deepStrictEqual(
+          pid,
+          Scheduler.pidFor(ProcessNumber.encode(0, 1, 3)),
+        );
+
+        await waitUntil(() => messagesOf(parent).length > 0);
+
+        assert.deepStrictEqual(messagesOf(parent), [downMessage(ref, pid, a)]);
+      });
+
+      it("spawn_request/4 with the monitor option gives the reply, then the DOWN with the same reference", async () => {
+        const parent = startOn(0);
+
+        const ref = runIn(parent, () => {
+          Threads.nextSpawnSlot = 1;
+
+          return Erlang_Erts_Internal["spawn_request/4"](
+            erlang,
+            Type.atom("exit"),
+            Type.list([a]),
+            Type.list([Type.atom("monitor")]),
+          );
+        });
+
+        const pid = Scheduler.pidFor(ProcessNumber.encode(0, 1, 3));
+
+        await waitUntil(() => messagesOf(parent).length > 1);
+
+        assert.deepStrictEqual(messagesOf(parent), [
+          Type.tuple([Type.atom("spawn_reply"), ref, Type.atom("ok"), pid]),
+          downMessage(ref, pid, a),
+        ]);
+      });
+    });
+
+    it("a monitor from a third slot waits for the spawn of its target", async () => {
+      const received = connectWorker(2);
+      connectWorker(1);
+
+      const number = ProcessNumber.encode(1, 0, 3);
+      const key = Type.encodeMapKey(referenceOf(2));
+      const from = ProcessNumber.encode(2, 2, 3);
+
+      postFrom(2, {type: "monitor", number: number, from: from, key: key}, [
+        [ProcessNumber.slotPair(1, 0), 1],
+      ]);
+
+      for (let i = 0; i < 10; ++i) {
+        await waitForEventLoop();
+      }
+
+      // No noproc.
+      assert.deepStrictEqual(await bodiesSoFar(received, 2), []);
+
+      postFrom(1, {
+        type: "spawn",
+        number: number,
+        entryType: "apply",
+        entry: Serializer.serialize(
+          Type.tuple([erlang, Type.atom("exit"), Type.list([a])]),
+          "client",
+        ),
+        flags: null,
+        groupLeader: Serializer.serialize(StandardDevices.userPid, "client"),
+        origin: null,
+        parentNumber: ProcessNumber.encode(1, 1, 3),
+        isLinked: false,
+        monitorKey: null,
+      });
+
+      await receive(received, 1);
+
+      assert.deepStrictEqual(await bodiesSoFar(received, 2), [
+        {
+          type: "down",
+          number: from,
+          from: number,
+          key: key,
+          reason: Serializer.serialize(a, "client"),
+        },
+      ]);
+    });
+
+    // What io:request/2 does, whose code waits for the reply or the DOWN.
+    describe("an :io request from a worker", () => {
+      const ioRequest = (from, ref) =>
+        Type.tuple([
+          Type.atom("io_request"),
+          from,
+          ref,
+          Type.tuple([
+            Type.atom("put_chars"),
+            Type.atom("unicode"),
+            Type.bitstring("my_text"),
+          ]),
+        ]);
+
+      const namedItem = (name) =>
+        Type.tuple([Type.atom(name), Type.atom(ERTS.nodeTable.CLIENT_NODE)]);
+
+      for (const [text, number, getItem, expectedItem] of [
+        ["by PID", 1, () => StandardDevices.userPid, null],
+        ["as user", 1, () => Type.atom("user"), () => namedItem("user")],
+        [
+          "as standard_error",
+          2,
+          () => Type.atom("standard_error"),
+          () => namedItem("standard_error"),
+        ],
+      ]) {
+        it(`monitors the page's device ${text}, from the worker's side`, async () => {
+          becomeWorker(1);
+          const received = connectWorker(0, 1);
+          const process = startOn(1);
+
+          const ref = runIn(process, () => {
+            const ref = Erlang["monitor/2"](processType, getItem());
+            const device = Scheduler.pidFor(number);
+            Scheduler.send(device, ioRequest(process.pid, ref));
+
+            return ref;
+          });
+
+          // No noproc.
+          assert.deepStrictEqual(messagesOf(process), []);
+
+          assert.deepStrictEqual(
+            [...process.monitors.values()][0].item,
+            expectedItem === null ? getItem() : expectedItem(),
+          );
+
+          demonitorFrom(process, ref, "flush");
+
+          assert.deepStrictEqual(
+            (await bodiesSoFar(received, 0, 1)).map((body) => [
+              body.type,
+              body.number,
+            ]),
+            [
+              ["monitor", number],
+              ["message", number],
+              ["demonitor", number],
+            ],
+          );
+        });
+      }
+
+      it("gets its reply and no DOWN, from the page's side", async () => {
+        const printed = [];
+
+        StandardDevices.reset();
+        StandardDevices.terminal = {write: (text) => printed.push(text)};
+
+        try {
+          const received = connectWorker(1);
+          const from = ProcessNumber.encode(1, 1, 3);
+          const ref = referenceOf(1);
+          const key = Type.encodeMapKey(ref);
+
+          postFrom(1, {type: "monitor", number: 1, from: from, key: key});
+
+          postFrom(1, {
+            type: "message",
+            number: 1,
+            message: Serializer.serialize(
+              ioRequest(remotePid(1), ref),
+              "client",
+            ),
+            isPriority: false,
+          });
+
+          await settleFrom(1);
+
+          const device = Scheduler.lookup(StandardDevices.userPid);
+          assert.strictEqual(device.monitoredBy.size, 1);
+
+          postFrom(1, {type: "demonitor", number: 1, from: from, key: key});
+          await settleFrom(1);
+
+          assert.strictEqual(device.monitoredBy.size, 0);
+          assert.deepStrictEqual(printed, ["my_text"]);
+
+          const all = await bodiesSoFar(received);
+
+          assert.deepStrictEqual(
+            all.map(({type}) => type),
+            ["message"],
+          );
+
+          assert.deepStrictEqual(
+            Deserializer.deserialize(all[0].message),
+            Type.tuple([Type.atom("io_reply"), ref, Type.atom("ok")]),
+          );
+        } finally {
+          StandardDevices.reset();
+        }
+      });
+    });
+  });
+
+  describe("the page's own processes, from a worker", () => {
+    let receivedByPage;
+
+    beforeEach(() => {
+      becomeWorker(1);
+      receivedByPage = connectWorker(0, 1);
+    });
+
+    const numbers = async (count) =>
+      (await receive(receivedByPage, count)).map(({body}) => body.number);
+
+    it("get what a process sends to PIDs 0 to 2", async () => {
+      startOn(1, () => {
+        for (const number of [0, 1, 2]) {
+          Scheduler.send(Scheduler.pidFor(number), a);
+        }
+      });
+
+      assert.deepStrictEqual(await numbers(3), [0, 1, 2]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+    });
+
+    it("get what is sent to the devices by name", async () => {
+      assert.isTrue(Scheduler.sendToName(Type.atom("user"), a));
+      assert.isTrue(Scheduler.sendToName(Type.atom("standard_error"), a));
+
+      assert.deepStrictEqual(await numbers(2), [1, 2]);
+    });
+
+    it("get what the worker's root process sends to PIDs 0 to 2", async () => {
+      for (const number of [0, 1, 2]) {
+        Scheduler.send(Scheduler.pidFor(number), a);
+      }
+
+      assert.deepStrictEqual(await numbers(3), [0, 1, 2]);
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), []);
+    });
+
+    it("don't get what is sent to the worker's root process by its name", async () => {
+      const name = Type.atom("my_name");
+      Scheduler.register(name, Scheduler.current());
+
+      startOn(1, () => Scheduler.sendToName(name, a));
+
+      assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [a]);
+
+      await waitForEventLoop();
+      assert.lengthOf(receivedByPage, 0);
+    });
+  });
+
+  it("the page's devices answer what comes from a worker", async () => {
+    const printed = [];
+
+    StandardDevices.reset();
+    StandardDevices.terminal = {write: (text) => printed.push(text)};
+
+    try {
+      const received = connectWorker(1);
+
+      const request = Type.tuple([
+        Type.atom("io_request"),
+        remotePid(1),
+        Type.atom("my_ref"),
+        Type.tuple([
+          Type.atom("put_chars"),
+          Type.atom("unicode"),
+          Type.bitstring("my_text"),
+        ]),
+      ]);
+
+      postFrom(1, {
+        type: "message",
+        number: 1,
+        message: Serializer.serialize(request, "client"),
+        isPriority: false,
+      });
+
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(printed, ["my_text"]);
+      assert.strictEqual(body.number, ProcessNumber.encode(1, 1, 3));
+      assert.deepStrictEqual(
+        Deserializer.deserialize(body.message),
+        Type.tuple([
+          Type.atom("io_reply"),
+          Type.atom("my_ref"),
+          Type.atom("ok"),
+        ]),
+      );
+    } finally {
+      StandardDevices.reset();
+    }
+  });
+
+  describe("message timers", () => {
+    let clock, key, ref;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      ref = ERTS.uniqueReference();
+      key = Type.encodeMapKey(ref);
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      clock.restore();
+    });
+
+    describe("for a process of a worker", () => {
+      const number = ProcessNumber.encode(1, 1, 3);
+      let received;
+
+      beforeEach(() => {
+        received = connectWorker(1);
+      });
+
+      it("post the message when they expire", async () => {
+        Scheduler.startTimer(ref, remotePid(1), a, 100);
+
+        const [{body: watchBody}] = await receive(received, 1);
+
+        assert.deepStrictEqual(watchBody, {
+          type: "watchTimer",
+          key: key,
+          number: number,
+        });
+
+        assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+        clock.tick(101);
+
+        const [, {body: unwatchBody}, {body}] = await receive(received, 3);
+
+        assert.deepStrictEqual(unwatchBody, {
+          type: "unwatchTimer",
+          key: key,
+          number: number,
+        });
+
+        assert.strictEqual(body.type, "message");
+        assert.strictEqual(body.number, number);
+        assert.deepStrictEqual(Deserializer.deserialize(body.message), a);
+        assert.isNull(Scheduler.readTimer(ref));
+      });
+
+      it("tell the home when they're cancelled", async () => {
+        Scheduler.startTimer(ref, remotePid(1), a, 100);
+
+        assert.strictEqual(Scheduler.cancelTimer(ref), 100);
+        assert.strictEqual(clock.countTimers(), 0);
+
+        assert.deepStrictEqual(bodyTypes(await receive(received, 2)), [
+          "watchTimer",
+          "unwatchTimer",
+        ]);
+      });
+
+      it("raise when the message can't be written, with no timer set", async () => {
+        assert.throws(() =>
+          Scheduler.startTimer(ref, remotePid(1), unwritableFun(), 100),
+        );
+
+        assert.isNull(Scheduler.readTimer(ref));
+        assert.strictEqual(clock.countTimers(), 0);
+
+        Scheduler.send(remotePid(1), a);
+        assert.deepStrictEqual(bodyTypes(await receive(received, 1)), [
+          "message",
+        ]);
+      });
+
+      it("go when the home says that the process has ended", async () => {
+        Scheduler.startTimer(ref, remotePid(1), a, 100);
+
+        postFrom(1, {type: "timerEvent", keys: [key], event: "ended"});
+        await waitUntil(() => Scheduler.readTimer(ref) === null);
+
+        assert.strictEqual(clock.countTimers(), 0);
+
+        // The home has forgotten the timer itself.
+        Scheduler.send(remotePid(1), a);
+        assert.deepStrictEqual(bodyTypes(await receive(received, 2)), [
+          "watchTimer",
+          "message",
+        ]);
+      });
+    });
+
+    it("sets none for a made-up PID", () => {
+      ERTS.workerPool = {startSlot: sinon.spy()};
+
+      Scheduler.startTimer(ref, remotePid(9), a, 100);
+
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.strictEqual(clock.countTimers(), 0);
+      sinon.assert.notCalled(ERTS.workerPool.startSlot);
+    });
+
+    it("go on when the process that set them has ended, from its slot", async () => {
+      const received = connectWorker(2, 1);
+
+      const setter = startOn(1, () =>
+        Scheduler.startTimer(ref, remotePid(2), a, 100),
+      );
+
+      kill(setter);
+      clock.tick(101);
+
+      assert.deepStrictEqual(bodyTypes(await receive(received, 3)), [
+        "watchTimer",
+        "unwatchTimer",
+        "message",
+      ]);
+    });
+
+    it("for a name in a worker post the message for a device", async () => {
+      becomeWorker(1);
+      const receivedByPage = connectWorker(0, 1);
+
+      Scheduler.startTimer(ref, Type.atom("user"), a, 100);
+      clock.tick(101);
+
+      const [{body}] = await receive(receivedByPage, 1);
+
+      assert.strictEqual(body.type, "message");
+      assert.strictEqual(body.number, 1);
+    });
+
+    it("for a name follow the name to a process on another slot", async () => {
+      adoptSlot(1);
+      const name = Type.atom("my_name");
+      const first = startOn(0);
+      const second = startOn(1);
+
+      Scheduler.register(name, first);
+      Scheduler.startTimer(ref, name, a, 100);
+      Scheduler.unregister(name);
+      Scheduler.register(name, second);
+
+      clock.tick(101);
+      await settle(0, 1);
+
+      assert.deepStrictEqual(first.mailbox.toArray(), []);
+      assert.deepStrictEqual(second.mailbox.toArray(), [a]);
+    });
+
+    it("for a name raise at expiry when the message can't be written", async () => {
+      adoptSlot(1);
+      const name = Type.atom("my_name");
+      const process = startOn(1);
+
+      Scheduler.register(name, process);
+      Scheduler.startTimer(ref, name, unwritableFun(), 100);
+
+      assert.throws(() => clock.tick(101));
+      await settle(0, 1);
+
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+    });
+
+    it("for the page's root process, set in a worker, post to the page", async () => {
+      becomeWorker(1);
+      const receivedByPage = connectWorker(0, 1);
+
+      startOn(1, () => Scheduler.startTimer(ref, ERTS.INIT_PID, a, 100));
+      clock.tick(101);
+
+      const envelopes = await receive(receivedByPage, 3);
+
+      assert.deepStrictEqual(
+        envelopes.map(({body}) => [body.type, body.number]),
+        [
+          ["watchTimer", 0],
+          ["unwatchTimer", 0],
+          ["message", 0],
+        ],
+      );
+    });
+
+    it("for a worker's root process, set in that worker, stay there", async () => {
+      becomeWorker(1);
+      const receivedByPage = connectWorker(0, 1);
+      const root = Scheduler.current();
+
+      Scheduler.startTimer(ref, root.pid, a, 100);
+      clock.tick(101);
+
+      assert.deepStrictEqual(root.mailbox.toArray(), [a]);
+
+      // The first thing that the page gets.
+      Threads.post(0, {type: "last"}, 1);
+      assert.deepStrictEqual(bodyTypes(await receive(receivedByPage, 1)), [
+        "last",
+      ]);
+    });
+
+    it("for a worker's root process, set in the page, post to the worker", async () => {
+      const received = connectWorker(1);
+
+      Scheduler.startTimer(ref, rootPidOf(1), a, 100);
+      clock.tick(101);
+
+      const envelopes = await receive(received, 3);
+      const number = ProcessNumber.ofRoot(1);
+
+      assert.deepStrictEqual(
+        envelopes.map(({body}) => [body.type, body.number]),
+        [
+          ["watchTimer", number],
+          ["unwatchTimer", number],
+          ["message", number],
+        ],
+      );
+    });
+
+    describe("for a process of an adopted slot", () => {
+      let process;
+
+      beforeEach(() => {
+        adoptSlot(1);
+        process = startOn(1);
+      });
+
+      const suspend = () => Scheduler.suspend(Scheduler.current(), process);
+      const unsuspend = () => Scheduler.unsuspend(Scheduler.current(), process);
+
+      // The home's answers have come back then too.
+      const settleBoth = async () => {
+        await settle(0, 1);
+        await settle(1, 0);
+      };
+
+      it("send the message", async () => {
+        Scheduler.startTimer(ref, process.pid, a, 100);
+        await settleBoth();
+        assert.strictEqual(process.remoteTimers.size, 1);
+
+        clock.tick(101);
+        await settle(0, 1);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [a]);
+        assert.strictEqual(process.remoteTimers.size, 0);
+      });
+
+      it("are dropped when it ends", async () => {
+        Scheduler.startTimer(ref, process.pid, a, 100);
+        await settle(0, 1);
+
+        kill(process);
+        await settle(1, 0);
+
+        assert.isNull(Scheduler.readTimer(ref));
+        assert.strictEqual(clock.countTimers(), 0);
+        assert.isNull(process.remoteTimers);
+      });
+
+      it("are dropped when it had ended before", async () => {
+        kill(process);
+
+        Scheduler.startTimer(ref, process.pid, a, 100);
+        assert.strictEqual(Scheduler.readTimer(ref), 100);
+        await settleBoth();
+
+        assert.isNull(Scheduler.readTimer(ref));
+        assert.strictEqual(clock.countTimers(), 0);
+      });
+
+      it("stand still while it's suspended", async () => {
+        Scheduler.startTimer(ref, process.pid, a, 100);
+        await settleBoth();
+
+        suspend();
+        await settleBoth();
+        clock.tick(1_000);
+        assert.strictEqual(Scheduler.readTimer(ref), 100);
+
+        unsuspend();
+        await settleBoth();
+        clock.tick(101);
+        await settle(0, 1);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [a]);
+      });
+
+      it("with one deadline expire in order after a suspend", async () => {
+        const otherRef = ERTS.uniqueReference();
+        Scheduler.startTimer(ref, process.pid, a, 100.5);
+        Scheduler.startTimer(otherRef, process.pid, b, 100.5);
+        await settleBoth();
+
+        // A clock that moves between any two reads of it, and more so during the pause.
+        const now = performance.now;
+        let time = 0;
+        let step = 10;
+        performance.now = () => (time += step);
+
+        suspend();
+        await settleBoth();
+        step = 1;
+        unsuspend();
+        await settleBoth();
+        performance.now = now;
+
+        clock.tick(200);
+        await settle(0, 1);
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [a, b]);
+      });
+
+      it("stand still when it was suspended before", async () => {
+        suspend();
+
+        Scheduler.startTimer(ref, process.pid, a, 100);
+        await settleBoth();
+
+        clock.tick(1_000);
+        assert.strictEqual(Scheduler.readTimer(ref), 100);
+      });
+    });
+  });
+});

@@ -86,6 +86,16 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_printed_text("processes_page_results processes_page_results set   0 ")
   end
 
+  feature "Process.list/0 lists the live processes", %{session: session} do
+    session
+    |> visit(ProcessesPage)
+    |> click(button("List processes"))
+    |> assert_text(
+      css("#result"),
+      "%{has_killed?: false, has_self?: true, has_spawned?: true, same_count?: true}"
+    )
+  end
+
   feature "an action waits for a message", %{session: session} do
     session
     |> visit(ProcessesPage)
@@ -155,6 +165,22 @@ defmodule HologramFeatureTests.ProcessesTest do
     |> await_printed_text("(RuntimeError) my linked crash")
   end
 
+  # The page's actions share a process, so a flag left on would turn the second crash into a message too.
+  feature "a crash of a linked process fails an action after one that trapped exits", %{
+    session: session
+  } do
+    session =
+      session
+      |> visit(ProcessesPage)
+      |> record_console("error")
+      |> click(button("Catch linked crash"))
+      |> assert_text(css("#result"), ~s'{:trapped, "my linked crash", true}')
+
+    assert_js_error(session, "(exit) {:my_linked_crash, ", fn ->
+      click(session, button("Crash linked process"))
+    end)
+  end
+
   feature "exit/1 in an action is reported as an uncaught error", %{session: session} do
     session = visit(session, ProcessesPage)
 
@@ -204,12 +230,14 @@ defmodule HologramFeatureTests.ProcessesTest do
 
     assert [[report]] = script_result(session, "return globalThis.__printed;")
 
-    assert report =~ "[error] ** Task #{result_pid(session)} terminating\n"
-    assert report =~ "** Reason for termination == \n** {{nocatch,"
+    # The report can't be formatted, so it's printed as an Erlang term, like on the server.
+    assert report =~ "[error] FORMATTER CRASH: {report,"
+    assert report =~ "#{result_pid(session)}"
+    assert report =~ "{nocatch,"
     assert report =~ "'Elixir.HologramFeatureTests.InspectFixtures.ThrowingStruct'"
   end
 
-  # The report prints the reason as an Erlang term, so the message of the error isn't in it.
+  # The report prints the reason as a term, so the message of the error isn't in it.
   feature "a task that raises an error whose message reads self() logs its own PID", %{
     session: session
   } do
@@ -222,12 +250,14 @@ defmodule HologramFeatureTests.ProcessesTest do
 
     assert [[report]] = script_result(session, "return globalThis.__printed;")
 
-    assert report =~ "[error] ** Task #{result_pid(session)} terminating\n"
-    assert report =~ "'Elixir.HologramFeatureTests.SelfExceptionFixture'"
+    assert report =~ "[error] ** Task #PID#{result_pid(session)} terminating\n"
+    assert report =~ "HologramFeatureTests.SelfExceptionFixture"
   end
 
   # The GenServer logs its crash itself too, so the message of its error has its own PID.
-  feature "a GenServer whose state can't be inspected logs its crash", %{session: session} do
+  feature "a GenServer whose last message can't be inspected logs its crash", %{
+    session: session
+  } do
     session =
       session
       |> visit(ProcessesPage)
@@ -242,11 +272,10 @@ defmodule HologramFeatureTests.ProcessesTest do
     assert report =~
              "[error] GenServer #PID#{pid} terminating\n** (HologramFeatureTests.SelfExceptionFixture) raised in #PID#{pid}\n"
 
-    assert report =~ ~s'\nLast message: {:"$gen_cast", :crash}\n'
-
+    # The state isn't there, since the app logs at the warning level.
     assert String.ends_with?(
              report,
-             "\nState: %{__struct__: HologramFeatureTests.InspectFixtures.ThrowingStruct, value: 1} (message derivation failed: ** (throw) :my_failure)"
+             ~s'\nLast message: {:"$gen_cast", {:crash, %{__struct__: HologramFeatureTests.InspectFixtures.ThrowingStruct, value: 1}}} (message derivation failed: ** (throw) :my_failure)'
            )
   end
 

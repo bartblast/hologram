@@ -126,7 +126,7 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // Client-only test: on the server the formatter names the functions of each module itself.
+    // Client-only: on the server the formatter names the functions of each module itself.
     it("uses what a module registered about its functions", () => {
       const args = Type.list([Type.integer(1)]);
 
@@ -193,7 +193,7 @@ describe("Erlang_Erl_Kernel_Errors", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - OTP's formatter crashes here.
+    // Client-only: OTP's formatter crashes here.
     it("os cmd: the shell fails to start for a reason that isn't an atom", () => {
       const result = formatCmdError(
         Type.list([Type.charlist("ls")]),

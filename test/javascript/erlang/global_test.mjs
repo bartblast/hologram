@@ -397,7 +397,7 @@ describe("Erlang_Global", () => {
       );
     });
 
-    // On the BEAM the trace starts at gen_server:mc_send/6, so this has no Elixir consistency test.
+    // Client-only: on the BEAM the trace starts at gen_server:mc_send/6.
     it("is in the trace once when a node is invalid", () => {
       assertPortOnceInTrace(
         "global",
@@ -671,7 +671,7 @@ describe("Erlang_Global", () => {
       assert.isFalse(isFree());
     });
 
-    // On the BEAM the trace starts at gen_server:mc_send/6, so this has no Elixir consistency test.
+    // Client-only: on the BEAM the trace starts at gen_server:mc_send/6.
     it("is in the trace once when a node is invalid", () => {
       assertPortOnceInTrace(
         "global",
@@ -683,8 +683,7 @@ describe("Erlang_Global", () => {
       );
     });
 
-    // On the BEAM the frame of the private local_lock_check/2 is between the two, so this has no Elixir
-    // consistency test.
+    // Client-only: on the BEAM the frame of the private local_lock_check/2 is between the two.
     it("is in the trace under lists:member/2 when the nodes are not a list", () => {
       const memberPort = Erlang_Lists["member/2"];
 

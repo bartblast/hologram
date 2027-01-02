@@ -13,10 +13,15 @@ import Type from "../../../../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 const assetManifest = {
-  "static-path-1": "/asset-path-1",
-  "static-path-2": "/asset-path-2",
-  "static-path-3": "/asset-path-3",
+  "test_dir_1/test_dir_2/test_file_1.css":
+    "/test_dir_1/test_dir_2/test_file_1-d41d8cd98f00b204e9800998ecf8427e.css",
+  "test_dir_1/test_dir_2/test_file_2.css":
+    "/test_dir_1/test_dir_2/test_file_2-d41d8cd98f00b204e9800998ecf8427e.css",
 };
+
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/hologram/router/helpers_test.exs
+// Always update both together.
 
 describe("Elixir_Hologram_Router_Helpers", () => {
   beforeEach(() => {
@@ -26,16 +31,24 @@ describe("Elixir_Hologram_Router_Helpers", () => {
   describe("asset_path/1", () => {
     const asset_path = Elixir_Hologram_Router_Helpers["asset_path/1"];
 
-    it("entry for static path exists", () => {
-      const result = asset_path(Type.bitstring("static-path-2"));
-      assert.deepStrictEqual(result, Type.bitstring("/asset-path-2"));
+    it("asset exists", () => {
+      const result = asset_path(
+        Type.bitstring("test_dir_1/test_dir_2/test_file_1.css"),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.bitstring(
+          "/test_dir_1/test_dir_2/test_file_1-d41d8cd98f00b204e9800998ecf8427e.css",
+        ),
+      );
     });
 
-    it("entry for static path doesn't exists", () => {
+    it("asset doesn't exist", () => {
       assertBoxedError(
-        () => asset_path(Type.bitstring("static-path-4")),
+        () => asset_path(Type.bitstring("invalid_file.css")),
         "Hologram.AssetNotFoundError",
-        'there is no such asset: "static-path-4"',
+        'there is no such asset: "invalid_file.css"',
       );
     });
   });

@@ -10,6 +10,7 @@ import {
   componentRegistryEntryFixture,
   defineRuntimeGlobals,
   registerWebApis,
+  runWaitingTurn,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
@@ -20,6 +21,7 @@ import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import Client from "../../assets/js/client.mjs";
+import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
@@ -44,6 +46,7 @@ import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import ReloadNotice from "../../assets/js/reload_notice.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import ReplicaCookie from "../../assets/js/replica_cookie.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -3604,6 +3607,117 @@ describe("DataLayer", () => {
       followToSecondUser({identityTag: "0.tag-0"});
 
       sinon.assert.notCalled(noting);
+    });
+
+    describe("the processes of the components", () => {
+      const cid = Type.bitstring("page");
+      const epoch = 1;
+      const module = Type.alias("MyApp.Page");
+
+      let originalDataLayer, process;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+
+        Hologram.dataLayer = DataLayer;
+        ComponentProcesses.reset();
+        Scheduler.reset();
+
+        process = ComponentProcesses.take(epoch, cid, module);
+      });
+
+      afterEach(() => {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        Hologram.dataLayer = originalDataLayer;
+        ComponentRegistry.clear();
+      });
+
+      it("end, and the components keep their state", () => {
+        const state = Type.map([[Type.atom("count"), Type.integer(3)]]);
+
+        ComponentRegistry.putEntry(
+          cid,
+          componentRegistryEntryFixture({module, state}),
+        );
+
+        followToSecondUser();
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+
+        assert.deepStrictEqual(ComponentRegistry.getComponentState(cid), state);
+
+        const newProcess = ComponentProcesses.take(epoch, cid, module);
+
+        assert.notStrictEqual(newProcess, process);
+        assert.isNull(newProcess.exitReason);
+      });
+
+      it("end when a page of another user mounts", () => {
+        const originalIsStoreRestored = DataLayer.isStoreRestored;
+        DataLayer.isStoreRestored = true;
+
+        try {
+          DataLayer.ingestMountData({
+            actorEntityId: "entity-2",
+            actorKey: "u2",
+            syncRows: {},
+          });
+        } finally {
+          DataLayer.isStoreRestored = originalIsStoreRestored;
+        }
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
+
+      // The mount sets the user with no follow then, so the count is what tells.
+      it("are replaced when a page of another user mounts before the store is read", () => {
+        const originalIsStoreRestored = DataLayer.isStoreRestored;
+        DataLayer.isStoreRestored = false;
+
+        try {
+          DataLayer.ingestMountData({
+            actorEntityId: "entity-2",
+            actorKey: "u2",
+            syncRows: {},
+          });
+        } finally {
+          DataLayer.isStoreRestored = originalIsStoreRestored;
+        }
+
+        assert.isNull(process.exitReason);
+
+        assert.notStrictEqual(
+          ComponentProcesses.take(epoch, cid, module),
+          process,
+        );
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
+
+      it("end only once an action that waits has finished", async () => {
+        const promise = runWaitingTurn(process);
+
+        followToSecondUser();
+
+        assert.isNull(process.exitReason);
+
+        Scheduler.send(process.pid, Type.atom("go_on"));
+
+        assert.deepStrictEqual(await promise, Type.atom("finished"));
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
+
+      it("go on in a new session of the same user", () => {
+        followToSecondUser({actorEntityId: "entity-1", actorKey: "u1"});
+
+        assert.isNull(process.exitReason);
+
+        assert.strictEqual(
+          ComponentProcesses.take(epoch, cid, module),
+          process,
+        );
+      });
     });
 
     // The server may have applied one whose answer never came, and only the pair it went under

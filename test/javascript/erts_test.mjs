@@ -14,6 +14,8 @@ import Erlang from "../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
+import ProcessNumber from "../../assets/js/erts/process_number.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Threads from "../../assets/js/erts/threads.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -618,6 +620,26 @@ describe("ERTS", () => {
       assert.deepStrictEqual(task, expected);
     });
 
+    it("has the worker's root process as the owner in a web worker", () => {
+      Scheduler.reset();
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        const task = ERTS.registerPromise(Promise.resolve(42));
+        const owner = Type.mapGet(task, Type.atom("owner"));
+
+        assert.deepStrictEqual(
+          owner,
+          Scheduler.pidFor(ProcessNumber.ofRoot(2)),
+        );
+      } finally {
+        Scheduler.reset();
+        Threads.reset();
+        ERTS.threads = null;
+      }
+    });
+
     it("returns unique Task structs for different promises", () => {
       const task1 = ERTS.registerPromise(Promise.resolve(1));
       const task2 = ERTS.registerPromise(Promise.resolve(2));
@@ -687,6 +709,21 @@ describe("ERTS", () => {
     });
   });
 
+  describe("referenceOfKey()", () => {
+    it("returns the reference with the key", () => {
+      const ref = ERTS.uniqueReference();
+
+      assert.deepStrictEqual(ERTS.referenceOfKey(Type.encodeMapKey(ref)), ref);
+    });
+
+    it("returns a reference whose highest word isn't zero", () => {
+      const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
+      const ref = Type.reference(CLIENT_NODE, clientCreation, [1, 2, 3]);
+
+      assert.deepStrictEqual(ERTS.referenceOfKey(Type.encodeMapKey(ref)), ref);
+    });
+  });
+
   describe("uniqueReference()", () => {
     it("returns a reference", () => {
       const result = ERTS.uniqueReference();
@@ -719,11 +756,13 @@ describe("ERTS", () => {
       afterEach(() => {
         ERTS.referenceCounter = referenceCounter;
         ERTS.threads = null;
+        Scheduler.reset();
         Threads.reset();
       });
 
-      // Makes the running code act for the given slot.
+      // Makes the running code act for the given slot, as the root process of its thread.
       const actAs = (slot) => {
+        Scheduler.reset();
         ERTS.threads = Threads;
         Threads.ownSlot = slot;
       };

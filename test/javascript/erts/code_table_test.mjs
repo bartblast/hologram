@@ -17,8 +17,11 @@ import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
+import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
+import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -110,6 +113,7 @@ const definePageScriptTwice = (fun, laterFun) => {
 
 describe("CodeTable", () => {
   afterEach(() => {
+    sinon.restore();
     Scheduler.reset();
     CodeTable.reset();
     CodeTable.takeModule(NAME);
@@ -656,6 +660,32 @@ describe("CodeTable", () => {
       assert.isFalse(CodeTable.hasOldCode(NAME));
     });
 
+    it("works from a spawned process of a web worker", () => {
+      // Before the first spawn, which makes the root process with the worker's slot.
+      ERTS.threads = Threads;
+      Threads.ownSlot = 2;
+
+      try {
+        loadWaiting(NAME);
+        const process = spawnRunning(entryOf(NAME));
+        CodeTable.deleteModule(NAME);
+
+        let isKilled;
+
+        const caller = spawnRunning(() => {
+          isKilled = CodeTable.purge(NAME);
+          return Scheduler.state.stack.pop();
+        });
+
+        assert.equal(ProcessNumber.homeSlot(caller.id), 2);
+        assert.isTrue(isKilled);
+        assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
+      } finally {
+        ERTS.threads = null;
+        Threads.reset();
+      }
+    });
+
     it("goes on when an earlier process ended another one through a link", () => {
       loadWaiting(NAME);
       const process1 = spawnRunning(entryOf(NAME));
@@ -696,6 +726,29 @@ describe("CodeTable", () => {
       assert.deepStrictEqual(caller.exitReason, Type.atom("killed"));
       assert.deepStrictEqual(process.exitReason, Type.atom("killed"));
       assert.isFalse(CodeTable.hasOldCode(NAME));
+    });
+
+    it("gives the first reason when several of the processes it kills end the running one", () => {
+      loadWaiting(NAME);
+      spawnRunning(entryOf(NAME));
+      spawnRunning(entryOf(NAME));
+      CodeTable.deleteModule(NAME);
+
+      const first = new ProcessExit(Type.atom("first"));
+      const exitSignal = sinon.stub(Scheduler, "exitSignal");
+      exitSignal.onFirstCall().throws(first);
+      exitSignal.onSecondCall().throws(new ProcessExit(Type.atom("second")));
+
+      let error = null;
+
+      try {
+        CodeTable.purge(NAME);
+      } catch (caught) {
+        error = caught;
+      }
+
+      sinon.assert.calledTwice(exitSignal);
+      assert.strictEqual(error, first);
     });
 
     it("leaves a fun of the old code working", () => {

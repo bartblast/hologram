@@ -8417,6 +8417,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         :gen_server,
         :hologram_global_name_server,
         :hologram_kernel,
+        :hologram_logger,
         :logger,
         :supervisor
       ]

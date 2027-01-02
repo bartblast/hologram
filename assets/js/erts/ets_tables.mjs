@@ -1,7 +1,10 @@
 "use strict";
 
+import Config from "../config.mjs";
 import ERTS from "../erts.mjs";
 import EtsTable from "./ets_table.mjs";
+import Interpreter from "../interpreter.mjs";
+import MemoryStorage from "../memory_storage.mjs";
 import Type from "../type.mjs";
 
 // All the ETS tables of the client: finding one by its name or reference, which process owns it,
@@ -9,10 +12,10 @@ import Type from "../type.mjs";
 // checking the arguments and raising the errors is the ports' (erlang/ets.mjs), which reach this
 // through ERTS.etsTables.
 //
-// The table elixir_config, with Elixir's global settings, is there without anything making it. On
-// the BEAM elixir:start/2 makes it when Elixir starts. Here it's made the first time something
-// looks for a table by its name (see findNamed()), so most pages never have it, and all() doesn't
-// list it before that.
+// The tables elixir_config, with Elixir's global settings, and logger, with the settings of OTP's
+// logger, are there without anything making them. On the BEAM they're made when Elixir and the kernel
+// application start. Here each is made the first time something looks for a table by its name (see
+// findNamed()), so a page that never does doesn't have it, and all() doesn't list it before that.
 
 // All tables by the map key of their reference.
 const byReference = new Map();
@@ -20,9 +23,15 @@ const byReference = new Map();
 // The named tables by their name's text.
 const named = new Map();
 
-// Whether elixir_config was made since the load or the last reset(). It stays true once the table
-// is deleted or renamed, since on the BEAM nothing makes it again either.
-let hasElixirConfig = false;
+// The functions that make the tables that are there without anything making them, by the table's name.
+const startupTables = new Map([
+  ["elixir_config", makeElixirConfig],
+  ["logger", makeLogger],
+]);
+
+// The names of the startup tables made since the load or the last reset(). A name stays here once its
+// table is deleted or renamed, since on the BEAM nothing makes it again either.
+const madeStartupTables = new Set();
 
 // The tables of each process that has any, by the process's own PID object.
 const owned = new Map();
@@ -70,6 +79,13 @@ function addToIndex(index, pid, table) {
   } else {
     tables.add(table);
   }
+}
+
+// Makes the process with the given own PID object the table's owner.
+function changeOwner(table, pid) {
+  removeFromIndex(owned, table.owner, table);
+  table.owner = pid;
+  addToIndex(owned, pid, table);
 }
 
 // The PID object of the running process.
@@ -128,10 +144,11 @@ function elixirConfigObjects() {
 }
 
 // Returns the table with the given name, or undefined when there's none. Every lookup of a name
-// goes through here, so that elixir_config is made before anything can miss it or take its name.
+// goes through here, so that a startup table is made before anything can miss it or take its name.
 function findNamed(nameText) {
-  if (nameText === "elixir_config" && !hasElixirConfig) {
-    makeElixirConfig();
+  if (startupTables.has(nameText) && !madeStartupTables.has(nameText)) {
+    madeStartupTables.add(nameText);
+    startupTables.get(nameText)();
   }
 
   return named.get(nameText);
@@ -146,25 +163,125 @@ function isAccessible(table, operation) {
   );
 }
 
-// Makes elixir_config with the settings elixir_config:new/1 gives it. The root process owns it,
-// whichever process asked for it, since a table goes away with its owner.
-function makeElixirConfig() {
-  hasElixirConfig = true;
+// Returns the objects of the logger table, in the forms logger_config:create/3 stores them, with the
+// settings the table has on the BEAM once Elixir's Logger has started in an app that configures only the
+// level. The default handler, its formatter and the two primary filters are the client's own.
+function loggerObjects(handlerKey) {
+  const atom = Type.atom;
 
-  const table = addTable($.livePid(ERTS.INIT_PID), {
+  const settings = (entries) =>
+    Type.map(entries.map(([key, value]) => [atom(key), value]));
+
+  // The settings of logger_proxy:get_default_config/0.
+  const proxyConfig = settings([
+    ["burst_limit_enable", Type.boolean(false)],
+    ["burst_limit_max_count", Type.integer(500)],
+    ["burst_limit_window_time", Type.integer(1000)],
+    ["drop_mode_qlen", Type.integer(1000)],
+    ["flush_qlen", Type.integer(5000)],
+    ["overload_kill_enable", Type.boolean(false)],
+    ["overload_kill_mem_size", Type.integer(3_000_000)],
+    ["overload_kill_qlen", Type.integer(20_000)],
+    ["overload_kill_restart_after", Type.integer(5000)],
+    ["sync_mode_qlen", Type.integer(500)],
+  ]);
+
+  const translatorConfig = settings([
+    ["otp", Type.boolean(true)],
+    ["sasl", Type.boolean(false)],
+    [
+      "translators",
+      Type.list([
+        Type.tuple([Type.alias("Logger.Translator"), atom("translate")]),
+      ]),
+    ],
+  ]);
+
+  const filter = (id, functionName, config) => {
+    const fun = Interpreter.buildFunctionCapture(
+      atom("hologram_logger"),
+      atom(functionName),
+      2,
+    );
+
+    return Type.tuple([atom(id), Type.tuple([fun, config])]);
+  };
+
+  const primaryConfig = settings([
+    ["filter_default", atom("log")],
+    [
+      "filters",
+      Type.list([
+        filter("logger_translator", "translate", translatorConfig),
+        filter("logger_process_level", "process_level", Type.list()),
+      ]),
+    ],
+    ["handlers", Type.list([atom("default")])],
+    ["level", atom(Config.logLevel())],
+    ["metadata", Type.map()],
+  ]);
+
+  const handlerConfig = settings([
+    ["filter_default", atom("log")],
+    ["filters", Type.list()],
+    ["formatter", Type.tuple([atom("hologram_logger"), Type.map()])],
+    ["id", atom("default")],
+    ["level", atom("all")],
+    ["module", atom("hologram_logger")],
+  ]);
+
+  return [
+    Type.tuple([atom("$proxy_config$"), proxyConfig]),
+    Type.tuple([atom("$primary_config$"), primaryConfig]),
+    Type.tuple([handlerKey, handlerConfig]),
+  ];
+}
+
+// Makes elixir_config with the settings elixir_config:new/1 gives it.
+function makeElixirConfig() {
+  makeStartupTable("elixir_config", false, elixirConfigObjects());
+}
+
+// Makes logger with the settings logger_config:new/1 gives it, but public. On the BEAM it's protected
+// and the logger server owns it, while here the server starts after the table and has to write it.
+function makeLogger() {
+  const handlerKey = Type.tuple([
+    Type.atom("$handler_config$"),
+    Type.atom("default"),
+  ]);
+
+  // logger_config:get/3 takes the handler's level from this persistent term, and 10 is its number for
+  // the level "all". It's written whatever is there, since logger_config:delete/2 doesn't erase the
+  // term.
+  const term = Type.tuple([Type.atom("logger_config"), handlerKey]);
+
+  MemoryStorage.put(
+    Type.encodeHashedKey(term),
+    Type.tuple([term, Type.integer(10)]),
+  );
+
+  makeStartupTable("logger", true, loggerObjects(handlerKey));
+}
+
+// Makes a startup table with the given objects. This thread's root process owns it, whichever process
+// asked for it, since a table goes away with its owner.
+function makeStartupTable(nameText, writeConcurrency, objects) {
+  const rootPid = ERTS.scheduler.rootProcess().pid;
+
+  const table = addTable(rootPid, {
     hasDecentralizedCounters: false,
     hasReadConcurrency: true,
     heir: null,
     isCompressed: false,
     isNamed: true,
     keypos: 1,
-    name: Type.atom("elixir_config"),
+    name: Type.atom(nameText),
     protection: "public",
     type: "set",
-    writeConcurrency: false,
+    writeConcurrency,
   });
 
-  for (const object of elixirConfigObjects()) {
+  for (const object of objects) {
     table.insert(object);
   }
 }
@@ -183,6 +300,11 @@ function removeFromIndex(index, pid, table) {
 // own PID object.
 function storedHeir(heir) {
   return heir !== null && $.livePid(heir.pid) !== null ? heir : null;
+}
+
+// The message that tells the new owner of the table with the id about it.
+function transferMessage(id, oldOwner, data) {
+  return Type.tuple([Type.atom("ETS-TRANSFER"), id, oldOwner, data]);
 }
 
 export default class EtsTables {
@@ -218,7 +340,8 @@ export default class EtsTables {
     );
   }
 
-  // The number of tables, whoever may use them. Like all(), it leaves out elixir_config until that's made.
+  // The number of tables, whoever may use them. Like all(), it leaves out a startup table until
+  // that's made.
   static count() {
     return byReference.size;
   }
@@ -296,21 +419,39 @@ export default class EtsTables {
     addToIndex(fixed, pid, table);
   }
 
-  // Makes the process the table's owner, given its own PID object, as livePid() returns it. The new
-  // owner gets a message about it with the data (a term), unless the data is null.
-  static giveAway(table, pid, data) {
+  // Makes the live process, one of the scheduler's, the table's owner. The new owner gets a message
+  // about it with the data (a term), unless the data is null. Raises, with the table left as it is, when
+  // the data can't be written for the slot of the new owner. Writing it can run code of the app. When that
+  // code deleted the table, changed its owner or ended the process, this returns false and does nothing, and
+  // otherwise it returns true. When it renamed the table, the message has the earlier name, as on the BEAM
+  // when a rename comes right after the gift.
+  static giveAway(table, process, data) {
+    if (data === null) {
+      changeOwner(table, process.pid);
+      return true;
+    }
+
     const oldOwner = table.owner;
 
-    removeFromIndex(owned, oldOwner, table);
-    table.owner = pid;
-    addToIndex(owned, pid, table);
+    const send = ERTS.scheduler.prepareSendFor(
+      oldOwner,
+      process,
+      transferMessage(table.id, oldOwner, data),
+    );
 
-    if (data !== null) {
-      ERTS.scheduler.send(
-        pid,
-        Type.tuple([Type.atom("ETS-TRANSFER"), table.id, oldOwner, data]),
-      );
+    // No code of the app runs from here on.
+    if (
+      byReference.get(Type.encodeMapKey(table.reference)) !== table ||
+      table.owner !== oldOwner ||
+      !ERTS.scheduler.isLive(process)
+    ) {
+      return false;
     }
+
+    changeOwner(table, process.pid);
+    send();
+
+    return true;
   }
 
   // Returns whether the current process owns the table.
@@ -320,7 +461,7 @@ export default class EtsTables {
   }
 
   // Returns the own PID object of the live process with the given PID, which can be a copy, or null
-  // when the term isn't a PID or no process of this client that is alive has it. Owners are compared
+  // when the term isn't a PID or no process of this thread that is alive has it. Owners are compared
   // by identity, so only what this returns can be one.
   static livePid(term) {
     if (!Type.isPid(term)) {
@@ -342,19 +483,39 @@ export default class EtsTables {
   // For the scheduler: lets go of the tables of a process that ended, given its own PID object. The
   // process must be out of the process table, so one that is its own heir counts as ended. A table
   // goes to its heir when that process is alive, and is deleted otherwise. The heir gets a message
-  // about it when the heir setting has data.
+  // about it when the heir setting has data. Sends nothing itself, and returns those messages for the
+  // scheduler to send, as {process, term, wrap}: the heir's process, the data, and the function that makes
+  // the message of the data, or of what replaces it (see Scheduler.sendAnywayFor()).
   static releaseOwnedBy(pid) {
+    const transfers = [];
+
     for (const table of owned.get(pid) ?? []) {
       const heir = table.heir;
-      const heirPid = heir === null ? null : $.livePid(heir.pid);
+      const process = heir === null ? null : ERTS.scheduler.lookup(heir.pid);
 
-      if (heirPid === null) {
+      if (process === null) {
         $.delete(table);
-      } else {
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        $.giveAway(table, heirPid, heir.data);
+        continue;
+      }
+
+      changeOwner(table, process.pid);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const data = heir.data;
+
+      if (data !== null) {
+        // Code of the app can rename the table before the message is made.
+        const id = table.id;
+
+        transfers.push({
+          process: process,
+          term: data,
+          wrap: (sentData) => transferMessage(id, pid, sentData),
+        });
       }
     }
+
+    return transfers;
   }
 
   // Gives the table another name. Returns false when it's a named table and the name is taken, also
@@ -377,14 +538,15 @@ export default class EtsTables {
     return true;
   }
 
-  // Drops all tables and forgets the deleted ones. The next lookup of elixir_config makes it anew.
+  // Drops all tables and forgets the deleted ones. The next lookup of a startup table makes it
+  // anew.
   static reset() {
     byReference.clear();
     named.clear();
     owned.clear();
     fixed.clear();
     deletedIds.clear();
-    hasElixirConfig = false;
+    madeStartupTables.clear();
   }
 
   // Replaces the heir setting, given as in EtsTable. An heir that isn't alive is stored as none.

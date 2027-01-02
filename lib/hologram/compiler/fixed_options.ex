@@ -49,6 +49,31 @@ defmodule Hologram.Compiler.FixedOptions do
   alias Hologram.Compiler.MFARunners
 
   @rules %{
+    # OTP's logger removes a handler or a filter that fails, which needs the logger's server and
+    # gen_server, 37 KB gzipped on a page that logs. The handler and the filters every page starts with
+    # never fail (see lib/hologram/logger.ex), and only the guarded functions, which the setters of
+    # :logger call, can add others. Setting a module's level can't. The debug message about the failure
+    # isn't gated, since the client's own handler logs its formatter's errors with the same function.
+    logger_settings: %{
+      gated: [
+        {{:logger_backend, :call_handlers, 3}, {:logger, :internal_log, 2}},
+        {{:logger_backend, :call_handlers, 3}, {:logger, :remove_handler, 1}},
+        {{:logger_backend, :handle_filter_failed, 4}, {:logger, :internal_log, 2}},
+        {{:logger_backend, :handle_filter_failed, 4}, {:logger_server, :remove_filter, 2}}
+      ],
+      guarded: %{
+        {:logger_server, :add_filter, 2} => :heavy,
+        {:logger_server, :add_handler, 3} => :heavy,
+        {:logger_server, :set_config, 2} => :heavy,
+        {:logger_server, :set_config, 3} => :heavy,
+        {:logger_server, :update_config, 2} => :heavy,
+        {:logger_server, :update_config, 3} => :heavy
+      },
+      forwarders: [],
+      # Naming :logger is no sign, since code that reads its app env names it too.
+      modules: [],
+      options: []
+    },
     # The pretty printer runs for ~p and ~P, and for the chars_limit option.
     pretty_print: %{
       gated: [
@@ -260,6 +285,9 @@ defmodule Hologram.Compiler.FixedOptions do
   #     module of a fun or a stack frame. Code that prints errors reaches them, evaluated code too.
   #   * erl_lint:is_format_function/2 only compares io and io_lib with the module of a call in the code
   #     it checks. Evaluated code reaches it.
+  #   * hologram_logger:try_format/3 calls format/2 of a log handler's formatter with a log event, which
+  #     is no format string. Any chunk that logs has it, so as a sign it would turn the rule off for
+  #     every page. Its own ~p is still one.
   @safe_by_name_callers [
     {Ecto.Type, :format, 1},
     {:erl_error, :format_fun, 2},
@@ -271,13 +299,20 @@ defmodule Hologram.Compiler.FixedOptions do
     {:file_io_server, :invalid_unicode_error, 4},
     {:file_io_server, :io_request, 2},
     {:file_io_server, :put_chars, 3},
+    {:hologram_logger, :try_format, 3},
     {:proc_lib, :"-format_exception/5-fun-0-", 3}
   ]
 
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
-  @type rule :: :pretty_print | :qlc_query | :replace_args | :syntax_colors | :unknown_feature
+  @type rule ::
+          :logger_settings
+          | :pretty_print
+          | :qlc_query
+          | :replace_args
+          | :syntax_colors
+          | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
   # a list or a tuple with a known number of elements, the module a protocol's impl_for!/1 returned,

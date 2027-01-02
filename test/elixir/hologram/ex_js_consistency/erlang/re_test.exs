@@ -4117,6 +4117,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:re, :run, ["abc", "a", [offset: 10]],
                 [error_info: %{module: :erl_stdlib_errors}]}
     end
+
+    test "returns the whole binary for a capture of a whole iolist subject in byte mode" do
+      assert :re.run([<<97>>, <<233, 98>>], ".+", [{:capture, :all, :binary}]) ==
+               {:match, [<<97, 233, 98>>]}
+    end
+
+    test "returns new binaries for captures that only touch one end of the subject in byte mode" do
+      assert :re.run("abc", "ab", [{:capture, :all, :binary}]) == {:match, ["ab"]}
+      assert :re.run("abc", "bc", [{:capture, :all, :binary}]) == {:match, ["bc"]}
+    end
   end
 
   describe "version/0" do

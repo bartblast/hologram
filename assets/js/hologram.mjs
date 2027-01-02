@@ -16,6 +16,7 @@ import IdentityBroadcast from "./identity_broadcast.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
 import LeftPageStores from "./left_page_stores.mjs";
+import LogLevel from "./erts/log_level.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
@@ -109,6 +110,9 @@ export default class Hologram {
   static run() {
     // First, so that the workers get every atom that the page makes.
     ERTS.workerPool?.shareState();
+
+    // Before any code of the app can log, and after the above, so that the workers get the level too.
+    LogLevel.install();
 
     $.#onReady(async () => {
       try {

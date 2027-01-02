@@ -368,6 +368,7 @@ describe("Erlang_Erts_Debug", () => {
       });
     }
 
+    // Client-only: the test builds the trie from hashes that it picks, which the server can't do.
     it("map of 33 keys in a trie of a known shape", () => {
       // The root has 16 slots, and each of the 16 nodes below it 2, but the first one 3.
       const hashes = Array.from({length: 33}, (_item, i) => i);
@@ -376,6 +377,7 @@ describe("Erlang_Erts_Debug", () => {
       assertFlatSize(wrapTrie(buildTrie(hashes)), 1 + nodeWords + 33 * 2);
     });
 
+    // Client-only: the test builds the trie from hashes that it picks, which the server can't do.
     it("map with two keys of the same hash", () => {
       // As above, with 6 nodes of one slot down to the collision node of 2 keys.
       const hashes = [...Array.from({length: 33}, (_item, i) => i), 32];
@@ -653,6 +655,7 @@ describe("Erlang_Erts_Debug", () => {
       assertSizes(Type.tuple([integer, integer, list]), 18, 9);
     });
 
+    // Client-only: the BEAM counts both.
     it("equal big integers built apart", () => {
       assertSizes(
         Type.tuple([Type.integer(2n ** 64n), Type.integer(2n ** 64n)]),
@@ -795,6 +798,7 @@ describe("Erlang_Erts_Debug", () => {
       assert.isBelow(result, size(map) + size(map2));
     });
 
+    // Client-only: the test builds the trie from hashes that it picks, which the server can't do.
     it("maps of 33 keys that share nodes in tries of a known shape", () => {
       const trie = buildTrie(Array.from({length: 33}, (_item, i) => i));
       const trie2 = HashMap.put(trie, Type.integer(0), Type.atom("x"), 0);
@@ -807,6 +811,7 @@ describe("Erlang_Erts_Debug", () => {
       );
     });
 
+    // Client-only: the test builds the trie from hashes that it picks, which the server can't do.
     it("maps that share a node of two keys of the same hash", () => {
       const hashes = [...Array.from({length: 33}, (_item, i) => i), 32];
       const trie = buildTrie(hashes);

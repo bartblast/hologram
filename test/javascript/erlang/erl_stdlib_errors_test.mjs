@@ -111,6 +111,31 @@ function formatIoError(functionName, args, cause) {
   );
 }
 
+function formatJsonError(reason, cause = null) {
+  const info = Type.map([
+    ...(cause === null ? [] : [[Type.atom("cause"), cause]]),
+    [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+  ]);
+
+  const location = Type.keywordList([[Type.atom("error_info"), info]]);
+  const frame = Type.tuple([
+    Type.atom("json"),
+    Type.atom("decode"),
+    Type.list([Type.bitstring("[1, 2")]),
+    location,
+  ]);
+
+  return Erlang_Erl_Stdlib_Errors["format_error/2"](reason, Type.list([frame]));
+}
+
+function invalidByte(byte) {
+  return Type.tuple([Type.atom("invalid_byte"), Type.integer(byte)]);
+}
+
+function jsonCause(position) {
+  return Type.map([[Type.atom("position"), Type.integer(position)]]);
+}
+
 // Unit tests load no compiled Erlang, so the tests that need io_lib:format/2 define it. What was there
 // before is put back.
 function withIoLibFormat(formatter, callback) {
@@ -2701,7 +2726,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         ]);
       });
 
-      // The server raises SystemLimitError here.
+      // Client-only: the server raises SystemLimitError here.
       it("one past the system limit gives no fragments", () => {
         let deep = Type.list();
 
@@ -3844,8 +3869,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: a control character above the last character", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: a control character above the last character, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -3858,8 +3883,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: a negative control character after a width", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: a negative control character after a width, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -3872,8 +3897,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: an integer that is no character after a tilde with a combining character", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: an integer that is no character after a tilde with a combining character, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -3890,8 +3915,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
-    // OTP's formatter raises here. The client gives the bare "argument error" instead.
-    it("io format: a negative integer after a tilde with a combining character", () => {
+    // Client-only: OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: a negative integer after a tilde with a combining character, no fragments", () => {
       const result = formatIoError(
         "format",
         Type.list([
@@ -4554,8 +4579,9 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
-    // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
-    it("io put_chars: bad characters for the user device", () => {
+    // Client-only: OTP's formatter raises, which Elixir turns into the bare "argument error", as it does
+    // no fragments.
+    it("io put_chars: bad characters for the user device, no fragments", () => {
       const chars = Type.list([Type.atom("x")]);
       const reason = Type.tuple([
         Type.atom("put_chars"),
@@ -4825,8 +4851,9 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         }
       });
 
-      // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
-      it("a reason that isn't an atom", () => {
+      // Client-only: OTP's formatter raises, which Elixir turns into the bare "argument error", as it does
+      // no fragments.
+      it("a reason that isn't an atom, no fragments", () => {
         const reason = Type.tuple([Type.atom("foo"), Type.integer(1)]);
         const cause = Type.tuple([Type.atom("device"), reason]);
 
@@ -4840,6 +4867,134 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           );
         }
       });
+    });
+
+    it("json decode: a printable byte", () => {
+      const result = formatJsonError(invalidByte(97), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#61 'a' at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: a byte that isn't printable", () => {
+      const result = formatJsonError(invalidByte(255), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#FF at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the last byte before the printable ones", () => {
+      const result = formatJsonError(invalidByte(31), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#1F at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the first printable byte", () => {
+      const result = formatJsonError(invalidByte(32), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#20 ' ' at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the last printable byte", () => {
+      const result = formatJsonError(invalidByte(126), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#7E '~' at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: the first byte after the printable ones", () => {
+      const result = formatJsonError(invalidByte(127), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#7F at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: a byte with one hex digit", () => {
+      const result = formatJsonError(invalidByte(10), jsonCause(5));
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.atom("general"),
+            Type.bitstring("invalid byte 16#0A at byte position 5"),
+          ],
+        ]),
+      );
+    });
+
+    it("json decode: another reason", () => {
+      const result = formatJsonError(
+        Type.tuple([
+          Type.atom("unexpected_sequence"),
+          Type.bitstring("\\ud800"),
+        ]),
+        jsonCause(5),
+      );
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("json decode: a reason that isn't a tuple", () => {
+      const result = formatJsonError(Type.atom("unexpected_end"), jsonCause(5));
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("json decode: no cause", () => {
+      const result = formatJsonError(invalidByte(97));
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("json decode: a cause with no position", () => {
+      const result = formatJsonError(invalidByte(97), Type.map());
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("lists keyfind: bad position", () => {
@@ -6094,7 +6249,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
-    // Raising here would hide the error the message is for.
+    // Client-only: the server always has the regex compiler. Raising here would hide the error the
+    // message is for.
     it("re compile/2: says nothing of the pattern with no regex compiler loaded", () => {
       const originalCompiler = ERTS.regexCompiler;
       ERTS.regexCompiler = null;
@@ -6115,7 +6271,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    // The compiler's script can come before the engine's, which the compiler needs.
+    // Client-only: the server always has the regex engine. On a page the compiler's script can come
+    // before the engine's, which the compiler needs.
     it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
       const originalEngine = ERTS.regex;
       ERTS.regex = null;
@@ -6136,7 +6293,8 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    // The compiler's script can come before the one with the Unicode data.
+    // Client-only: the server always has the Unicode data. On a page the compiler's script can come
+    // before the one with the data.
     it("re compile/2: says nothing of the pattern with no regex Unicode data loaded", () => {
       const originalData = ERTS.regexUnicode;
       ERTS.regexUnicode = null;
@@ -6160,6 +6318,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    // Client-only: the server builds a pattern when it compiles it.
     describe("with a compiled pattern that can't be built", () => {
       const ref = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,

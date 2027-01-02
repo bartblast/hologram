@@ -1499,80 +1499,142 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
       assert :file.write_file(path, :abc, [:raw | :abc]) == {:error, :badarg}
     end
 
-    test "encodings", %{path: path} do
-      text = <<97, 127, 128, 255>>
-      utf8 = <<97, 127, 194, 128, 195, 191>>
-      utf16 = <<0, 97, 0, 127, 0, 128, 0, 255>>
-      utf32 = <<97::32, 127::32, 128::32, 255::32>>
-
-      cases = [
-        {[:latin1], text},
-        {[:unicode], utf8},
-        {[encoding: :latin1], text},
-        {[encoding: :unicode], utf8},
-        {[encoding: :utf8], utf8},
-        {[encoding: :utf16], utf16},
-        {[encoding: {:utf16, :big}], utf16},
-        {[encoding: {:utf16, :little}], <<97, 0, 127, 0, 128, 0, 255, 0>>},
-        {[encoding: :utf32], utf32},
-        {[encoding: {:utf32, :big}], utf32},
-        {[encoding: {:utf32, :little}],
-         <<97::32-little, 127::32-little, 128::32-little, 255::32-little>>},
-        # The last one counts.
-        {[:unicode, {:encoding, :utf16}], utf16},
-        {[{:encoding, :utf16}, :latin1], text},
-        # An atom that is only an encoding, not a mode
-        {[:utf8], text},
-        {[:raw, :unicode], text}
-      ]
-
-      for {modes, content} <- cases do
-        assert {modes, :file.write_file(path, text, modes)} == {modes, :ok}
-        assert {modes, File.read!(path)} == {modes, content}
-      end
+    test "encodings, latin1 mode", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, [:latin1]) == :ok
+      assert File.read!(path) == <<97, 127, 128, 255>>
     end
 
-    test "encoding, append", %{path: path} do
+    test "encodings, unicode mode", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, [:unicode]) == :ok
+      assert File.read!(path) == <<97, 127, 194, 128, 195, 191>>
+    end
+
+    test "encodings, latin1", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: :latin1) == :ok
+      assert File.read!(path) == <<97, 127, 128, 255>>
+    end
+
+    test "encodings, unicode", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: :unicode) == :ok
+      assert File.read!(path) == <<97, 127, 194, 128, 195, 191>>
+    end
+
+    test "encodings, utf8", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: :utf8) == :ok
+      assert File.read!(path) == <<97, 127, 194, 128, 195, 191>>
+    end
+
+    test "encodings, utf16", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: :utf16) == :ok
+      assert File.read!(path) == <<0, 97, 0, 127, 0, 128, 0, 255>>
+    end
+
+    test "encodings, big-endian utf16", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: {:utf16, :big}) == :ok
+      assert File.read!(path) == <<0, 97, 0, 127, 0, 128, 0, 255>>
+    end
+
+    test "encodings, little-endian utf16", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: {:utf16, :little}) == :ok
+      assert File.read!(path) == <<97, 0, 127, 0, 128, 0, 255, 0>>
+    end
+
+    test "encodings, utf32", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: :utf32) == :ok
+      assert File.read!(path) == <<97::32, 127::32, 128::32, 255::32>>
+    end
+
+    test "encodings, big-endian utf32", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: {:utf32, :big}) == :ok
+      assert File.read!(path) == <<97::32, 127::32, 128::32, 255::32>>
+    end
+
+    test "encodings, little-endian utf32", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, encoding: {:utf32, :little}) == :ok
+      assert File.read!(path) == <<97::32-little, 127::32-little, 128::32-little, 255::32-little>>
+    end
+
+    test "encodings, the last of many encodings", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, [:unicode, {:encoding, :utf16}]) == :ok
+      assert File.read!(path) == <<0, 97, 0, 127, 0, 128, 0, 255>>
+    end
+
+    test "encodings, latin1 after another encoding", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, [{:encoding, :utf16}, :latin1]) == :ok
+      assert File.read!(path) == <<97, 127, 128, 255>>
+    end
+
+    test "encodings, an atom that is only an encoding, not a mode", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, [:utf8]) == :ok
+      assert File.read!(path) == <<97, 127, 128, 255>>
+    end
+
+    test "encodings, raw, which ignores encodings", %{path: path} do
+      assert :file.write_file(path, <<97, 127, 128, 255>>, [:raw, :unicode]) == :ok
+      assert File.read!(path) == <<97, 127, 128, 255>>
+    end
+
+    test "encodings, append", %{path: path} do
       assert :file.write_file(path, <<97, 127, 128, 255>>, [:unicode, :append]) == :ok
       assert File.read!(path) == <<98, 0, 255, 97, 127, 194, 128, 195, 191>>
     end
 
-    test "encoding, no data", %{path: path} do
+    test "encodings, no data", %{path: path} do
       assert :file.write_file(path, "", [{:encoding, :utf16}]) == :ok
       assert File.read!(path) == ""
     end
 
-    test "wrong encodings", %{path: path} do
-      for encoding <- [:abc, "utf8", {:utf16, :abc}, {:utf8, :big}, {:utf16, :big, 1}] do
-        result = :file.write_file(path, "x", [{:encoding, encoding}])
-
-        assert {encoding, result} == {encoding, {:error, :badarg}}
-        assert File.read!(path) == <<98, 0, 255>>
-      end
+    test "encodings, wrong encoding, unknown name", %{path: path} do
+      assert :file.write_file(path, "x", [{:encoding, :abc}]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
     end
 
-    test "wrong encoding, before a valid one", %{path: path} do
+    test "encodings, wrong encoding, binary name", %{path: path} do
+      assert :file.write_file(path, "x", [{:encoding, "utf8"}]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "encodings, wrong encoding, unknown byte order", %{path: path} do
+      assert :file.write_file(path, "x", [{:encoding, {:utf16, :abc}}]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "encodings, wrong encoding, byte order of utf8", %{path: path} do
+      assert :file.write_file(path, "x", [{:encoding, {:utf8, :big}}]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "encodings, wrong encoding, tuple with three elements", %{path: path} do
+      assert :file.write_file(path, "x", [{:encoding, {:utf16, :big, 1}}]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "encodings, wrong encoding, before a valid one", %{path: path} do
       assert :file.write_file(path, "x", [{:encoding, :abc}, :unicode]) == {:error, :badarg}
     end
 
-    test "wrong encoding, before an empty path" do
+    test "encodings, wrong encoding, before an empty path" do
       assert :file.write_file("", "x", [{:encoding, :abc}]) == {:error, :badarg}
     end
 
-    test "compressed, new file", %{new_path: new_path} do
-      cases = [
-        {"x", [:compressed]},
-        {"x", [:compressed, :raw]},
-        {"x", [:compressed, :exclusive]},
-        {"", [:compressed]}
-      ]
+    test "compressed, compressed, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:compressed]) == :ok
+      assert unzipped(new_path) == "x"
+    end
 
-      for {data, modes} <- cases do
-        File.rm(new_path)
+    test "compressed, raw, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:compressed, :raw]) == :ok
+      assert unzipped(new_path) == "x"
+    end
 
-        assert {modes, :file.write_file(new_path, data, modes)} == {modes, :ok}
-        assert {modes, unzipped(new_path)} == {modes, data}
-      end
+    test "compressed, exclusive, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "x", [:compressed, :exclusive]) == :ok
+      assert unzipped(new_path) == "x"
+    end
+
+    test "compressed, no data, new file", %{new_path: new_path} do
+      assert :file.write_file(new_path, "", [:compressed]) == :ok
+      assert unzipped(new_path) == ""
     end
 
     test "compressed, existing file", %{path: path} do
@@ -1585,43 +1647,98 @@ defmodule Hologram.ExJsConsistency.Erlang.FileTest do
       assert unzipped(path) == <<195, 169>>
     end
 
-    # The BEAM logs the crash of the process that compresses.
-    @tag :capture_log
-    test "compressed, errors", %{path: path} do
-      cases = [
-        {[:compressed, :append], :einval},
-        {[:compressed, :read], :einval},
-        {[:compressed, :directory], :einval},
-        {[:compressed, :exclusive], :eexist},
-        {[:compressed, :compressed], :function_clause},
-        {[:compressed_one], :function_clause},
-        {[:compressed_one, :append], :einval},
-        {[:compressed_one, :directory], :function_clause},
-        {[:compressed, {:zstd, %{}}], :function_clause},
-        {[{:zstd, %{}}, :append], :einval},
-        {[{:zstd, 1}], :badarg},
-        {[:compressed_one, {:encoding, :abc}], :badarg}
-      ]
-
-      for {modes, reason} <- cases do
-        assert {modes, :file.write_file(path, "x", modes)} == {modes, {:error, reason}}
-        assert File.read!(path) == <<98, 0, 255>>
-      end
+    test "compressed, append", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed, :append]) == {:error, :einval}
+      assert File.read!(path) == <<98, 0, 255>>
     end
 
-    test "compressed, wrong paths" do
-      cases = [
-        {"", [:compressed], :enoent},
-        {"", [:compressed, :append], :einval},
-        {"a\0", [:compressed, :append], :einval},
-        {1, [:compressed, :append], :badarg},
-        {1, [:compressed, :append, :raw], :einval}
-      ]
+    test "compressed, read", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed, :read]) == {:error, :einval}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
 
-      for {path, modes, reason} <- cases do
-        assert {path, modes, :file.write_file(path, "x", modes)} ==
-                 {path, modes, {:error, reason}}
-      end
+    test "compressed, directory mode", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed, :directory]) == {:error, :einval}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "compressed, exclusive, existing file", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed, :exclusive]) == {:error, :eexist}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    # The BEAM logs the crash of the process that compresses.
+    @tag :capture_log
+    test "compressed, compressed twice", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed, :compressed]) == {:error, :function_clause}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    # The BEAM logs the crash of the process that compresses.
+    @tag :capture_log
+    test "compressed, compressed_one", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed_one]) == {:error, :function_clause}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "compressed, compressed_one, append", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed_one, :append]) == {:error, :einval}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    # The BEAM logs the crash of the process that compresses.
+    @tag :capture_log
+    test "compressed, compressed_one, directory mode", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed_one, :directory]) ==
+               {:error, :function_clause}
+
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    # The BEAM logs the crash of the process that compresses.
+    @tag :capture_log
+    test "compressed, compressed and zstd", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed, {:zstd, %{}}]) ==
+               {:error, :function_clause}
+
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "compressed, zstd, append", %{path: path} do
+      assert :file.write_file(path, "x", [{:zstd, %{}}, :append]) == {:error, :einval}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "compressed, zstd with parameters that aren't a map", %{path: path} do
+      assert :file.write_file(path, "x", [{:zstd, 1}]) == {:error, :badarg}
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "compressed, compressed_one, after a wrong encoding", %{path: path} do
+      assert :file.write_file(path, "x", [:compressed_one, {:encoding, :abc}]) ==
+               {:error, :badarg}
+
+      assert File.read!(path) == <<98, 0, 255>>
+    end
+
+    test "compressed, empty path" do
+      assert :file.write_file("", "x", [:compressed]) == {:error, :enoent}
+    end
+
+    test "compressed, append, before an empty path" do
+      assert :file.write_file("", "x", [:compressed, :append]) == {:error, :einval}
+    end
+
+    test "compressed, append, before a path with a null character" do
+      assert :file.write_file("a\0", "x", [:compressed, :append]) == {:error, :einval}
+    end
+
+    test "compressed, append, after a term that can't be a path" do
+      assert :file.write_file(1, "x", [:compressed, :append]) == {:error, :badarg}
+    end
+
+    test "compressed, append and raw, before a term that can't be a path" do
+      assert :file.write_file(1, "x", [:compressed, :append, :raw]) == {:error, :einval}
     end
   end
 end

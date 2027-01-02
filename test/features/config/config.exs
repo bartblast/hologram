@@ -24,7 +24,7 @@ config :hologram,
 config :hologram, :sync, max_write_batch_size: 2_000_000
 
 # Ships the pool of web workers in the runtime bundle, so the whole suite runs with it. Only the worker
-# pool tests start workers.
+# pool and worker processes tests start workers.
 config :hologram, worker_pool: true
 
 # Builds the code that several pages reach into files those pages share, so the whole suite runs with

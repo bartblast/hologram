@@ -10,7 +10,7 @@
     "sinon": "^22"
   },
   "scripts": {
-    "test": "mocha ../test/javascript/*.mjs ../test/javascript/*/*.mjs ../test/javascript/*/*/*.mjs ../test/javascript/*/*/*/*.mjs --color --require jsdom-global/register --require ../test/javascript/support/root_hooks.mjs",
+    "test": "mocha \"../test/javascript/**/*_test.mjs\" --color --require jsdom-global/register --require ../test/javascript/support/root_hooks.mjs",
     "test-file": "mocha --color --require jsdom-global/register --require ../test/javascript/support/root_hooks.mjs"
   }
 }

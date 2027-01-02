@@ -60,8 +60,7 @@ defmodule Hologram.Conformance.ERTS.SuitesTest do
        "trace_session_SUITE",
        "tracer_SUITE"
      ]},
-    {"#2710, memory limits for processes", ["process_max_heap_size_SUITE"]},
-    {"#2842, property tests", ["hash_property_test_SUITE"]}
+    {"#2710, memory limits for processes", ["process_max_heap_size_SUITE"]}
   ]
 
   test "every emulator suite has a test file or is on one of the lists" do

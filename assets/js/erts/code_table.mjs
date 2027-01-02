@@ -31,10 +31,11 @@
 // returns, ends with an error or makes a tail call, so a process runs the version when its stack has
 // the marker, or when it goes on at the marker after a yield. install() puts this into the scheduler,
 // and the loader puts it into a version's functions (see buildVersionInterpreter() in
-// code_loader.mjs), and on the stack of a process that starts with a fun of the version. The runtime's
-// own code knows nothing of it. A function that can't pause has no marker, since no process waits in
-// it. A tail call of one takes the caller's marker away only in code compiled with the :drops_frames?
-// option of Hologram.Compiler.Bytecode.compile/3, so the versions loaded at run time need it.
+// code_loader.mjs). Scheduler.startDescribed() puts the marker on the stack of a process that starts
+// with a fun of the version, and asks the loader for it. The runtime's own code knows nothing else of
+// it. A function that can't pause has no marker, since no process waits in it. A tail call of one takes
+// the caller's marker away only in code compiled with the :drops_frames? option of
+// Hologram.Compiler.Bytecode.compile/3, so the versions loaded at run time need it.
 //
 // Modules are named by their atom text here.
 
@@ -118,8 +119,9 @@ function killProcesses(marker) {
     try {
       ERTS.scheduler.exitSignal(callerPid, process, Type.atom("kill"), "exit");
     } catch (error) {
-      // Only the exit of the running process gets here, directly or through a link.
-      ownExit = error;
+      // Only the exit of the running process gets here, directly or through a link. The first one gives its
+      // reason.
+      ownExit ??= error;
     }
   }
 
@@ -138,7 +140,7 @@ function processesAt(marker) {
 
   // The scheduler's table doesn't have the root process.
   return [
-    ERTS.scheduler.lookup(ERTS.INIT_PID),
+    ERTS.scheduler.rootProcess(),
     ...ERTS.scheduler.processTable.values(),
   ].filter((process) => isAt(process, marker));
 }

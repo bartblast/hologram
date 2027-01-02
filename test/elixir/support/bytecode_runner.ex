@@ -939,6 +939,29 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the `:setup_js` that keeps what the calls print to the browser console, and defines
+  `bytecode_runner_js:printed/0`, which returns it as a list of `{console_method, text}`.
+  """
+  @spec console_js() :: String.t()
+  def console_js do
+    """
+    const printed = [];
+
+    for (const method of ["debug", "error", "info", "warn"]) {
+      console[method] = (text) => printed.push([method, text]);
+    }
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
+      Type.list(
+        printed.map(([method, text]) =>
+          Type.tuple([Type.atom(method), Type.bitstring(text)]),
+        ),
+      ),
+    );
+    """
+  end
+
+  @doc """
   Returns the JS that registers the hand ports of Elixir functions, as the runtime and the error
   bundle do, for the `:setup_js` option. Without it the runner has only the Erlang ports. The functions have to be left
   out of the compiled modules with `:ported`.

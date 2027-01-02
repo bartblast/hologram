@@ -4,13 +4,24 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
   import ExUnit.CaptureLog
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Reflection
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
+  # The Elixir modules are the ones the client's log handler uses.
   @otp_modules [
+    Enum,
+    Inspect.Algebra,
+    Inspect.Opts,
+    Kernel,
+    Logger,
+    Logger.Utils,
+    Map,
+    Process,
     :application,
+    :binary,
     :epp,
     :erl_features,
     :erl_scan,
@@ -18,12 +29,16 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     :error_logger,
     :gen,
     :gen_server,
+    :hologram_logger,
     :io_lib,
     :io_lib_format,
     :io_lib_pretty,
     :lists,
     :logger,
+    :logger_backend,
     :logger_config,
+    :logger_server,
+    :logger_simple_h,
     :maps,
     :proc_lib,
     :sys,
@@ -69,33 +84,28 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
         {module, name, arity}
       end
 
+    {setup_js, run_opts} = Keyword.pop(opts, :setup_js, "")
+
     run_js(
       binary,
       calls,
       tmp_dir,
-      [other_modules: other_modules, pausable: :all, ported: ported] ++ opts
+      Keyword.merge(
+        [
+          other_modules: other_modules,
+          pausable: :all,
+          ported: ported ++ CallGraph.manually_ported_elixir_mfas(),
+          setup_js: ported_functions_js() <> setup_js
+        ],
+        run_opts
+      )
     )
   end
 
   # Runs the calls on the client, then returns their results and the lines printed to the browser
   # console, each as {console_method, text}.
   defp run_js_with_console(binary, calls, tmp_dir, opts \\ []) do
-    setup_js = """
-    const printed = [];
-
-    for (const method of ["debug", "error", "info", "warn"]) {
-      console[method] = (text) => printed.push([method, text]);
-    }
-
-    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
-      Type.list(
-        printed.map(([method, text]) =>
-          Type.tuple([Type.atom(method), Type.bitstring(text)]),
-        ),
-      ),
-    );
-    """
-
+    setup_js = console_js()
     opts = Keyword.update(opts, :setup_js, setup_js, &(&1 <> "\n" <> setup_js))
     all_calls = Enum.concat(calls, printed: [])
     results = run_js_with_otp(binary, all_calls, tmp_dir, opts)
@@ -171,7 +181,7 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       assert [error: message] = printed
 
       assert message =~
-               ~r/^\[error\] global: <[0-9.]+> registered under several names: \[my_name_2,my_name_1\]\n\z/
+               ~r/^\[error\] global: #PID<[0-9.]+> registered under several names: \[:my_name_2, :my_name_1\]\n\z/
     end
 
     # OTP's own suites, run in test/conformance/otp, cover the rest of what the behaviours do with
@@ -448,14 +458,473 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
 
       assert printed == [
                error: "[error] my string",
-               error: ~s'[error] {a,"b"} and c',
+               error: ~s'[error] {:a, ~c"b"} and c',
                error: "[error] lazy 1",
                error: "[error] [a: 1]",
                error: "[error] one 1",
                error: "[error] two 2",
-               error: ~s'[error] {~c"~p", [:a, :b]}',
-               warn: "[warning] my warning"
+               error: ~s'[error] FORMATTER CRASH: {"~p",[a,b]}',
+               warn: "[warning] my :warning"
              ]
+    end
+
+    test "prints what a message fun gives", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_logger_funs).
+      -export([bad_return/1, f/0, ignored/1, printed/0, raises/1, string/1, with_metadata/1]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        [logger:error(Fun, my_arg) || Fun <- [
+          fun otp_servers_test_logger_funs:string/1,
+          fun(X) -> #{a => X} end,
+          fun(X) -> [{a, X}] end,
+          fun(X) -> {X, #{domain => [otp, sasl]}} end,
+          fun otp_servers_test_logger_funs:with_metadata/1,
+          fun otp_servers_test_logger_funs:ignored/1,
+          fun otp_servers_test_logger_funs:raises/1,
+          fun otp_servers_test_logger_funs:bad_return/1
+        ]].
+      bad_return(_Arg) -> my_atom.
+      ignored(_Arg) -> ignore.
+      raises(_Arg) -> error(my_error).
+      string(my_arg) -> <<"zażółć"/utf8>>.
+      with_metadata(Arg) -> {{"~p", [Arg]}, #{a => 1}}.
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir)
+
+      assert results == [ok: List.duplicate(:ok, 8)]
+
+      assert printed == [
+               error: "[error] zażółć",
+               error: "[error] [a: :my_arg]",
+               error: "[error] [a: :my_arg]",
+               error: "[error] :my_arg",
+               error:
+                 "[error] LAZY_FUN CRASH: {&:otp_servers_test_logger_funs.raises/1, :my_arg}; " <>
+                   "Reason: {:error, :my_error}",
+               error:
+                 "[error] LAZY_FUN ERROR: {&:otp_servers_test_logger_funs.bad_return/1, :my_arg}; " <>
+                   "Returned: :my_atom"
+             ]
+    end
+
+    test "prints a report whose callback raises as the failure of the formatter", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(otp_servers_test_logger_callback).
+      -export([f/0, printed/0, raises/1, raises/2]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        [
+          logger:error(\#{a => 1}, \#{report_cb => fun otp_servers_test_logger_callback:raises/1}),
+          logger:error([{a, 2}], \#{report_cb => fun otp_servers_test_logger_callback:raises/2}),
+          logger:error("still printed")
+        ].
+      raises(_Report) -> error(my_error).
+      raises(_Report, _Config) -> throw(my_value).
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir)
+
+      assert results == [ok: [:ok, :ok, :ok]]
+
+      assert printed == [
+               error: "[error] FORMATTER CRASH: {report,\#{a => 1}}",
+               error: "[error] FORMATTER CRASH: {report,[{a,2}]}",
+               error: "[error] still printed"
+             ]
+    end
+
+    # The message about the failure is logged by another process, so the calls wait for it.
+    @failing_source ~S"""
+    -module(otp_servers_test_logger_failures).
+    -export([bad_format/0, callback/0, format/2, other_formatter/0, printed/0, raises/1, sync_bad_format/0, throws/2, two_arity_callback/0]).
+    printed() -> bytecode_runner_js:printed().
+    bad_format() -> wait(logger:error("~p", [a, b])).
+    callback() ->
+      wait(logger:error(#{a => 1}, #{report_cb => fun otp_servers_test_logger_failures:raises/1})).
+    format(_Event, _Config) -> exit(my_reason).
+    other_formatter() ->
+      {ok, Config} = logger:get_handler_config(default),
+      Formatter = {otp_servers_test_logger_failures, #{my_key => 1}},
+      ets:insert(logger, {{'$handler_config$', default}, Config#{formatter := Formatter}}),
+      wait(logger:error("my message")).
+    raises(_Report) -> error(my_error).
+    sync_bad_format() -> logger:error("~p", [a, b]).
+    throws(_Report, _Config) -> throw(my_value).
+    two_arity_callback() ->
+      wait(logger:error([{a, 2}], #{report_cb => fun otp_servers_test_logger_failures:throws/2})).
+    wait(Result) -> receive after 50 -> Result end.
+    """
+
+    # Starts the client at the log level, as the page does.
+    defp log_level_js(level) do
+      """
+      const {default: LogLevel} = await import("#{import_url("assets/js/erts/log_level.mjs")}");
+      globalThis.Hologram.config.logLevel = "#{level}";
+      LogLevel.install();
+      """
+    end
+
+    test "logs the error that broke a message at the debug level", %{tmp_dir: tmp_dir} do
+      {results, printed} =
+        @failing_source
+        |> compile_erlang()
+        |> run_js_with_console(
+          [bad_format: [], callback: [], two_arity_callback: []],
+          tmp_dir,
+          setup_js: log_level_js("debug"),
+          stacktraces: true
+        )
+
+      assert results == [ok: :ok, ok: :ok, ok: :ok]
+
+      assert [
+               error: ~s'[error] FORMATTER CRASH: {"~p",[a,b]}',
+               debug: format_text,
+               error: "[error] FORMATTER CRASH: {report,\#{a => 1}}",
+               debug: callback_text,
+               error: "[error] FORMATTER CRASH: {report,[{a,2}]}",
+               debug: two_arity_callback_text
+             ] = printed
+
+      for text <- [format_text, callback_text, two_arity_callback_text] do
+        assert String.starts_with?(
+                 text,
+                 "[debug] [formatter_crashed: :hologram_logger, config: %{}, log_event: %{"
+               )
+
+        # The frames of the handler and the code that logged are left out.
+        refute text =~ "{:hologram_logger, :"
+        refute text =~ "{:logger_backend,"
+      end
+
+      assert format_text =~ ~s'msg: {~c"~p", [:a, :b]}'
+      assert format_text =~ "reason: {:error, :badarg, [{:io_lib"
+
+      assert callback_text =~ "msg: {:report, %{a: 1}}"
+
+      assert callback_text =~
+               "reason: {:error, :my_error, [{:otp_servers_test_logger_failures, :raises, 1, ["
+
+      assert two_arity_callback_text =~ "msg: {:report, [a: 2]}"
+
+      assert two_arity_callback_text =~
+               "reason: {:throw, :my_value, [{:otp_servers_test_logger_failures, :throws, 2, ["
+    end
+
+    test "doesn't log the error that broke a message at a level above debug", %{tmp_dir: tmp_dir} do
+      {results, printed} =
+        @failing_source
+        |> compile_erlang()
+        |> run_js_with_console([bad_format: [], callback: []], tmp_dir,
+          setup_js: log_level_js("info")
+        )
+
+      assert results == [ok: :ok, ok: :ok]
+
+      assert printed == [
+               error: ~s'[error] FORMATTER CRASH: {"~p",[a,b]}',
+               error: "[error] FORMATTER CRASH: {report,\#{a => 1}}"
+             ]
+    end
+
+    test "a formatter that fails on every message doesn't loop", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      ERTS.standardDevices.terminal = {
+        write: (text, device) => printed.push([device, text]),
+      };
+      """
+
+      {results, printed} =
+        @failing_source
+        |> compile_erlang()
+        |> run_js_with_console([other_formatter: []], tmp_dir,
+          setup_js: log_level_js("debug") <> setup_js
+        )
+
+      assert results == [ok: :ok]
+
+      assert [error: text, debug: debug_text, user: raw_text] = printed
+
+      assert text == ~s'[error] FORMATTER CRASH: {string,"my message"}'
+
+      assert debug_text =~
+               "[debug] FORMATTER CRASH: {report,[{formatter_crashed,otp_servers_test_logger_failures}"
+
+      # The event itself, in Erlang syntax.
+      assert raw_text =~ "{formatter_crashed,otp_servers_test_logger_failures}"
+      assert raw_text =~ "internal_log_event => true"
+    end
+
+    # A message fun gets its domain from what it returns first, then from the process, whose metadata is
+    # read after the fun ran.
+    test "leaves out the reports that Logger does by default", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_logger_domains).
+      -export([fun_metadata/0, location/1, metadata/1, printed/0, process/1, raising_fun/1, set_in_fun/1, set_in_raising_fun/1]).
+      printed() -> bytecode_runner_js:printed().
+      fun_metadata() ->
+        Fun = fun(Domain) -> {"from fun", \#{domain => Domain}} end,
+        [
+          logger:error(Fun, [otp, sasl], \#{domain => [elixir]}),
+          logger:error(Fun, [elixir], \#{domain => [otp, sasl]})
+        ].
+      location(Domain) -> logger:macro_log(\#{domain => Domain}, error, "from location").
+      metadata(Domain) -> logger:error("from metadata", \#{domain => Domain}).
+      process(Domain) ->
+        ok = logger:set_process_metadata(\#{domain => Domain}),
+        ok = logger:error("from process"),
+        logger:unset_process_metadata().
+      raising_fun(Domain) ->
+        logger:error(fun(_Arg) -> error(my_error) end, my_arg, \#{domain => Domain}).
+      set_in_fun(Domain) ->
+        Fun = fun(Arg) -> logger:set_process_metadata(\#{domain => Domain}), Arg end,
+        ok = logger:error(Fun, "from process in fun"),
+        logger:unset_process_metadata().
+      set_in_raising_fun(Domain) ->
+        Fun = fun(Arg) -> logger:set_process_metadata(\#{domain => Domain}), error(Arg) end,
+        ok = logger:error(Fun, my_arg),
+        logger:unset_process_metadata().
+      """
+
+      calls = [
+        metadata: [[:otp, :sasl]],
+        metadata: [[:supervisor_report]],
+        metadata: [[:otp]],
+        metadata: [[:elixir]],
+        location: [[:otp, :sasl]],
+        location: [[:elixir]],
+        process: [[:otp, :sasl]],
+        process: [[:elixir]],
+        set_in_fun: [[:otp, :sasl]],
+        set_in_fun: [[:elixir]],
+        raising_fun: [[:otp, :sasl]],
+        set_in_raising_fun: [[:otp, :sasl]],
+        fun_metadata: []
+      ]
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console(calls, tmp_dir)
+
+      assert {{:ok, [:ok, :ok]}, other_results} = List.pop_at(results, -1)
+      assert other_results == List.duplicate({:ok, :ok}, 12)
+
+      assert printed == [
+               error: "[error] from metadata",
+               error: "[error] from metadata",
+               error: "[error] from location",
+               error: "[error] from process",
+               error: "[error] from process in fun",
+               error: "[error] from fun"
+             ]
+    end
+
+    test "prints a message of each level from notice, the one OTP starts with", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(otp_servers_test_logger_levels).
+      -export([f/1, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f(Level) ->
+        ok = logger:Level("one"),
+        ok = logger:Level("two ~p", [2]),
+        ok = logger:Level("three ~p", [3], \#{a => 1}),
+        ok = logger:log(Level, "four"),
+        logger:macro_log(\#{line => 1}, Level, "five").
+      """
+
+      methods = [
+        emergency: :error,
+        alert: :error,
+        critical: :error,
+        error: :error,
+        warning: :warn,
+        notice: :info
+      ]
+
+      calls = for {level, _method} <- methods, do: {:f, [level]}
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console(calls, tmp_dir)
+
+      assert results == List.duplicate({:ok, :ok}, 6)
+
+      texts = ["one", "two 2", "three 3", "four", "five"]
+
+      expected =
+        for {level, method} <- methods, text <- texts do
+          {method, "[#{level}] #{text}"}
+        end
+
+      assert printed == expected
+    end
+
+    # On the server Logger's handler leaves it out, since the other node prints it.
+    test "prints a message whose group leader is on another node", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_logger_remote).
+      -export([f/0, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        Pid = otp_servers_test_logger_js:remote_pid(),
+        {node(Pid) =:= node(), logger:error("from afar", \#{gl => Pid})}.
+      """
+
+      setup_js = """
+      Interpreter.defineErlangFunction("otp_servers_test_logger_js", "remote_pid", 0, () =>
+        Type.pid("my_node@my_host", [0, 11, 0]),
+      );
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir, setup_js: setup_js)
+
+      assert results == [ok: {false, :ok}]
+      assert printed == [error: "[error] from afar"]
+    end
+
+    test "keeps the metadata of the process", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_logger_metadata).
+      -export([f/0]).
+      f() ->
+        First = logger:get_process_metadata(),
+        ok = logger:update_process_metadata(\#{a => 1}),
+        Second = logger:get_process_metadata(),
+        ok = logger:update_process_metadata(\#{a => 2, b => 3}),
+        Third = logger:get_process_metadata(),
+        ok = logger:set_process_metadata(\#{c => 4}),
+        Fourth = logger:get_process_metadata(),
+        ok = logger:unset_process_metadata(),
+        {First, Second, Third, Fourth, logger:get_process_metadata()}.
+      """
+
+      binary = compile_erlang(source)
+      results = run_js_with_otp(binary, [f: []], tmp_dir)
+
+      assert results == [ok: {:undefined, %{a: 1}, %{a: 2, b: 3}, %{c: 4}, :undefined}]
+      assert results == run_beam(binary, f: [])
+    end
+
+    test "follows the level of the process", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_logger_process_level).
+      -export([f/1, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f(Level) ->
+        ok = 'Elixir.Logger':put_process_level(self(), Level),
+        ok = logger:error("error at ~p", [Level]),
+        ok = logger:warning("warning at ~p", [Level]),
+        'Elixir.Logger':delete_process_level(self()).
+      """
+
+      # :my_level isn't a level. The client's filter lets the messages through then and isn't removed.
+      levels = [:error, :all, :none, :my_level, :error]
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console(Enum.map(levels, &{:f, [&1]}), tmp_dir)
+
+      assert results == List.duplicate({:ok, :ok}, 5)
+
+      assert printed == [
+               error: "[error] error at :error",
+               error: "[error] error at :all",
+               warn: "[warning] warning at :all",
+               error: "[error] error at :my_level",
+               warn: "[warning] warning at :my_level",
+               error: "[error] error at :error"
+             ]
+    end
+
+    @waiting_source """
+    -module(otp_servers_test_logger_waits).
+    -export([log_callback/0, log_fun/0, printed/0, rest/0, sync/1, wait/1, wait_for_format/1]).
+    printed() -> bytecode_runner_js:printed().
+    log_callback() -> logger:error(\#{a => 1}, \#{report_cb => fun otp_servers_test_logger_waits:wait_for_format/1}).
+    log_fun() -> logger:error(fun otp_servers_test_logger_waits:wait/1, my_arg).
+    rest() -> receive after 50 -> ok end.
+    sync(Name) -> [otp_servers_test_logger_js:call(Name)].
+    wait(Arg) ->
+      Parent = self(),
+      Pid = spawn(fun() -> Parent ! {self(), Arg} end),
+      receive {Pid, Result} -> {"waited for ~p", [Result]} end.
+    wait_for_format(Report) -> wait(Report).
+    """
+
+    @sync_js """
+    Interpreter.defineErlangFunction("otp_servers_test_logger_js", "call", 1, (name) =>
+      Erlang_Otp_Servers_Test_Logger_Waits[`${name.value}/0`](),
+    );
+    """
+
+    test "a message fun and a report callback can wait", %{tmp_dir: tmp_dir} do
+      {results, printed} =
+        @waiting_source
+        |> compile_erlang()
+        |> run_js_with_console([log_fun: [], log_callback: []], tmp_dir)
+
+      assert results == [ok: :ok, ok: :ok]
+
+      assert printed == [
+               error: "[error] waited for :my_arg",
+               error: "[error] waited for %{a: 1}"
+             ]
+    end
+
+    test "a message fun and a report callback that wait in code that can't", %{tmp_dir: tmp_dir} do
+      {results, printed} =
+        @waiting_source
+        |> compile_erlang()
+        |> run_js_with_console([sync: [:log_fun], sync: [:log_callback]], tmp_dir,
+          setup_js: @sync_js
+        )
+
+      assert results == [ok: [:ok], ok: [:ok]]
+
+      assert [error: fun_text, error: callback_text] = printed
+
+      assert fun_text =~
+               "[error] LAZY_FUN CRASH: {&:otp_servers_test_logger_waits.wait/1, :my_arg}; " <>
+                 "Reason: {:error,"
+
+      assert fun_text =~ "Hologram.MisuseError"
+
+      assert fun_text =~
+               "can't wait for a message here, because it was called from code that can't wait."
+
+      assert callback_text == "[error] FORMATTER CRASH: {report,\#{a => 1}}"
+    end
+
+    test "logs the error of a report callback that waits in code that can't", %{tmp_dir: tmp_dir} do
+      {results, printed} =
+        @waiting_source
+        |> compile_erlang()
+        |> run_js_with_console([sync: [:log_callback], rest: []], tmp_dir,
+          setup_js: log_level_js("debug") <> @sync_js
+        )
+
+      assert results == [ok: [:ok], ok: :ok]
+
+      assert [error: "[error] FORMATTER CRASH: {report,\#{a => 1}}", debug: debug_text] = printed
+      assert debug_text =~ ~r/reason: \{:error, %.*Hologram\.MisuseError/
     end
   end
 
@@ -949,10 +1418,10 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
 
       prefix = "[warning] The global_name_server received an unexpected message:\n"
 
-      assert String.starts_with?(call_text, prefix <> "handle_call(my_call, {<")
+      assert String.starts_with?(call_text, prefix <> "handle_call(:my_call, {#PID<")
       assert String.ends_with?(call_text, ", _)\n")
-      assert cast_text == prefix <> "handle_cast(my_cast, _)\n"
-      assert info_text == prefix <> "handle_info(my_message, _)\n"
+      assert cast_text == prefix <> "handle_cast(:my_cast, _)\n"
+      assert info_text == prefix <> "handle_info(:my_message, _)\n"
     end
   end
 

@@ -9,7 +9,6 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
       # default limit. external_size and large take over half of it.
       case_timeout: 50_000,
       failing: [
-        {"asks for all the processes, which the client can't do yet (#2312)", [:term_to_iovec]},
         {"needs a port, and the client has none", [:bad_terms, :copy_terms, :ordering, :terms]},
         {"needs a file of the suite, which the page doesn't have", [:more_bad_terms]},
         {"reads a process's binaries with process_info/2, which the client can't do yet " <>

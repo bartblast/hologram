@@ -777,8 +777,8 @@ const Erlang_Erts_Internal = {
   // End counters_info/1
   // Deps: [:atomics._get_array/2]
 
-  // The BEAM keeps a copy of the counters for each scheduler. The client has one array, as all Elixir
-  // code runs on the main thread.
+  // The BEAM keeps a copy of the counters for each scheduler. The client has one array, as the
+  // runtime places every process on the main thread until #3249.
   // Start counters_new/1
   "counters_new/1": (size) => {
     const raise = (reason) =>
@@ -1628,6 +1628,31 @@ const Erlang_Erts_Internal = {
   // End prepare_loading/2
   // Deps: [:erts_internal._beam_chunks/1, :erts_internal._beam_module_name/1, :erts_internal._has_valid_beam_tables/1]
 
+  // The index is one in the BEAM's process table, whose size is the process limit. All the PIDs come
+  // with the first index, so a process that lives during the whole iteration is always given. One that
+  // ends later can be given too, as on the BEAM.
+  // Start processes_next/1
+  "processes_next/1": (index) => {
+    const PROCESS_LIMIT = 1_048_576;
+
+    if (!Type.isInteger(index) || index < 0 || index > PROCESS_LIMIT) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "processes_next", [
+        index,
+      ]);
+    }
+
+    if (index === PROCESS_LIMIT) {
+      return Type.atom("none");
+    }
+
+    return Type.tuple([
+      Type.integer(PROCESS_LIMIT),
+      index === 0 ? Erlang["processes/0"]() : Type.list(),
+    ]);
+  },
+  // End processes_next/1
+  // Deps: [:erlang.processes/0]
+
   // On the BEAM only the code purger's process can call it. The client has no such process (see
   // erts_code_purger.mjs), so no caller can.
   // Start purge_module/2
@@ -1731,7 +1756,6 @@ const Erlang_Erts_Internal = {
 
     const result = isValid
       ? Erlang["_start_with_options/5"](module, fun, args, spawnOptions, ref)
-          .pid
       : Type.atom("badopt");
 
     if (
