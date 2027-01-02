@@ -15,8 +15,11 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/function_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_Function", () => {
   describe("inspect/2", () => {

@@ -107,7 +107,7 @@ describe("Erlang_Erts_Code_Purger", () => {
       assert.isFalse(CodeLoader.hasPendingCode(NAME));
     });
 
-    // Client-only test: on the server the caller waits forever.
+    // Client-only: on the server the caller waits forever, or the purger's crash stops the VM.
     it("raises ArgumentError for a module that isn't being loaded, or an argument of another type", () => {
       const cases = [
         [module, Type.boolean(true)],

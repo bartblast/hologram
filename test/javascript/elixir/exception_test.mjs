@@ -127,7 +127,7 @@ describe("Elixir_Exception", () => {
       }
 
       // The protocol raises on the server, and is a stand-in here.
-      it("list that isn't text goes to String.Chars", () => {
+      it("list that isn't text", () => {
         const version = Type.list([Type.integer(1), Type.atom("a")]);
         const toString = sinon
           .stub(globalThis.Elixir_String_Chars, "to_string/1")
@@ -143,8 +143,8 @@ describe("Elixir_Exception", () => {
       });
     });
 
-    // The client only: on the server every loaded application has a version entry.
-    it("names an application carrying no version by its name alone", () => {
+    // Client-only: on the server every loaded application has an entry for its version.
+    it("names an application that ERTS.appVersions doesn't have by its name alone", () => {
       ERTS.moduleMetadata = {MyModule: {app: "my_app"}};
 
       const result = render(
@@ -386,18 +386,27 @@ describe("Elixir_Exception", () => {
         );
       });
 
-      // The protocol raises on the server, and is a stand-in here.
-      it("surrogate in the file goes to String.Chars", () => {
+      // The compiled protocol raises, and is a stand-in here.
+      it("surrogate in the file", () => {
         const file = Type.list([Type.integer(0xd800)]);
+        const message = "invalid code point 55296";
+
         const toString = sinon
           .stub(globalThis.Elixir_String_Chars, "to_string/1")
-          .returns(Type.bitstring("abc"));
+          .callsFake(() =>
+            Interpreter.raiseError("UnicodeConversionError", message),
+          );
 
         try {
-          render(
-            frame(module, "my_fun", one, [
-              Type.tuple([Type.atom("file"), file]),
-            ]),
+          assertBoxedError(
+            () =>
+              render(
+                frame(module, "my_fun", one, [
+                  Type.tuple([Type.atom("file"), file]),
+                ]),
+              ),
+            "UnicodeConversionError",
+            message,
           );
 
           sinon.assert.calledOnceWithExactly(toString, file);

@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertTermRefused,
   buildFunctionClauseErrorMsg,
   buildKeyErrorMsg,
   defineRuntimeGlobals,
@@ -12,12 +13,16 @@ import {
 import * as Elixir_Inspect_Hologram_Query from "../../../../../assets/js/elixir/inspect/hologram/query.mjs";
 import Erlang_Maps from "../../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../../assets/js/inspect_algebra.mjs";
+import Interpreter from "../../../../../assets/js/interpreter.mjs";
 import Type from "../../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/hologram/query_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_Hologram_Query", () => {
   describe("inspect/2", () => {
@@ -61,13 +66,49 @@ describe("Elixir_Inspect_Hologram_Query", () => {
       );
     });
 
-    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
-      const args = [query, Type.list()];
+    it("raises FunctionClauseError for options without a limit", () => {
+      for (const opts of [
+        Type.list(),
+        Erlang_Maps["remove/2"](Type.atom("limit"), inspectOptsFixture()),
+      ]) {
+        const args = [
+          Type.compiledFunction(
+            Type.alias("Inspect.Hologram.Query"),
+            "field_doc",
+            2,
+            1,
+            0,
+            [],
+            Interpreter.PENDING_LAMBDA,
+          ),
+          Type.tuple([Type.atom("entity"), Type.alias("MyApp.Task")]),
+          opts,
+        ];
+
+        assertTermRefused("Inspect.Hologram.Query", inspect, [query, opts], {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.call_container_fun/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "call_container_fun", args],
+            ["Inspect.Algebra", "container_each", 5],
+          ],
+        });
+      }
+    });
+
+    it("raises FunctionClauseError for options that are another map with a limit", () => {
+      const limitOpts = (limit) =>
+        Type.map([[Type.atom("limit"), Type.integer(limit)]]);
+
+      const args = [Type.alias("MyApp.Task"), limitOpts(0)];
 
       assertBoxedError(
-        () => inspect(...args),
+        () => inspect(query, limitOpts(1)),
         "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Hologram.Query.inspect/2", args),
+        buildFunctionClauseErrorMsg("Inspect.Algebra.to_doc_with_opts/2", args),
       );
     });
 

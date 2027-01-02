@@ -11,7 +11,7 @@ import Type from "../../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("Erlang_Elixir", () => {
-  // A local function of :elixir, so it has no Elixir consistency test.
+  // Client-only: a local function of :elixir.
   describe("drop_common/3", () => {
     const drop_common = Erlang_Elixir["drop_common/3"];
 

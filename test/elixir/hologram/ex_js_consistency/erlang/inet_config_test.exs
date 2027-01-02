@@ -16,10 +16,6 @@ defmodule Hologram.ExJsConsistency.Erlang.InetConfigTest do
   end
 
   describe "do_load_resolv/2" do
-    # The client-only test has no counterpart here:
-    # "returns ok for long names, with no files to read" (the server would load the resolver files of
-    #   the machine into the VM)
-
     test "returns ok" do
       assert :inet_config.do_load_resolv({:unix, :linux}, :shortnames) == :ok
     end

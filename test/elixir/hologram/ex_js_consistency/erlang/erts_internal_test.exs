@@ -53,6 +53,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
              {:erts_internal, function, args, [error_info: %{module: :erl_erts_errors}]}
   end
 
+  defp assert_system_task_badarg(pid, priority, request) do
+    assert_error ArgumentError,
+                 "argument error",
+                 {:erts_internal, :request_system_task, [pid, priority, request]}
+
+    refute_received _message
+  end
+
   defp assert_wrong_counters_indexes(function, ref, other_args) do
     for index <- [0, -1, 4, 2 ** 64, 1.0, :abc] do
       assert_counters_badarg(function, [ref, index | other_args])
@@ -201,9 +209,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "atomics_new/2" do
-    # The client-only test has no counterpart here, as the BEAM aborts when it can't allocate the array:
-    # "raises SystemLimitError if the browser can't allocate the array"
-
     test "returns a new reference on each call" do
       ref_1 = :erts_internal.atomics_new(1, 1)
       ref_2 = :erts_internal.atomics_new(1, 1)
@@ -407,8 +412,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
       assert md5_hex(tables) == md5_hex(%{})
     end
-
-    # The client-only test "doesn't change the given binary" has no counterpart here.
 
     test "atom lengths in the compact format" do
       atoms = ints([-2]) <> <<41, 44>> <> String.duplicate("x", 300) <> <<16, 109>>
@@ -737,7 +740,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
-  describe "check_process_code/1" do
+  describe "process code checks, check_process_code/1" do
     test "tells whether the caller runs old code of the module" do
       assert call_from_old_code(fn -> :erts_internal.check_process_code(@loaded_module) end) ==
                true
@@ -756,7 +759,48 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
-  describe "check_process_code/3" do
+  describe "process code checks, request_system_task/3 with a check_process_code request" do
+    test "sends the caller whether the process runs old code of the module" do
+      pid = spawn_in_old_code()
+
+      for {checked, module, result} <- [
+            {pid, @loaded_module, true},
+            {pid, :nosuch_hologram, false},
+            {self(), @loaded_module, false}
+          ] do
+        request = {:check_process_code, :my_ref, module}
+
+        assert :erts_internal.request_system_task(checked, :inherit, request) == :ok
+        assert_receive {:check_process_code, :my_ref, ^result}
+      end
+    end
+
+    test "sends the caller false for a process that has ended" do
+      request = {:check_process_code, :my_ref, :lists}
+
+      assert :erts_internal.request_system_task(dead_pid(), :inherit, request) == :ok
+      assert_receive {:check_process_code, :my_ref, false}
+    end
+
+    test "takes a fourth element" do
+      request = {:check_process_code, :my_ref, @loaded_module, 1}
+
+      assert :erts_internal.request_system_task(spawn_in_old_code(), :inherit, request) == :ok
+      assert_receive {:check_process_code, :my_ref, true}
+    end
+
+    test "raises ArgumentError if the request is not valid" do
+      for request <- [
+            {:check_process_code, :my_ref},
+            {:check_process_code, :my_ref, 1},
+            {:check_process_code, :my_ref, :lists, 1, 1}
+          ] do
+        assert_system_task_badarg(self(), :inherit, request)
+      end
+    end
+  end
+
+  describe "process code checks, check_process_code/3" do
     test "process that waits in old code" do
       assert :erts_internal.check_process_code(spawn_in_old_code(), @loaded_module, []) == true
     end
@@ -924,7 +968,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
-  describe "counters_add/3" do
+  describe "counters arrays, counters_add/3" do
     setup :counters_array
 
     test "adds to the counter at the index only", %{ref: ref} do
@@ -966,7 +1010,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
-  describe "counters_get/2" do
+  describe "counters arrays, counters_get/2" do
     setup :counters_array
 
     test "returns 0 for each counter of a new array", %{ref: ref} do
@@ -1019,9 +1063,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "counters_new/1" do
-    # The client-only test has no counterpart here, as the BEAM aborts when it can't allocate the array:
-    # "raises SystemLimitError if the browser can't allocate the array"
-
     test "returns a new reference on each call" do
       ref_1 = :erts_internal.counters_new(1)
       ref_2 = :erts_internal.counters_new(1)
@@ -1060,7 +1101,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
-  describe "counters_put/3" do
+  describe "counters arrays, counters_put/3" do
     setup :counters_array
 
     test "puts the lowest and the highest value", %{ref: ref} do
@@ -1130,10 +1171,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "dist_spawn_request/4" do
-    # The client-only tests have no counterpart here:
-    # "nonode@nohost is another node"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     @mfa {:erlang, :is_atom, [:a]}
 
     defp dist_request(options, type) do
@@ -1375,9 +1412,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "group_leader/2" do
-    # The client-only test has no counterpart here:
-    # "returns true for a standard output device"
-
     # Each test process has a group leader of its own, so no other test sees the change.
     setup do
       [group_leader: Process.group_leader(), other_creation: :erlang.system_info(:creation) + 1]
@@ -1704,7 +1738,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "no_aux_work_threads/0" do
-    # Note: JS test is named "returns two threads"
     # The BEAM's number depends on the machine, while the client has the one of a BEAM with one scheduler.
     test "returns the number of threads" do
       result = :erts_internal.no_aux_work_threads()
@@ -1715,8 +1748,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "open_port/2" do
-    # A valid {:spawn, _} or {:fd, _, _} opens a port on the BEAM, so only the JavaScript tests have those.
-
     test "no options" do
       opts = []
 
@@ -2703,10 +2734,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "processes_next/1" do
-    # The client-only tests have no counterpart here:
-    # "returns all the PIDs for the first index"
-    # "returns no PIDs for the other indexes below the limit"
-
     defp remaining_pids(index) do
       case :erts_internal.processes_next(index) do
         {next_index, pids} -> pids ++ remaining_pids(next_index)
@@ -2762,20 +2789,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "request_system_task/3" do
-    # The client-only tests have no counterpart here:
-    # "throws for a request that is not ported"
-    # "throws when the build doesn't ship the scheduler, after checking the arguments"
-    # "sends the caller false on a page without the code table"
-
     @gc_request {:garbage_collect, 1, :major}
-
-    defp assert_system_task_badarg(pid, priority, request) do
-      assert_error ArgumentError,
-                   "argument error",
-                   {:erts_internal, :request_system_task, [pid, priority, request]}
-
-      refute_received _message
-    end
 
     defp idle_pid, do: spawn_link(fn -> Process.sleep(:infinity) end)
 
@@ -2817,45 +2831,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       for request <- [{:garbage_collect, id, :minor}, {:garbage_collect, id, :major, :x}] do
         assert :erts_internal.request_system_task(pid, :inherit, request) == :ok
         assert_receive {:garbage_collect, ^id, true}
-      end
-    end
-
-    test "with a check_process_code request sends the caller whether the process runs old code of the module" do
-      pid = spawn_in_old_code()
-
-      for {checked, module, result} <- [
-            {pid, @loaded_module, true},
-            {pid, :nosuch_hologram, false},
-            {self(), @loaded_module, false}
-          ] do
-        request = {:check_process_code, :my_ref, module}
-
-        assert :erts_internal.request_system_task(checked, :inherit, request) == :ok
-        assert_receive {:check_process_code, :my_ref, ^result}
-      end
-    end
-
-    test "with a check_process_code request sends the caller false for a process that has ended" do
-      request = {:check_process_code, :my_ref, :lists}
-
-      assert :erts_internal.request_system_task(dead_pid(), :inherit, request) == :ok
-      assert_receive {:check_process_code, :my_ref, false}
-    end
-
-    test "with a check_process_code request takes a fourth element" do
-      request = {:check_process_code, :my_ref, @loaded_module, 1}
-
-      assert :erts_internal.request_system_task(spawn_in_old_code(), :inherit, request) == :ok
-      assert_receive {:check_process_code, :my_ref, true}
-    end
-
-    test "with a check_process_code request raises ArgumentError if the request is not valid" do
-      for request <- [
-            {:check_process_code, :my_ref},
-            {:check_process_code, :my_ref, 1},
-            {:check_process_code, :my_ref, :lists, 1, 1}
-          ] do
-        assert_system_task_badarg(self(), :inherit, request)
       end
     end
 
@@ -2908,9 +2883,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "spawn_request/4" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     defp request(options) do
       :erts_internal.spawn_request(:erlang, :is_atom, [:a], options)
     end
@@ -3179,9 +3151,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   end
 
   describe "suspend_process/2" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, after checking the arguments"
-
     @suspend_tag [:t, 1.5]
 
     @bad_suspend_options [
@@ -3480,8 +3449,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     test "reference of the client's node name and another creation" do
       assert_term_type(remote_ref(node()), :external_reference)
     end
-
-    # The client-only test of a native record has no counterpart here, since the BEAM crashes for one.
   end
 
   describe "time_unit/0" do

@@ -2,7 +2,6 @@
 
 import {
   assert,
-  assertBoxedError,
   assertTermRefused,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -12,13 +11,18 @@ import {
 } from "../../support/helpers.mjs";
 
 import * as Elixir_Inspect_Tuple from "../../../../assets/js/elixir/inspect/tuple.mjs";
+import Erlang_Maps from "../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
+import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/tuple_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_Tuple", () => {
   describe("inspect/2", () => {
@@ -62,15 +66,57 @@ describe("Elixir_Inspect_Tuple", () => {
     });
 
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
+      const args = [Type.bitstring("{"), Type.atom("tuple"), Type.list()];
+
+      assertTermRefused(
+        "Inspect.Tuple",
+        inspect,
+        [Type.tuple([Type.integer(1), Type.integer(2)]), Type.list()],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", args],
+            ["Inspect.Tuple", "inspect", 2],
+          ],
+        },
+      );
+    });
+
+    it("raises FunctionClauseError for an %Inspect.Opts{} without a limit", () => {
+      const opts = Erlang_Maps["remove/2"](
+        Type.atom("limit"),
+        inspectOptsFixture(),
+      );
+
       const args = [
-        Type.tuple([Type.integer(1), Type.integer(2)]),
-        Type.list(),
+        Interpreter.buildFunctionCapture(
+          Type.alias("Inspect.Algebra"),
+          Type.atom("to_doc_with_opts"),
+          2,
+        ),
+        Type.integer(1),
+        opts,
       ];
 
-      assertBoxedError(
-        () => inspect(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Tuple.inspect/2", args),
+      assertTermRefused(
+        "Inspect.Tuple",
+        inspect,
+        [Type.tuple([Type.integer(1)]), opts],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.call_container_fun/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "call_container_fun", args],
+            ["Inspect.Algebra", "container_each", 5],
+          ],
+        },
       );
     });
 

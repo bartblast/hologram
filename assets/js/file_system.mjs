@@ -1,5 +1,7 @@
 "use strict";
 
+import FileLocks from "./file_locks.mjs";
+
 // Given by the runtime (see provideDeps()). This class is in a script of its own, and imports of
 // them would put a second copy of the runtime's state in it.
 let Bitstring = null;
@@ -26,9 +28,9 @@ let Type = null;
 // The functions give a promise of {ok, Value} or {error, Reason} terms, like the file module. Where that
 // one gives only ok, the value is nil, and the port leaves it out.
 //
-// The functions that change files run one at a time, in all the tabs of the origin (see #change()). The ones
-// that read don't wait for them (see readFile()). One whose lock the browser dropped runs again (see
-// #withLock()).
+// The functions that change files wait only for the changes that touch the same path, in all the tabs of the
+// origin (see #change()). The ones that read don't wait for them (see readFile()). One whose locks the
+// browser dropped runs again (see FileLocks.run()).
 export default class FileSystem {
   // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
   // AbortError for a file, and Chrome a NotFoundError.
@@ -43,10 +45,6 @@ export default class FileSystem {
   // How long the time of a file that is in whole seconds can't show a further change, in milliseconds. It's
   // one second, and one more for a clock that is a bit off.
   static #FRESH_TIME = 2_000;
-
-  // The lock that a change of the app's files holds, the same one in all the tabs of the origin. A read
-  // that a change could have got in the way of shares it with other reads.
-  static #LOCK_NAME = "hologram_files";
 
   // The most bytes a name can have, as on the usual file systems of an OS. Chrome and Firefox take longer
   // ones, and Safari doesn't.
@@ -82,7 +80,7 @@ export default class FileSystem {
   static deleteDirectory(path) {
     const {workingDirectory} = ERTS;
 
-    return $.#change([path], async (whileLocked, absolutePath) => {
+    return $.#change({exclusive: [path]}, async (whileLocked, absolutePath) => {
       const entry = await $.#locateEntry(absolutePath);
 
       // The BEAM gives an error of its own for a working directory that has entries.
@@ -123,7 +121,7 @@ export default class FileSystem {
 
   // Removes a file.
   static deleteFile(path) {
-    return $.#change([path], async (whileLocked, absolutePath) => {
+    return $.#change({exclusive: [path]}, async (whileLocked, absolutePath) => {
       const entry = await $.#locateEntry(absolutePath);
 
       if (entry.special) {
@@ -217,7 +215,7 @@ export default class FileSystem {
 
   // Makes a directory. The one it's in has to be there.
   static makeDirectory(path) {
-    return $.#change([path], async (whileLocked, absolutePath) => {
+    return $.#change({create: [path]}, async (whileLocked, absolutePath) => {
       const entry = await $.#locateEntry(absolutePath);
 
       if (entry.special) {
@@ -259,7 +257,8 @@ export default class FileSystem {
 
   // Gives the content of a file as a whole, never a part of an old and a part of a new one. A read doesn't
   // wait for the changes of files, unless it couldn't notice one (see #readUnchanged()). When one changed
-  // the file in the meantime, the file is read once more, from the start of its path, while no change runs.
+  // the file in the meantime, the file is read once more, from the start of its path, while no change of the
+  // file or of a folder above it runs.
   static readFile(path) {
     const absolutePath = $.#absolutePath(path);
 
@@ -270,14 +269,18 @@ export default class FileSystem {
         names[1] === $.#DROPS_NAME
           ? await $.#readDroppedFile(await handle.getFile())
           : ((await $.#readUnchanged(handle)) ??
-            (await $.#withLock("shared", async (whileLocked) => {
-              const {handle: currentHandle} = await $.#locateFile(absolutePath);
-              const file = await currentHandle.getFile();
-              const content = await file.arrayBuffer();
+            (await $.#withLocks(
+              {shared: [absolutePath]},
+              async (whileLocked) => {
+                const {handle: currentHandle} =
+                  await $.#locateFile(absolutePath);
+                const file = await currentHandle.getFile();
+                const content = await file.arrayBuffer();
 
-              // Without the lock, a change could have got in the way of this read too.
-              return whileLocked(() => content);
-            })));
+                // Without the locks, a change could have got in the way of this read too.
+                return whileLocked(() => content);
+              },
+            )));
 
       return Bitstring.fromBytes(new Uint8Array(buffer));
     });
@@ -307,11 +310,11 @@ export default class FileSystem {
     bytes,
     {append = false, compressed = false, exclusive = false, keep = false} = {},
   ) {
-    // Whether the operation made the file, and it's still without its content. When the lock is lost then, the
-    // next run finds the file there.
+    // Whether the operation made the file, and it's still without its content. When the locks are lost then,
+    // the next run finds the file there.
     let isMade = false;
 
-    return $.#change([path], async (whileLocked, absolutePath) => {
+    return $.#change({exclusive: [path]}, async (whileLocked, absolutePath) => {
       const entry = await $.#locateEntry(absolutePath);
 
       if (entry.special) {
@@ -397,17 +400,22 @@ export default class FileSystem {
     );
   }
 
-  // Runs an operation that changes files, with whileLocked() (see #withLock()) and the absolute paths.
-  // OPFS can't check what is there and change it in one step, so the operation holds a lock, and no other
-  // change, of this tab or another one, runs in the meantime. The changes of a tab run in the order of the
-  // calls, but one that lost the lock runs again from its start, and can come after later ones. An operation
-  // must not ask for the lock again, as it would wait for itself.
-  static #change(paths, operation) {
-    const absolutePaths = paths.map((path) => $.#absolutePath(path));
+  // Runs an operation that changes files, with whileLocked() (see #withLocks()) and the absolute paths, first
+  // the ones of the folders to create. OPFS can't check what is there and change it in one step, so the
+  // operation holds the locks of its paths, and no other change of them, of this tab or another one, runs in
+  // the meantime. The changes of a tab that touch the same path run in the order of the calls. An operation
+  // must not ask for locks itself, as it could wait for its own.
+  static #change({create = [], exclusive = []}, operation) {
+    const absolutePaths = (paths) => paths.map((path) => $.#absolutePath(path));
+
+    const locked = {
+      create: absolutePaths(create),
+      exclusive: absolutePaths(exclusive),
+    };
 
     return $.#attempt(() =>
-      $.#withLock("exclusive", (whileLocked) =>
-        operation(whileLocked, ...absolutePaths),
+      $.#withLocks(locked, (whileLocked) =>
+        operation(whileLocked, ...locked.create, ...locked.exclusive),
       ),
     );
   }
@@ -481,7 +489,7 @@ export default class FileSystem {
       throw $.#error("erofs");
     }
 
-    // A change without the lock could break the one of another tab.
+    // A change without locks could break the one of another tab.
     if (!navigator.locks) {
       throw $.#error("enotsup");
     }
@@ -565,7 +573,7 @@ export default class FileSystem {
 
   // Gives the handle of /$hologram/files. OPFS is used only once the handle is opened (see #open()), as
   // the directory is there without OPFS too. With create, opening it makes the directory in OPFS, through
-  // whileLocked() (see #withLock()).
+  // whileLocked() (see #withLocks()).
   static #filesHandle() {
     return {
       open: async ({create = false, whileLocked = (call) => call()} = {}) => {
@@ -671,7 +679,7 @@ export default class FileSystem {
   }
 
   // Calls the method of a directory that gives the handle of an entry. The options are the ones of OPFS.
-  // Nothing is awaited before the call, as whileLocked() needs it (see #withLock()).
+  // Nothing is awaited before the call, as whileLocked() needs it (see FileLocks.run()).
   static async #handle(directory, method, name, options) {
     try {
       // No entry has a name with an invalid byte, and OPFS would look for one with U+FFFD in its place.
@@ -809,6 +817,41 @@ export default class FileSystem {
     return location;
   }
 
+  // Gives the paths to lock for an absolute path, as FileLocks takes them: in own the one it leads to, and in
+  // passed the folders it only goes through, like "b" in "b/../c.txt". There's none in own when it
+  // leads outside the app's files, or to their folder, as nothing can be changed there. What it goes through
+  // still counts then, so the operation waits for an earlier one that makes or deletes one of those folders,
+  // and gives the right error.
+  //
+  // Only the text of the path is used, as what's there can change until the locks are taken. There are no
+  // links, so wherever the walk of #locate() works, it leads to the same names.
+  static #lockPath(path) {
+    const names = [];
+    const passed = [];
+
+    // Gives the names in the folder of the app's files.
+    const fileNames = () =>
+      names[0] === $.#TOP_NAME && names[1] === $.#FILES_NAME
+        ? names.slice(2)
+        : [];
+
+    for (const component of path.split("/")) {
+      if (component === "..") {
+        passed.push(fileNames());
+        names.pop();
+      } else if (component !== "" && component !== ".") {
+        names.push(component);
+      }
+    }
+
+    const own = fileNames();
+
+    return {
+      own: own.length > 0 ? [own] : [],
+      passed: passed.filter(({length}) => length > 0),
+    };
+  }
+
   // Gives the handle of an entry that can be a file or a directory, and whether it's a file.
   static async #lookUp(directory, name, {isRepeated = false} = {}) {
     try {
@@ -934,60 +977,6 @@ export default class FileSystem {
     return $.#memoryHandle(new Map([[$.#TOP_NAME, top]]));
   }
 
-  // Runs an operation once with the lock (see #withLock()). Gives its result, or that the lock was lost and
-  // the operation has to run again.
-  static async #runWithLock(mode, operation) {
-    let isLost = false;
-    let run = null;
-
-    const lose = () => {
-      isLost = true;
-    };
-
-    const whileLocked = async (call) => {
-      if (isLost) {
-        throw new Error("The lock was lost");
-      }
-
-      return call();
-    };
-
-    // It comes before the locks are released. The page's code can go on before the promise of the lock is
-    // rejected. The scripts of the tests can run without a window.
-    globalThis.window?.addEventListener("pagehide", lose);
-
-    try {
-      try {
-        // This promise only tells when the lock is gone. The outcome is the one of the run, as its last step can
-        // be done although the lock was lost after it.
-        await navigator.locks.request($.#LOCK_NAME, {mode}, () => {
-          run = operation(whileLocked);
-
-          return run.catch(() => {});
-        });
-      } catch (error) {
-        // A request that was still waiting is dropped with an AbortError too.
-        if (!run && error.name !== "AbortError") {
-          throw error;
-        }
-
-        // The only sign of it when the browser suspends a page without a pagehide event.
-        lose();
-      }
-
-      return run ? {isLost: false, result: await run} : {isLost: true};
-    } catch (error) {
-      // Whatever fails after the loss can be due to it.
-      if (isLost) {
-        return {isLost: true};
-      }
-
-      throw error;
-    } finally {
-      globalThis.window?.removeEventListener("pagehide", lose);
-    }
-  }
-
   // Gives whether the path leads to a file, the names on the way there, and the size and the modification
   // time, which are 0 for a directory.
   static async #status(path) {
@@ -1010,30 +999,40 @@ export default class FileSystem {
     return {file, lastModified, names, size};
   }
 
-  // Runs an operation with the lock of the app's files, in the "exclusive" or the "shared" mode.
-  //
-  // Safari releases the locks of a page that it keeps for the Back button, and the page's code goes on when
-  // the user comes back, while another tab can have the lock. So the operation gets whileLocked(), and
-  // makes each call that other tabs can see through it. It makes the call at once, or throws when the lock was
-  // lost. An operation that fails after the loss runs again, with a new lock. One whose last call was made
-  // before the loss isn't run again when that call works, as it would make the change twice. Safari
-  // applies a close() that was called before the loss before another tab gets the lock.
+  // Runs an operation with the locks of the absolute paths (see FileLocks.run()), and with whileLocked(), which
+  // it makes each call through that other tabs can see. The folders that a path only goes through are shared
+  // (see #lockPath()).
   //
   // Without OPFS or locks nothing can be changed, but the operation still runs, as it finds the error to
   // give (see #checkWritable() and #filesHandle()), and a file can be read without locks.
-  static async #withLock(mode, operation) {
+  static async #withLocks(
+    {create = [], exclusive = [], shared = []},
+    operation,
+  ) {
     if (!navigator.storage?.getDirectory || !navigator.locks) {
       return operation((call) => call());
     }
 
-    let outcome;
+    const passed = [];
 
-    // Each run asks for the lock after the one before it is over, or it would wait for itself.
-    do {
-      outcome = await $.#runWithLock(mode, operation);
-    } while (outcome.isLost);
+    const lockPaths = (paths) =>
+      paths.flatMap((path) => {
+        const lockPath = $.#lockPath(path);
 
-    return outcome.result;
+        passed.push(...lockPath.passed);
+
+        return lockPath.own;
+      });
+
+    const locks = {
+      create: lockPaths(create),
+      exclusive: lockPaths(exclusive),
+      shared: lockPaths(shared),
+    };
+
+    locks.shared.push(...passed);
+
+    return FileLocks.run(locks, operation);
   }
 
   // Writes the bytes to a writable of OPFS.
@@ -1061,7 +1060,7 @@ export default class FileSystem {
         throw $.#error("enotsup");
       }
 
-      // Without the lock, the old content would be copied for nothing.
+      // Without the locks, the old content would be copied for nothing.
       writable = await whileLocked(() =>
         handle.createWritable({keepExistingData: append || keep}),
       );

@@ -14,6 +14,7 @@ import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
+// Client-only: it registers the hand ports that error reporting needs, which the server doesn't have.
 describe("ErrorPorts", () => {
   // Global module proxies, so each is put back the way it was found: a proxy left behind here
   // would answer for its module in every file that runs after this one.

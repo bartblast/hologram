@@ -60,7 +60,6 @@ function terminateReport(entries = {}) {
 // Client-only: the server has no :hologram_logger, so these tests have no Elixir consistency tests. The
 // module's compiled functions are tested in
 // test/elixir/hologram/compiler/bytecode/hologram_logger_test.exs.
-
 describe("Erlang_Hologram_Logger", () => {
   describe("can_spawn/0", () => {
     const canSpawn = Erlang_Hologram_Logger["can_spawn/0"];

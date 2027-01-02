@@ -15,7 +15,7 @@ defmodule Hologram.ExJsConsistency.Elixir.KernelTest do
     end
   end
 
-  # Also see interpreter "inspect" consistency tests
+  # Also see the consistency tests in test/elixir/hologram/ex_js_consistency/interpreter/inspect_test.exs
   describe "inspect/2" do
     test "follows the options" do
       assert Kernel.inspect(%{b: 2, a: 1}, custom_options: [sort_maps: true]) == "%{a: 1, b: 2}"

@@ -446,8 +446,6 @@ describe("Erlang_Crypto", () => {
     });
   });
 
-  // The compiled :crypto.hash/2 turns the data into a binary before it calls the NIF, so the test with
-  // iolists is only on the Elixir side.
   describe("hash_nif/2", () => {
     const hash_nif = Erlang_Crypto["hash_nif/2"];
 
@@ -1252,7 +1250,7 @@ describe("Erlang_Crypto", () => {
   });
 
   // The aliases are only in the compiled :crypto.crypto_one_time/4 and :crypto.crypto_one_time/5, which
-  // turn them into full names, so the tests of those are only on the Elixir side.
+  // turn them into full names.
   describe("ng_crypto_one_time_nif/5", () => {
     // The cipher, the key, and the plain text encrypted, from NIST SP 800-38A, appendix F.1.
     const ecbVectors = [
@@ -2122,7 +2120,7 @@ describe("Erlang_Crypto", () => {
 
       const bytes = Bitstring.toBytes(result);
 
-      // Client-only: the bytes are filled in parts of 65,536.
+      // The client fills the bytes in parts of 65,536.
       for (let offset = 0; offset < 200_000; offset += 65_536) {
         const part = bytes.subarray(offset, offset + 65_536);
 

@@ -3,9 +3,13 @@
 import Bitstring from "./bitstring.mjs";
 import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
+import Inspector from "./inspector.mjs";
 import KeyOrder from "./persistent_map/key_order.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import Type from "./type.mjs";
+
+// The import cycle erlang_term_printer -> inspector -> erlang_term_printer is safe because no top-level
+// code in either file calls the other.
 
 // Prints a term in Erlang syntax the way io_lib:format("~p", [Term]) does with the latin1 encoding,
 // which is how Elixir's inspect prints a native record (Inspect.Any) and everything inside it.
@@ -181,6 +185,20 @@ export default class ErlangTermPrinter {
         if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
 
         return ErlangTermPrinter.#measureTuple(term, depth, results);
+
+      // A query term, which the server has as a struct, or no term at all. A walk goes no deeper than
+      // the query term, so its struct gets a walk of its own.
+      case undefined: {
+        const struct = Inspector.boxedTerm(term);
+
+        return struct === term
+          ? ErlangTermPrinter.#leaf(ErlangTermPrinter.#writeAtomic(term))
+          : DeepWalk.fold(
+              struct,
+              ErlangTermPrinter._measureStep,
+              ErlangTermPrinter.#measuredChildrenOf,
+            );
+      }
 
       default:
         return ErlangTermPrinter.#leaf(ErlangTermPrinter.#writeAtomic(term));

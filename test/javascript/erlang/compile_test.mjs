@@ -26,7 +26,7 @@ describe("Erlang_Compile", () => {
       false,
     );
 
-    // Client-only, with no Elixir consistency twin: the server has the compiler.
+    // Client-only: the server has the compiler.
     it("raises undef, with the call on top of the stacktrace once", () => {
       const forms = Type.list([
         Type.tuple([Type.atom("eof"), Type.integer(0)]),

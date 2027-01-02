@@ -41,9 +41,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsCodePurgerTest do
   end
 
   describe "finish_after_on_load/2" do
-    # The client-only tests have no counterpart here:
-    # "raises ArgumentError for a module that isn't being loaded, or an argument of another type"
-
     # Starts loading a version of the module that has an on_load function.
     defp load_pending do
       binary =
@@ -123,9 +120,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsCodePurgerTest do
   end
 
   describe "soft_purge/1" do
-    # The client-only test has no counterpart here:
-    # "raises ArgumentError if the argument is not an atom"
-
     test "module that was never loaded" do
       assert :erts_code_purger.soft_purge(:erts_code_purger_test_never_loaded) == true
     end
