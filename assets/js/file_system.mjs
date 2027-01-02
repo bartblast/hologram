@@ -245,8 +245,9 @@ export default class FileSystem {
 
       // The times come before the directory, as the locks don't keep out another tab that changes its info
       // once it's there, and that change has to stay. On a full disk they can't be put, and then the clearing in
-      // the same step is undone too. So it's also done alone, and the directory never gets the info of an earlier
-      // one.
+      // the same step is undone too. So it's also done alone, and the directory doesn't get the info of an earlier
+      // one. It can only get that when the clearing fails here, and failed when that one was deleted too, like
+      // when the store couldn't be opened in time.
       await $.#changeStoredInfo(store, whileLocked, (store) =>
         Promise.all([
           store.clear(names),

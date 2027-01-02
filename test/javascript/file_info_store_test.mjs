@@ -133,6 +133,40 @@ describe("FileInfoStore", () => {
     return {closed: promise};
   };
 
+  // Time for what runs in the stand-in for IndexedDB, which has no timers.
+  const settle = async () => {
+    for (let index = 0; index < 50; index++) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  };
+
+  // Tells later whether the promise is settled.
+  const watch = (promise) => {
+    const state = {isSettled: false};
+
+    const finish = () => {
+      state.isSettled = true;
+    };
+
+    promise.then(finish, finish);
+
+    return state;
+  };
+
+  // As the browser does when the user leaves the page, by default when it keeps it for the Back button.
+  const hidePage = ({persisted = true} = {}) =>
+    window.dispatchEvent(
+      Object.assign(new window.Event("pagehide"), {persisted}),
+    );
+
+  const showPage = () =>
+    window.dispatchEvent(
+      Object.assign(new window.Event("pageshow"), {persisted: true}),
+    );
+
+  const fakeTimeouts = () =>
+    sinon.useFakeTimers({toFake: ["clearTimeout", "setTimeout"]});
+
   before(() => {
     originalIndexedDB = Object.getOwnPropertyDescriptor(
       globalThis,
@@ -162,6 +196,7 @@ describe("FileInfoStore", () => {
   // An open connection would block the delete, also after a failed test.
   afterEach(async () => {
     sinon.restore();
+    showPage();
 
     await FileInfoStore.reset();
     rawConnections.forEach((db) => db.close());
@@ -736,6 +771,367 @@ describe("FileInfoStore", () => {
       // The event of the old connection leaves the new one alone.
       await closed;
       assert.strictEqual(await FileInfoStore.open(), reopened);
+    });
+  });
+
+  describe("open() behind a delete of the database that another tab holds up", () => {
+    let clock, deleting, holder;
+
+    beforeEach(async () => {
+      await putAll([["a"]]);
+      await FileInfoStore.reset();
+
+      // It doesn't let go when the database is deleted, like a frozen tab.
+      holder = await openRaw();
+      deleting = deleteDatabase();
+
+      clock = fakeTimeouts();
+      sinon.spy(fakeIndexedDB, "open");
+    });
+
+    it("gives null after five seconds, and then at once", async () => {
+      const opened = FileInfoStore.open();
+      const state = watch(opened);
+
+      await settle();
+      clock.tick(4_999);
+      await settle();
+      assert.isFalse(state.isSettled);
+
+      clock.tick(1);
+      assert.isNull(await opened);
+
+      assert.isNull(await FileInfoStore.open());
+      sinon.assert.calledOnce(fakeIndexedDB.open);
+    });
+
+    it("gives the connection that comes later", async () => {
+      const opened = FileInfoStore.open();
+      await settle();
+      clock.tick(5_000);
+      await opened;
+
+      holder.close();
+      await deleting;
+      await settle();
+
+      const late = await FileInfoStore.open();
+      assert.instanceOf(late, FileInfoStore);
+      assert.strictEqual(await FileInfoStore.open(), late);
+      sinon.assert.calledOnce(fakeIndexedDB.open);
+
+      await late.update(["a"], () => ENTRY_2);
+      assert.deepStrictEqual(await late.get(["a"]), ENTRY_2);
+    });
+
+    it("tries again when the opening fails later", async () => {
+      const opened = FileInfoStore.open();
+      await settle();
+      clock.tick(5_000);
+      await opened;
+
+      const failing = sinon
+        .stub(navigator.storage, "getDirectory")
+        .rejects(new DOMException("", "SecurityError"));
+
+      holder.close();
+      await deleting;
+      await settle();
+      failing.restore();
+
+      assert.instanceOf(await FileInfoStore.open(), FileInfoStore);
+      sinon.assert.calledTwice(fakeIndexedDB.open);
+    });
+
+    it("gives the connection when it comes in time", async () => {
+      const opened = FileInfoStore.open();
+      await settle();
+      clock.tick(4_999);
+
+      holder.close();
+      await deleting;
+
+      assert.instanceOf(await opened, FileInfoStore);
+      assert.equal(clock.countTimers(), 0);
+    });
+  });
+
+  describe("a page that is put away for the Back button", () => {
+    // Makes a call of the store whose transaction starts and then never goes on, as in a page that the browser
+    // suspends. Gives the promise of the call in an object, and its transaction.
+    const startStuck = async (call) => {
+      const spy = sinon.spy(FDBDatabase.prototype, "transaction");
+      const result = call();
+      const [transaction] = spy.returnValues;
+      spy.restore();
+
+      transaction._start = () => {
+        transaction._started = true;
+      };
+
+      await settle();
+
+      return {result, transaction};
+    };
+
+    const putFromAnotherTab = async () => {
+      const db = await openRaw();
+
+      return resultOf(
+        db
+          .transaction(["entries"], "readwrite")
+          .objectStore("entries")
+          .put(ENTRY_2, ["a"]),
+      );
+    };
+
+    for (const [label, call] of [
+      ["get()", () => store.get(["a"])],
+      ["clear()", () => store.clear(["a"])],
+      ["update()", () => store.update(["a"], () => ENTRY_1)],
+    ]) {
+      it(`${label} is rejected, and doesn't hold up another tab`, async () => {
+        const {result} = await startStuck(call);
+        const state = watch(result);
+
+        const put = putFromAnotherTab();
+        const putState = watch(put);
+        await settle();
+        assert.isFalse(putState.isSettled);
+
+        hidePage();
+
+        // Only the event of the transaction rejects it, after all the listeners of pagehide.
+        for (let index = 0; index < 20; index++) {
+          await Promise.resolve();
+        }
+
+        assert.isFalse(state.isSettled);
+
+        await assertRejects(result, "InvalidStateError");
+        await put;
+        assert.deepStrictEqual(await readAll(), {'["a"]': ENTRY_2});
+      });
+    }
+
+    it("leaves a transaction alone that is being committed", async () => {
+      const spy = sinon.spy(FDBDatabase.prototype, "transaction");
+      const updated = store.update(["a"], () => ENTRY_1);
+      const [transaction] = spy.returnValues;
+      spy.restore();
+
+      const abort = sinon
+        .stub(transaction, "abort")
+        .throws(new DOMException("", "InvalidStateError"));
+
+      hidePage();
+      await updated;
+
+      sinon.assert.calledOnce(abort);
+      assert.deepStrictEqual(await readAll(), {'["a"]': ENTRY_1});
+    });
+
+    it("lets another tab delete the database", async () => {
+      hidePage();
+
+      // The connection would close for the delete too.
+      const close = sinon.spy(FDBDatabase.prototype, "close");
+      await deleteDatabase();
+
+      sinon.assert.notCalled(close);
+    });
+
+    it("opens the next connection once it's shown again", async () => {
+      await putAll([["a"]]);
+      hidePage();
+      sinon.spy(fakeIndexedDB, "open");
+
+      const opened = FileInfoStore.open();
+      const state = watch(opened);
+
+      // A second event without a pageshow in between.
+      hidePage();
+      await settle();
+
+      assert.isFalse(state.isSettled);
+      sinon.assert.notCalled(fakeIndexedDB.open);
+
+      await assertRejects(store.get(["a"]), "InvalidStateError");
+
+      showPage();
+      const reopened = await opened;
+
+      assert.notStrictEqual(reopened, store);
+      assert.deepStrictEqual(await reopened.get(["a"]), ENTRY_1);
+      assert.strictEqual(await FileInfoStore.open(), reopened);
+      sinon.assert.calledOnce(fakeIndexedDB.open);
+    });
+
+    it("opens the first connection only once it's shown again", async () => {
+      // A copy of the script that hasn't opened one yet.
+      const {default: OtherStore} =
+        await import("../../assets/js/file_info_store.mjs?unopened");
+
+      hidePage();
+      const opened = OtherStore.open();
+      const state = watch(opened);
+      await settle();
+      assert.isFalse(state.isSettled);
+
+      showPage();
+      assert.instanceOf(await opened, OtherStore);
+      await OtherStore.reset();
+    });
+
+    it("counts the five seconds from when it's shown again", async () => {
+      await FileInfoStore.reset();
+      const holder = await openRaw();
+      const deleting = deleteDatabase();
+      const clock = fakeTimeouts();
+
+      const opened = FileInfoStore.open();
+      const state = watch(opened);
+      await settle();
+      clock.tick(4_000);
+
+      hidePage();
+      clock.tick(60_000);
+      await settle();
+      assert.isFalse(state.isSettled);
+
+      showPage();
+      await settle();
+      clock.tick(4_999);
+      await settle();
+      assert.isFalse(state.isSettled);
+
+      clock.tick(1);
+      assert.isNull(await opened);
+
+      holder.close();
+      await deleting;
+      await settle();
+      assert.instanceOf(await FileInfoStore.open(), FileInfoStore);
+    });
+
+    it("opens a new connection when it was put away at any point of the opening", async () => {
+      // More than the opening of a new database takes, which the last round makes sure of.
+      const ROUND_COUNT = 40;
+      let isOpened = false;
+
+      for (let count = 0; count < ROUND_COUNT; count++) {
+        await FileInfoStore.reset();
+        await deleteDatabase();
+
+        const completed = [];
+        const {_createTransaction} = FDBDatabase.prototype;
+
+        const stub = sinon
+          .stub(FDBDatabase.prototype, "_createTransaction")
+          .callsFake(function (...args) {
+            const transaction = _createTransaction.apply(this, args);
+
+            transaction.addEventListener("complete", () =>
+              completed.push(transaction),
+            );
+
+            return transaction;
+          });
+
+        const opened = FileInfoStore.open();
+        const state = watch(opened);
+
+        for (let index = 0; index < count; index++) {
+          await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        isOpened = state.isSettled;
+        hidePage();
+        completed.length = 0;
+        await settle();
+
+        // A suspended page would hold up other tabs with a transaction that isn't aborted, which goes on here.
+        assert.isEmpty(completed, `put away after ${count} tasks`);
+
+        showPage();
+        stub.restore();
+
+        store = isOpened ? await FileInfoStore.open() : await opened;
+        await store.update(["a"], () => ENTRY_1);
+        assert.deepStrictEqual(await store.get(["a"]), ENTRY_1);
+      }
+
+      assert.isTrue(isOpened);
+    });
+
+    it("closes a connection that comes after it was put away", async () => {
+      await FileInfoStore.reset();
+      const close = sinon.spy(FDBDatabase.prototype, "close");
+      const transaction = sinon.spy(FDBDatabase.prototype, "transaction");
+
+      const opened = FileInfoStore.open();
+      await Promise.resolve();
+      hidePage();
+      await settle();
+
+      sinon.assert.calledOnce(close);
+      sinon.assert.notCalled(transaction);
+
+      showPage();
+      assert.instanceOf(await opened, FileInfoStore);
+    });
+
+    it("closes the connection of a new database before it's given", async () => {
+      await FileInfoStore.reset();
+      await deleteDatabase();
+
+      const {_createTransaction} = FDBDatabase.prototype;
+      const close = sinon.spy(FDBDatabase.prototype, "close");
+      let closeCount = null;
+
+      sinon
+        .stub(FDBDatabase.prototype, "_createTransaction")
+        .callsFake(function (...args) {
+          const transaction = _createTransaction.apply(this, args);
+
+          transaction.addEventListener("complete", () => {
+            if (closeCount === null) {
+              hidePage();
+              closeCount = close.callCount;
+            }
+          });
+
+          return transaction;
+        });
+
+      const opened = FileInfoStore.open();
+      await settle();
+      assert.equal(closeCount, 1);
+
+      showPage();
+      assert.instanceOf(await opened, FileInfoStore);
+    });
+
+    it("changes nothing when the page is left for good", async () => {
+      const updated = store.update(["a"], () => ENTRY_1);
+
+      hidePage({persisted: false});
+      await updated;
+
+      assert.strictEqual(await FileInfoStore.open(), store);
+      assert.deepStrictEqual(await store.get(["a"]), ENTRY_1);
+    });
+
+    it("isn't needed without a window", async () => {
+      await FileInfoStore.reset();
+      const original = Object.getOwnPropertyDescriptor(globalThis, "window");
+      setGlobal("window", {value: undefined, writable: true});
+
+      try {
+        assert.instanceOf(await FileInfoStore.open(), FileInfoStore);
+      } finally {
+        restoreGlobal("window", original);
+      }
     });
   });
 

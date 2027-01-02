@@ -139,6 +139,17 @@ describe("FileSystem", () => {
     );
   };
 
+  // Puts the page away for the Back button, and shows it again a bit later.
+  const leaveAndReturn = () => {
+    const dispatch = (type) =>
+      window.dispatchEvent(
+        Object.assign(new window.Event(type), {persisted: true}),
+      );
+
+    dispatch("pagehide");
+    setImmediate(() => setImmediate(() => dispatch("pageshow")));
+  };
+
   // Makes the files of OPFS the ones that the function gives for a handle of the stand-in.
   const wrapFiles = (wrap) => {
     const wrapDirectory = (directory) => ({
@@ -1698,6 +1709,67 @@ describe("FileSystem", () => {
         });
       });
 
+      it("of the folder isn't changed by a write that finds the file of another tab after its own was removed", async () => {
+        const {storage} = navigator;
+        await putEntry([], ENTRY_1);
+
+        // The first run makes the file, and can't write to it.
+        wrapFiles((handle) => ({
+          ...handle,
+          createWritable: async (...args) => ({
+            ...(await handle.createWritable(...args)),
+            write: () =>
+              Promise.reject(new DOMException("", "QuotaExceededError")),
+          }),
+        }));
+
+        afterCall(calls("removeEntry"), async () => {
+          leave();
+          setStorage(storage);
+          await callFromAnotherTab(() => write("new.txt", "other"));
+
+          // Other times than the ones that the write of the other tab set.
+          await putEntry([], ENTRY_2);
+        });
+
+        assert.deepStrictEqual(
+          await write("new.txt", "-own", {append: true}),
+          ok(Type.nil()),
+        );
+
+        assert.equal((await tree())["new.txt"], "other-own");
+        assert.deepStrictEqual(await getEntry([]), ENTRY_2);
+      });
+
+      it("is put for a new folder when the page was put away for the Back button meanwhile", async () => {
+        await putEntry([], ENTRY_1);
+        const {clear} = FileInfoStore.prototype;
+        let isLeft = false;
+
+        sinon.stub(FileInfoStore.prototype, "clear").callsFake(function (
+          ...args
+        ) {
+          const cleared = clear.apply(this, args);
+
+          if (!isLeft) {
+            isLeft = true;
+            leaveAndReturn();
+            opfs.dropLocks();
+          }
+
+          return cleared;
+        });
+
+        assert.deepStrictEqual(
+          await FileSystem.makeDirectory("new"),
+          ok(Type.nil()),
+        );
+
+        const times = {changedAt: NOW, modifiedAt: NOW};
+        assert.deepStrictEqual(await getEntry(["new"]), times);
+        assert.deepStrictEqual(await getEntry([]), times);
+      });
+
       it("isn't changed when the locks were lost right after the file was written", async () => {
         await putEntry([], ENTRY_1);
         afterCall(calls("close"), leave);
@@ -2536,6 +2608,36 @@ describe("FileSystem", () => {
           assert.equal(calls.count, 3);
         });
       });
+
+      for (const [label, path, names] of [
+        ["a folder", "dir", ["dir"]],
+        ["the folder of the app's files, which has no lock", FILES, []],
+      ]) {
+        for (const number of [1, 2]) {
+          it(`${label}, when the page is put away for the Back button during read ${number}`, async () => {
+            await putEntry(names, ENTRY_1);
+
+            const {get} = FileInfoStore.prototype;
+            let count = 0;
+
+            sinon.stub(FileInfoStore.prototype, "get").callsFake(function (
+              ...args
+            ) {
+              count += 1;
+              const entry = get.apply(this, args);
+
+              if (count === number) {
+                leaveAndReturn();
+              }
+
+              return entry;
+            });
+
+            assert.deepStrictEqual(await times(path), timesOf(ENTRY_1));
+            assert.equal(count, 3);
+          });
+        }
+      }
 
       describe("without the database", () => {
         it("no IndexedDB", async () => {
