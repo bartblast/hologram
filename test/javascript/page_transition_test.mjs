@@ -32,11 +32,13 @@ import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import Client from "../../assets/js/client.mjs";
+import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import DevTools from "../../assets/js/dev_tools.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -55,6 +57,7 @@ import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Throttler from "../../assets/js/throttler.mjs";
@@ -534,6 +537,28 @@ describe("PageTransition", () => {
 
       assert.equal(PageEpochs.domEpoch, 1);
       assert.equal(PageEpochs.registryEpoch, 0);
+    });
+
+    it("pauses the processes of the left page's components", async () => {
+      ComponentProcesses.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        const process = ComponentProcesses.take(
+          PageEpochs.domEpoch,
+          cid1,
+          module7,
+        );
+
+        await Navigation.loadNewPage("/target", payloadFor("processes-left"));
+
+        assert.isTrue(process.isPaused);
+      } finally {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
     });
 
     it("calls off the binding of the left page's subscriptions once the page is left", async () => {

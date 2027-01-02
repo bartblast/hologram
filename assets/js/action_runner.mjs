@@ -402,6 +402,9 @@ export default class ActionRunner {
               AwaitingActions.remove(epoch, awaitingEntry);
             }
 
+            // When the page was left meanwhile, its processes went on only for the action.
+            ComponentProcesses.followPage();
+
             queueMicrotask(() => $.run());
           });
         }

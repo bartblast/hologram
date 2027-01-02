@@ -21,9 +21,11 @@ import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
+import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -40,6 +42,7 @@ import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageTransition from "../../assets/js/page_transition.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -803,6 +806,39 @@ describe("BackForward", () => {
 
         sinon.assert.notCalled(abortStub);
       });
+    });
+
+    it("pauses the processes of the left page's components once the page is left", async () => {
+      const reloadStub = sinon.stub(BrowserLocation, "reload");
+      ComponentProcesses.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        const process = ComponentProcesses.take(
+          PageEpochs.domEpoch,
+          Type.bitstring("page"),
+          Type.alias("Hologram.Test.Fixtures.Module7"),
+        );
+
+        const leaving = BackForward.handlePopstateEvent({
+          state: "history-processes",
+        });
+
+        assert.isFalse(process.isPaused);
+
+        await leaving;
+
+        assert.isTrue(process.isPaused);
+      } finally {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = null;
+        reloadStub.restore();
+        sessionStorage.clear();
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
+      }
     });
 
     // A click on a Link, say, while the snapshot is read. What the visitor did last is that.

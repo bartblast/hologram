@@ -12,6 +12,7 @@ import {
   registerWebApis,
   runInProcess,
   setDataLayer,
+  runWaitingTurn,
   sinon,
   syncFunFixture,
   waitForEventLoop,
@@ -3952,6 +3953,44 @@ describe("ActionRunner", () => {
           1,
           0,
         ]);
+      });
+
+      it("has its page's processes paused when it settles", async () => {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+
+        try {
+          const module = Type.alias("MyApp.Component");
+          const process = ComponentProcesses.take(
+            0,
+            Type.bitstring("a"),
+            module,
+          );
+          const other = ComponentProcesses.take(0, Type.bitstring("b"), module);
+
+          executeActionStub
+            .onFirstCall()
+            .callsFake(() => runWaitingTurn(process));
+
+          ActionScheduler.enqueue(action1, 0);
+          leavePage();
+          ComponentProcesses.followPage();
+
+          assert.isFalse(process.isPaused);
+          assert.isFalse(other.isPaused);
+
+          Scheduler.send(process.pid, Type.atom("go_on"));
+          Scheduler.run();
+          await clock.tickAsync(0);
+
+          assert.isTrue(process.isPaused);
+          assert.isTrue(other.isPaused);
+        } finally {
+          ComponentProcesses.reset();
+          Scheduler.reset();
+          ERTS.scheduler = null;
+        }
       });
 
       it("leaves its page's awaiting list when it settles", async () => {
