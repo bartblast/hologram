@@ -292,6 +292,47 @@ defmodule Hologram.Compiler.CallGraphTest do
     end)
   end
 
+  # The ports of the file and prim_file modules whose JavaScript has the given text, or that call the given
+  # functions or ones whose JavaScript has it, directly or through other functions, sorted.
+  defp list_file_ports(js_text, functions \\ []) do
+    erlang_js_dir = Path.join(Reflection.root_dir(), "assets/js/erlang")
+
+    functions_with_text =
+      for module <- [:file, :prim_file],
+          ports_js =
+            erlang_js_dir
+            |> Path.join("#{module}.mjs")
+            |> File.read!()
+            |> StringUtils.normalize_newlines(),
+          [name, arity_text] <-
+            Regex.scan(~r"// Start ([a-z0-9_]+)/(\d+)\n", ports_js, capture: :all_but_first),
+          function = String.to_existing_atom(name),
+          arity = String.to_integer(arity_text),
+          js = Compiler.get_erlang_function_js(module, function, arity, erlang_js_dir),
+          String.contains?(js, js_text) do
+        {module, function, arity}
+      end
+
+    callers_by_function = Enum.group_by(erlang_mfa_edges(), &elem(&1, 1), &elem(&1, 0))
+
+    # Each round adds the callers of what the round before added, until none is new.
+    (functions ++ functions_with_text)
+    |> Stream.iterate(fn found_functions ->
+      callers = Enum.flat_map(found_functions, &Map.get(callers_by_function, &1, []))
+      Enum.uniq(found_functions ++ callers)
+    end)
+    |> Stream.chunk_every(2, 1)
+    |> Enum.find_value(fn [found_functions, next_functions] ->
+      if found_functions == next_functions, do: found_functions
+    end)
+    |> Enum.reject(fn {_module, name, _arity} ->
+      name
+      |> Atom.to_string()
+      |> String.starts_with?("_")
+    end)
+    |> Enum.sort()
+  end
+
   defp list_page_mfas_with_analysis(call_graph, page_module) do
     call_graph
     |> CallGraph.get_graph()
@@ -6352,51 +6393,10 @@ defmodule Hologram.Compiler.CallGraphTest do
   describe "file_system_mfas/0" do
     # A port missing from the list would run on a page that has no script with the class.
     test "lists every port that uses the class, directly or through other functions" do
-      erlang_js_dir = Path.join(Reflection.root_dir(), "assets/js/erlang")
+      # This one runs the functions of a file that the class opened, and doesn't name the class.
+      ports_using_class = list_file_ports("ERTS.fileSystem", [{:prim_file, :_while_busy, 2}])
 
-      ported_functions =
-        for module <- [:file, :prim_file],
-            ports_js =
-              erlang_js_dir
-              |> Path.join("#{module}.mjs")
-              |> File.read!()
-              |> StringUtils.normalize_newlines(),
-            [name, arity] <-
-              Regex.scan(~r"// Start ([a-z0-9_]+)/(\d+)\n", ports_js, capture: :all_but_first) do
-          {module, String.to_existing_atom(name), String.to_integer(arity)}
-        end
-
-      functions_naming_class =
-        Enum.filter(ported_functions, fn {module, name, arity} ->
-          js = Compiler.get_erlang_function_js(module, name, arity, erlang_js_dir)
-          js =~ "ERTS.fileSystem"
-        end)
-
-      # It runs the functions of a file that the class opened, and doesn't name the class.
-      functions_using_class_directly = [{:prim_file, :_while_busy, 2} | functions_naming_class]
-
-      callers_by_function = Enum.group_by(erlang_mfa_edges(), &elem(&1, 1), &elem(&1, 0))
-
-      # Each round adds the callers of what the round before added, until none is new.
-      functions_using_class =
-        functions_using_class_directly
-        |> Stream.iterate(fn functions ->
-          callers = Enum.flat_map(functions, &Map.get(callers_by_function, &1, []))
-          Enum.uniq(functions ++ callers)
-        end)
-        |> Stream.chunk_every(2, 1)
-        |> Enum.find_value(fn [functions, next_functions] ->
-          if functions == next_functions, do: functions
-        end)
-
-      ports_using_class =
-        Enum.reject(functions_using_class, fn {_module, name, _arity} ->
-          name
-          |> Atom.to_string()
-          |> String.starts_with?("_")
-        end)
-
-      assert Enum.sort(ports_using_class) == file_system_mfas()
+      assert ports_using_class == file_system_mfas()
     end
 
     # The test above reads the ports of the file and prim_file modules only.
@@ -6415,8 +6415,36 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert files_naming_class == ["erlang/file.mjs", "erlang/prim_file.mjs"]
     end
 
+    test "includes every port that opens files" do
+      assert open_file_mfas() -- file_system_mfas() == []
+    end
+
     test "lists only ports that wait for a promise" do
       assert file_system_mfas() -- waiting_ported_mfas() == []
+    end
+  end
+
+  describe "open_file_mfas/0" do
+    # A port missing from the list would run on a page that has no script with the classes for open files.
+    test "lists every port that opens a file" do
+      assert list_file_ports(".openFile(") == open_file_mfas()
+    end
+
+    # The list holds the ports that call openFile() of the file system, so nothing else can use the classes.
+    test "only the file system's openFile() uses the classes for open files" do
+      js_dir = Path.join(Reflection.root_dir(), "assets/js")
+
+      files_naming_classes =
+        [js_dir, "**", "*.mjs"]
+        |> Path.join()
+        |> Path.wildcard()
+        |> Enum.filter(fn path ->
+          not String.contains?(path, "/node_modules/") and
+            File.read!(path) =~ "ERTS.openFileClasses"
+        end)
+        |> Enum.map(&Path.relative_to(&1, js_dir))
+
+      assert files_naming_classes == ["file_system.mjs"]
     end
   end
 

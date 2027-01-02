@@ -1595,6 +1595,91 @@ describe("FileSystem", () => {
     });
   });
 
+  describe("checkReadable()", () => {
+    // Gives a File-like object with the size 0, whose stream gives the chunks, and then ends, or fails when
+    // there is an error.
+    const emptyFile = (chunks, {error = null} = {}) => {
+      const state = {isCancelled: false, isReadWhole: false, pullCount: 0};
+
+      const stream = new ReadableStream(
+        {
+          cancel: () => {
+            state.isCancelled = true;
+          },
+          pull: (controller) => {
+            state.pullCount += 1;
+
+            if (error) {
+              controller.error(new TypeError("network error"));
+            } else {
+              controller.enqueue(new TextEncoder().encode(chunks.shift()));
+            }
+          },
+        },
+        {highWaterMark: 0},
+      );
+
+      const arrayBuffer = async () => {
+        state.isReadWhole = true;
+
+        if (error) {
+          throw error;
+        }
+
+        return new ArrayBuffer(0);
+      };
+
+      return {
+        arrayBuffer,
+        size: 0,
+        // A part of a file with the size 0 is empty without an error.
+        slice: () => ({arrayBuffer: async () => new ArrayBuffer(0)}),
+        state,
+        stream: () => stream,
+      };
+    };
+
+    it("reads only the first byte of a file", async () => {
+      const ranges = [];
+
+      await FileSystem.checkReadable({
+        size: 9,
+        slice: (...range) => {
+          ranges.push(range);
+
+          return {arrayBuffer: async () => new ArrayBuffer(1)};
+        },
+      });
+
+      assert.deepStrictEqual(ranges, [[0, 1]]);
+    });
+
+    it("gives the error of a deleted file with the size 0, as in Chrome", async () => {
+      const error = new DOMException("", "NotFoundError");
+      let caught = null;
+
+      try {
+        await FileSystem.checkReadable(emptyFile([], {error}));
+      } catch (thrown) {
+        caught = thrown;
+      }
+
+      assert.equal(caught, error);
+    });
+
+    it("reads one chunk of a file that was empty and grew, as in Firefox", async () => {
+      const file = emptyFile(["abc", "def"]);
+
+      await FileSystem.checkReadable(file);
+
+      assert.deepStrictEqual(file.state, {
+        isCancelled: true,
+        isReadWhole: false,
+        pullCount: 1,
+      });
+    });
+  });
+
   describe("deleteDirectory()", () => {
     const files = () => opfs.files.get("hologram_files");
 

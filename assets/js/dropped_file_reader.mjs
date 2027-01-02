@@ -7,10 +7,9 @@
 // it's the stream that stops at the size from its start, and a File taken later has the new size.
 //
 // At most one chunk of the stream is held here between the reads, apart from what the browser reads ahead.
+//
+// It's in the script of the open files (see Hologram.Compiler.build_open_file_js/1).
 export default class DroppedFileReader {
-  // The errors a browser gives for a file that was deleted.
-  static DELETED_ERRORS = ["AbortError", "NotFoundError"];
-
   // The position up to which a stream is started at the start of the file, and skips what is before the
   // position. One that starts at a slice would be cut in Firefox, but it skips nothing, so it's used for
   // the positions after this one.
@@ -28,8 +27,6 @@ export default class DroppedFileReader {
   // The File that the stream is of.
   #file = null;
 
-  #getFile;
-
   // The position of the next byte that the stream gives.
   #position = 0;
 
@@ -38,30 +35,15 @@ export default class DroppedFileReader {
   // How many bytes of the stream are still to be skipped.
   #skip = 0;
 
-  // The function gives a promise of a File with what the file has now, as far as the browser tells.
-  constructor(getFile) {
-    this.#getFile = getFile;
-  }
+  #source;
 
-  // Rejects with the browser's error for a file that can't be read.
-  static async check(file) {
-    if (file.size > 0) {
-      await file.slice(0, 1).arrayBuffer();
-
-      return;
-    }
-
-    // Chrome gives the size 0 for a deleted file, and no error for a part of it. In Firefox a file with the
-    // size 0 can have grown to any size since the drop, so only the first chunk is read.
-    const reader = file.stream().getReader();
-
-    try {
-      await reader.read();
-    } catch {
-      await $.#throwReadError(file);
-    } finally {
-      reader.cancel().catch(() => {});
-    }
+  // The source is what the file system gives for the file:
+  //
+  //   - checkReadable(file), isDeletedError(error) and throwReadError(file) are the functions of FileSystem,
+  //     whose reads of whole files use them too.
+  //   - getFile() gives a promise of a File with what the file has now, as far as the browser tells.
+  constructor(source) {
+    this.#source = source;
   }
 
   close() {
@@ -90,14 +72,14 @@ export default class DroppedFileReader {
       try {
         if (!this.#reader || this.#position !== position) {
           isNew = true;
-          this.#start(await this.#getFile(), position);
+          this.#start(await this.#source.getFile(), position);
         }
 
         part = await this.#take(to - position);
 
         if (!part && isNew) {
           // A part of a file that can't be read can be empty, so the end counts only when the file can be read.
-          await $.check(this.#file);
+          await this.#source.checkReadable(this.#file);
         } else if (!part) {
           const file = await this.#getFileAtEnd();
 
@@ -129,10 +111,7 @@ export default class DroppedFileReader {
         }
 
         // A file that was read to its end before it was deleted is still at its end.
-        if (
-          this.#endedAt === position &&
-          $.DELETED_ERRORS.includes(error.name)
-        ) {
+        if (this.#endedAt === position && this.#source.isDeletedError(error)) {
           break;
         }
 
@@ -172,9 +151,9 @@ export default class DroppedFileReader {
   // Gives null for a file that was deleted after the stream was started, as it was still read to its end.
   async #getFileAtEnd() {
     try {
-      return await this.#getFile();
+      return await this.#source.getFile();
     } catch (error) {
-      if ($.DELETED_ERRORS.includes(error.name)) {
+      if (this.#source.isDeletedError(error)) {
         return null;
       }
 
@@ -186,7 +165,7 @@ export default class DroppedFileReader {
     try {
       return await this.#reader.read();
     } catch {
-      return $.#throwReadError(this.#file);
+      return this.#source.throwReadError(this.#file);
     }
   }
 
@@ -227,15 +206,6 @@ export default class DroppedFileReader {
     this.#position += part.length;
 
     return part;
-  }
-
-  // Throws the error for a file whose stream failed. Chrome and Firefox give the same TypeError for every
-  // cause, and only another way to read the file tells which one it is.
-  static async #throwReadError(file) {
-    // The whole file is read only when its size is 0, as Chrome gives no error for a part of it then.
-    await (file.size === 0 ? file : file.slice(0, 1)).arrayBuffer();
-
-    throw new DOMException("The stream failed", "NotReadableError");
   }
 }
 

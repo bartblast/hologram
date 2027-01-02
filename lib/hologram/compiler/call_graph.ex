@@ -1251,7 +1251,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The ported functions that use the class for the client's files (see file_system.mjs), directly,
   # through a helper, or through a file that the class opened. A page or a chunk that holds one loads the
-  # script with the class (see Hologram.Compiler.put_file_system_chunk/1).
+  # script with the class (see Hologram.Compiler.put_file_chunks/1).
   @file_system_mfas [
     {:file, :del_dir, 1},
     {:file, :delete, 1},
@@ -1274,6 +1274,11 @@ defmodule Hologram.Compiler.CallGraph do
     {:prim_file, :read_nif, 2},
     {:prim_file, :seek_nif, 3}
   ]
+
+  # The ones of those that open a file. A page or a chunk that holds one also loads the script with the
+  # classes for open files (see Hologram.Compiler.build_open_file_js/1). The ones that take an open file
+  # aren't here, since only a page that opened a file has one to give them.
+  @open_file_mfas [{:prim_file, :open_nif, 2}]
 
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
   # file, or for a call of compiled code. A function that calls one can pause (see
@@ -3199,6 +3204,12 @@ defmodule Hologram.Compiler.CallGraph do
           )
     }
   end
+
+  @doc """
+  Returns the list of the ported MFAs that open a file with the class for the client's files.
+  """
+  @spec open_file_mfas :: [mfa]
+  def open_file_mfas, do: @open_file_mfas
 
   @doc """
   Returns the vertex a function has an edge to when it can need the code of the given rule in a way

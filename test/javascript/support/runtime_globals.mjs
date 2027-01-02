@@ -65,10 +65,12 @@ import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import DroppedFileReader from "../../../assets/js/dropped_file_reader.mjs";
 import FileSystem from "../../../assets/js/file_system.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import OpenFile from "../../../assets/js/open_file.mjs";
 import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
@@ -571,9 +573,11 @@ export function defineRuntimeGlobals() {
     stacktraces: false,
   };
 
-  // The script of the file system does this in a browser.
+  // The scripts of the file system and the open files do this in a browser.
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
+  OpenFile.provideDeps({Bitstring, Type});
+  ERTS.openFileClasses = {DroppedFileReader, OpenFile};
 
   // The runtime bundle sets the version of the server's PCRE2.
   ERTS.pcre2Version = "10.48 2026-08-31";

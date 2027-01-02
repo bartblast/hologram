@@ -7139,11 +7139,18 @@ defmodule Hologram.CompilerTest do
           entry_name: "f0f0f0f0"
         })
 
-      bundle_infos_with_file_system =
-        Map.put(bundle_infos_by_signature, MapSet.new([:file_system]), %{
-          bundle_name: "chunk",
-          digest: "SSSSSSSS",
-          entry_name: "c0c0c0c0"
+      bundle_infos_with_file_scripts =
+        Map.merge(bundle_infos_by_signature, %{
+          MapSet.new([:file_system]) => %{
+            bundle_name: "chunk",
+            digest: "SSSSSSSS",
+            entry_name: "c0c0c0c0"
+          },
+          MapSet.new([:open_file]) => %{
+            bundle_name: "chunk",
+            digest: "TTTTTTTT",
+            entry_name: "c1c1c1c1"
+          }
         })
 
       bundle_infos_with_code_scripts =
@@ -7166,7 +7173,7 @@ defmodule Hologram.CompilerTest do
         build_dir: build_dir,
         bundle_infos_by_signature: bundle_infos_by_signature,
         bundle_infos_with_code_scripts: bundle_infos_with_code_scripts,
-        bundle_infos_with_file_system: bundle_infos_with_file_system,
+        bundle_infos_with_file_scripts: bundle_infos_with_file_scripts,
         bundle_infos_with_regex: bundle_infos_with_regex,
         bundle_infos_with_runtime_atoms: bundle_infos_with_runtime_atoms,
         bundle_infos_with_unicode: bundle_infos_with_unicode,
@@ -7570,28 +7577,43 @@ defmodule Hologram.CompilerTest do
     end
 
     test "gives a page the file system's chunk only when its code uses the file system", %{
-      bundle_infos_with_file_system: bundle_infos_with_file_system,
+      bundle_infos_with_file_scripts: bundle_infos_with_file_scripts,
       opts: opts
     } do
       chunk_types_by_page = %{MyPage1 => [:file_system, Time], MyPage2 => [Time]}
 
       {plt, _dump_path} =
-        build_chunk_registry_plt(bundle_infos_with_file_system, chunk_types_by_page, [], opts)
+        build_chunk_registry_plt(bundle_infos_with_file_scripts, chunk_types_by_page, [], opts)
 
       assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
       assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["CCCCCCCC"]}
       assert PLT.get(plt, {:type, :file_system}) == {:ok, ["SSSSSSSS"]}
     end
 
+    test "gives a page the open files' chunk with the file system's only when its code opens files",
+         %{
+           bundle_infos_with_file_scripts: bundle_infos_with_file_scripts,
+           opts: opts
+         } do
+      chunk_types_by_page = %{MyPage1 => [:file_system, :open_file], MyPage2 => [:file_system]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_file_scripts, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["SSSSSSSS", "TTTTTTTT"]}
+      assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["SSSSSSSS"]}
+      assert PLT.get(plt, {:type, :open_file}) == {:ok, ["TTTTTTTT"]}
+    end
+
     test "gives every page the file system's chunk when it's among the shared types", %{
-      bundle_infos_with_file_system: bundle_infos_with_file_system,
+      bundle_infos_with_file_scripts: bundle_infos_with_file_scripts,
       opts: opts
     } do
       chunk_types_by_page = %{MyPage1 => [], MyPage2 => [Time]}
 
       {plt, _dump_path} =
         build_chunk_registry_plt(
-          bundle_infos_with_file_system,
+          bundle_infos_with_file_scripts,
           chunk_types_by_page,
           [:file_system],
           opts
@@ -7601,23 +7623,28 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
     end
 
-    test "gives a type and an exception callback whose chunk uses the file system, and a page naming the type, the file system's chunk",
-         %{bundle_infos_with_file_system: bundle_infos_with_file_system, opts: opts} do
+    test "gives a type and an exception callback whose chunk needs file scripts, and a page naming the type, their chunks",
+         %{bundle_infos_with_file_scripts: bundle_infos_with_file_scripts, opts: opts} do
       bundle_infos =
-        Map.put(bundle_infos_with_file_system, MapSet.new([{:blame, KeyError}]), %{
+        Map.put(bundle_infos_with_file_scripts, MapSet.new([{:blame, KeyError}]), %{
           bundle_name: "chunk",
           digest: "GGGGGGGG"
         })
 
-      opts = Keyword.put(opts, :file_system_types, [Time, {:blame, KeyError}])
+      file_script_types = %{
+        Time => [:file_system, :open_file],
+        {:blame, KeyError} => [:file_system]
+      }
+
+      opts = Keyword.put(opts, :file_script_types, file_script_types)
       chunk_types_by_page = %{MyPage1 => [Time], MyPage2 => [DateTime]}
 
       {plt, _dump_path} = build_chunk_registry_plt(bundle_infos, chunk_types_by_page, [], opts)
 
       assert PLT.get(plt, {:blame, KeyError}) == {:ok, ["GGGGGGGG", "SSSSSSSS"]}
-      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "SSSSSSSS", "TTTTTTTT"]}
       assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB"]}
-      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "SSSSSSSS"]}
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "SSSSSSSS", "TTTTTTTT"]}
       assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["BBBBBBBB"]}
     end
 
@@ -7625,7 +7652,7 @@ defmodule Hologram.CompilerTest do
       bundle_infos_by_signature: bundle_infos_by_signature,
       opts: opts
     } do
-      opts = Keyword.put(opts, :file_system_types, [Time])
+      opts = Keyword.put(opts, :file_script_types, %{Time => [:file_system]})
       chunk_types_by_page = %{MyPage1 => [:file_system, Time]}
 
       {plt, _dump_path} =
@@ -9667,12 +9694,58 @@ defmodule Hologram.CompilerTest do
           opts
         )
 
-      assert sources == [
-               "dropped_file_reader.mjs",
-               "file_locks.mjs",
-               "file_system.mjs",
-               "open_file.mjs"
-             ]
+      assert sources == ["file_locks.mjs", "file_system.mjs"]
+    end
+  end
+
+  describe "build_open_file_js/1" do
+    test "hands the class of open files the runtime's classes, and the runtime the script's classes" do
+      result =
+        @js_dir
+        |> build_open_file_js()
+        |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               ~s'import DroppedFileReader from "#{@js_dir}/dropped_file_reader.mjs";'
+             )
+
+      assert String.contains?(result, ~s'import OpenFile from "#{@js_dir}/open_file.mjs";')
+
+      assert String.contains?(
+               result,
+               normalize_newlines("""
+               OpenFile.provideDeps({Bitstring, Type});
+
+               ERTS.openFileClasses = {DroppedFileReader, OpenFile};
+               """)
+             )
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_open_file_js(@js_dir)
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/globalThis.document?.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
+    end
+
+    test "its bundle holds the classes of open files only, with no second copy of the file system's or the runtime's classes" do
+      opts = bundling_opts("build_open_file_js_1_bundle")
+
+      sources =
+        @js_dir
+        |> build_open_file_js()
+        |> script_bundle_sources(
+          ["/dropped_file_reader.mjs", "/file_locks.mjs", "/file_system.mjs", "/open_file.mjs"],
+          opts
+        )
+
+      assert sources == ["dropped_file_reader.mjs", "open_file.mjs"]
     end
   end
 
@@ -12617,6 +12690,19 @@ defmodule Hologram.CompilerTest do
       assert File.read!(entry_file_path) == build_file_system_js(@js_dir)
     end
 
+    test "renders the open files' chunk", %{ir_plt: ir_plt, opts: opts} do
+      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_4_open_file"])
+      clean_dir(tmp_dir)
+
+      signature = MapSet.new([:open_file])
+      chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
+
+      assert [{^signature, _signature_digest, entry_file_path}] =
+               create_chunk_entry_files(%{signature => []}, ir_plt, @mfa_sets, chunk_opts)
+
+      assert File.read!(entry_file_path) == build_open_file_js(@js_dir)
+    end
+
     test "renders the regex chunks", %{ir_plt: ir_plt, opts: opts} do
       tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_4_regex"])
       clean_dir(tmp_dir)
@@ -13779,6 +13865,30 @@ defmodule Hologram.CompilerTest do
 
       assert fold_small_chunks(mfas_by_signature, size_by_signature) == %{
                MapSet.new([Date, Time]) => [{:file, :list_dir, 1}, {:file, :read_file, 1}]
+             }
+    end
+
+    test "folds no chunk that opens files into one that only reads whole files" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:prim_file, :open_nif, 2}],
+        MapSet.new([Date, Time]) => [{:file, :read_file, 1}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == mfas_by_signature
+    end
+
+    test "folds a chunk that only reads whole files into one that opens files" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{:file, :read_file, 1}],
+        MapSet.new([Date, Time]) => [{:prim_file, :open_nif, 2}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      assert fold_small_chunks(mfas_by_signature, size_by_signature) == %{
+               MapSet.new([Date, Time]) => [{:file, :read_file, 1}, {:prim_file, :open_nif, 2}]
              }
     end
 
@@ -16674,24 +16784,54 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "list_file_system_types/1" do
-    test "lists every type and exception callback of each signature whose chunk uses the file system" do
+  describe "list_file_script_types/1" do
+    test "gives every type and exception callback of a signature the scripts its chunk needs" do
       mfas_by_signature = %{
         MapSet.new([Date]) => [{Module18, :my_fun, 0}],
         MapSet.new([Date, Version]) => [{Module18, :my_fun, 0}, {:file, :read_file, 1}],
-        MapSet.new([Time, Version]) => [{:file, :set_cwd, 1}],
+        MapSet.new([Time, Version]) => [{:prim_file, :open_nif, 2}],
         MapSet.new([DateTime]) => [{:file, :altname, 1}],
         MapSet.new([:file_system]) => [],
+        MapSet.new([:open_file]) => [],
         MapSet.new([{:blame, KeyError}]) => [{:file, :list_dir, 1}],
         MapSet.new([{:exception, KeyError}]) => [{Module18, :my_fun, 0}]
       }
 
-      assert list_file_system_types(mfas_by_signature) ==
-               [Date, Time, Version, {:blame, KeyError}]
+      assert list_file_script_types(mfas_by_signature) == %{
+               Date => [:file_system],
+               Time => [:file_system, :open_file],
+               Version => [:file_system, :open_file],
+               {:blame, KeyError} => [:file_system]
+             }
     end
 
-    test "lists none when no chunk uses the file system" do
-      assert list_file_system_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == []
+    test "gives none when no chunk uses the file system" do
+      assert list_file_script_types(%{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}) == %{}
+    end
+  end
+
+  describe "list_file_scripts/1" do
+    test "both scripts for a function that opens files" do
+      assert list_file_scripts([{Module22, :my_fun, 0}, {:prim_file, :open_nif, 2}]) ==
+               [:file_system, :open_file]
+    end
+
+    test "both scripts for functions that read whole files and open files" do
+      assert list_file_scripts([{:file, :read_file, 1}, {:prim_file, :open_nif, 2}]) ==
+               [:file_system, :open_file]
+    end
+
+    test "only the file system's for a function that uses it and opens no file" do
+      assert list_file_scripts([{Module22, :my_fun, 0}, {:file, :read_file, 1}]) == [:file_system]
+    end
+
+    # Without a function that opens files, there's no open file to give it.
+    test "only the file system's for a function that takes an open file" do
+      assert list_file_scripts([{:prim_file, :read_nif, 2}]) == [:file_system]
+    end
+
+    test "none for a function that waits for a promise, but doesn't use the file system" do
+      assert list_file_scripts([{Module22, :my_fun, 0}, {:file, :altname, 1}]) == []
     end
   end
 
@@ -18920,14 +19060,21 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "put_file_system_chunk/1" do
-    test "puts the chunk with no MFAs among the others" do
+  describe "put_file_chunks/1" do
+    test "puts the chunks with no MFAs among the others" do
       mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
 
-      assert put_file_system_chunk(mfas_by_signature) == %{
+      assert put_file_chunks(mfas_by_signature) == %{
                MapSet.new([Date]) => [{Module18, :my_fun, 0}],
-               MapSet.new([:file_system]) => []
+               MapSet.new([:file_system]) => [],
+               MapSet.new([:open_file]) => []
              }
+    end
+
+    test "leaves chunks that hold them already as they are" do
+      mfas_by_signature = put_file_chunks(%{MapSet.new([Date]) => []})
+
+      assert put_file_chunks(mfas_by_signature) == mfas_by_signature
     end
   end
 
@@ -20094,13 +20241,6 @@ defmodule Hologram.CompilerTest do
 
       refute usable_page_bundles?(context.page_state, context.static_dir)
     end
-  end
-
-  test "uses_file_system?/1" do
-    assert uses_file_system?([{Module22, :my_fun, 0}, {:file, :read_file, 1}])
-
-    # It waits for a promise too, but doesn't use the class.
-    refute uses_file_system?([{Module22, :my_fun, 0}, {:file, :altname, 1}])
   end
 
   describe "validate_page_modules/2" do

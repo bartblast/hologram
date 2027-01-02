@@ -86,9 +86,10 @@ defmodule HologramFeatureTests.FilesTest do
     session
   end
 
-  defp loads_file_system?(session) do
+  # Whether the browser loaded the given file script, :file_system or :open_file.
+  defp loads_script?(session, script) do
     # Fails for a build without the script, instead of having every page pass.
-    [digest] = ChunkRegistry.lookup_type(:file_system)
+    [digest] = ChunkRegistry.lookup_type(script)
 
     script_result(session, """
     return performance
@@ -607,8 +608,9 @@ defmodule HologramFeatureTests.FilesTest do
         |> visit(WildcardPage)
         |> drop([folder_path])
 
-      # The page's only file calls are the ones of Path.wildcard/2.
-      assert loads_file_system?(session)
+      # The page's only file calls are the ones of Path.wildcard/2, which opens no file.
+      assert loads_script?(session, :file_system)
+      refute loads_script?(session, :open_file)
 
       dropped_path = Browser.text(session, css("#dropped"))
 
@@ -693,8 +695,12 @@ defmodule HologramFeatureTests.FilesTest do
     @describetag :tmp_dir
 
     feature "by lines and by bytes", %{session: session} do
+      session = visit(session, StreamPage)
+
+      assert loads_script?(session, :file_system)
+      assert loads_script?(session, :open_file)
+
       session
-      |> visit(StreamPage)
       |> put_files(%{"empty.txt" => "", "notes.txt" => "zażółć\r\n\nlast"})
       |> click_with_path("Stream lines", "notes.txt")
       |> assert_result({:stream_lines, ["zażółć\n", "\n", "last"]})
@@ -880,7 +886,7 @@ defmodule HologramFeatureTests.FilesTest do
       |> mark_document()
       |> put_files(%{"notes.txt" => "note"})
 
-    refute loads_file_system?(session)
+    refute loads_script?(session, :file_system)
 
     session
     |> click(link("Page 2 link"))
@@ -889,6 +895,7 @@ defmodule HologramFeatureTests.FilesTest do
     |> click_with_path("Read file", "notes.txt")
     |> assert_result({:ok, "note"})
 
-    assert loads_file_system?(session)
+    assert loads_script?(session, :file_system)
+    refute loads_script?(session, :open_file)
   end
 end

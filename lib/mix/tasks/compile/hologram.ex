@@ -1212,7 +1212,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.put_regex_chunks(used_regex_properties)
         |> Compiler.put_runtime_atoms_chunk(runtime_mfas)
         |> Compiler.put_code_chunks()
-        |> Compiler.put_file_system_chunk()
+        |> Compiler.put_file_chunks()
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
@@ -1384,7 +1384,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         data_model_bundle: data_model_bundle,
         entry_file_opts: entry_file_opts,
         error_impl_types: error_impl_types,
-        file_system_types: Compiler.list_file_system_types(chunks),
+        file_script_types: Compiler.list_file_script_types(chunks),
         gate: gate,
         held_types: held_types,
         ir_plt: ir_plt,
@@ -1407,7 +1407,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         read_graph: nil,
         runtime_analysis: runtime_analysis,
         runtime_body_atoms: runtime_body_atoms,
-        runtime_file_scripts: file_scripts(runtime_mfas),
+        runtime_file_scripts: Compiler.list_file_scripts(runtime_mfas),
         runtime_js_binding_modules: runtime_js_binding_modules,
         shared_regex_scripts:
           Compiler.list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types),
@@ -1417,11 +1417,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # The chunk registry names the chunks the kept state names until the first batch replaces
       # them, so a page served meanwhile is given chunks that are on disk.
-      # What needs the file system's script goes by the code of those chunks too, and by the code of
-      # the old runtime, which is served until then as well. So the ported functions the registry names
+      # What needs the file scripts goes by the code of those chunks too, and by the code of the old
+      # runtime, which is served until then as well. So the ported functions the registry names
       # are the old runtime's, or none when they aren't known (see initial_ported_function_names/1).
-      initial_file_system_types =
-        initial_file_system_types(cache.chunks, chunks, chunks_to_build)
+      initial_file_script_types =
+        initial_file_script_types(cache.chunks, chunks, chunks_to_build)
 
       initial_file_scripts = initial_file_scripts(cache.runtime)
 
@@ -1429,7 +1429,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       dump_chunk_registry_plt(bundles, %{
         batch_context
-        | file_system_types: initial_file_system_types,
+        | file_script_types: initial_file_script_types,
           ported_function_names: initial_ported_function_names,
           runtime_file_scripts: initial_file_scripts
       })
@@ -2095,12 +2095,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   # implementation, the one with the implementations of the types synced rows can hold, the regex
   # engine's and the regex compiler's when the page or every page needs them, with the one that holds
   # the Unicode data they read, the one with the runtime's atoms when the page looks up atoms, and the
-  # code table's, the code loader's and the file system's when the page or every page needs them, and
-  # the files with the code the page shares with other pages. It also holds the digest of all the
-  # bundles the given ones name and the data model bundle, so in the middle of a compile the digest
-  # covers the old bundles of the pages still to build, which are served until then. And it names the
-  # manually ported functions that the served runtime defines, with the digest that runtime has of them,
-  # or none when they aren't known (see initial_ported_function_names/1).
+  # code scripts' and the file scripts' when the page or every page needs them, and the files with
+  # the code the page shares with other pages. It also holds the digest of all the bundles the given
+  # ones name and the data model bundle, so in the middle of a compile the digest covers the old
+  # bundles of the pages still to build, which are served until then. And it names the manually
+  # ported functions that the served runtime defines, with the digest that runtime has of them, or
+  # none when they aren't known (see initial_ported_function_names/1).
   defp dump_chunk_registry_plt(bundles, context) do
     shared_types =
       Enum.concat([
@@ -2120,7 +2120,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         Keyword.merge(context.opts,
           atom_lookup_types: context.atom_lookup_types,
           code_script_types: context.code_script_types,
-          file_system_types: context.file_system_types,
+          file_script_types: context.file_script_types,
           pattern_making_types: context.pattern_making_types,
           shared_digests_by_page:
             Map.new(bundles.shared_by_page, fn {page_module, bundle_infos} ->
@@ -2441,13 +2441,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp dropped_chunk_bundles_info(kept_chunks, chunks) do
     kept_chunks.bundle_infos
     |> Map.drop(Map.keys(chunks))
-    |> mark_file_system_use(kept_chunks)
-  end
-
-  # The file system's script (see Hologram.Compiler.put_file_system_chunk/1) when the given MFAs use
-  # the client's file system, and none otherwise.
-  defp file_scripts(mfas) do
-    if Compiler.uses_file_system?(mfas), do: [:file_system], else: []
+    |> mark_file_scripts(kept_chunks)
   end
 
   # Removes the data model bundles the first batch replaces, forgets the pages and the chunks that no
@@ -2541,27 +2535,29 @@ defmodule Mix.Tasks.Compile.Hologram do
     end)
   end
 
-  # The file system's script when the runtime served until the first batch replaces it uses the
-  # client's file system. No runtime is kept after a compile that failed while rebuilding it (see
-  # keep_runtime_state/4), and what the old one uses isn't known then, so it's taken as using it.
-  defp initial_file_scripts(nil), do: [:file_system]
+  # The file scripts that the runtime served until the first batch replaces it needs. No runtime is kept
+  # after a compile that failed while rebuilding it (see keep_runtime_state/4), and what the old one
+  # needs isn't known then, so it's taken as needing them all.
+  defp initial_file_scripts(nil), do: [:file_system, :open_file]
 
-  defp initial_file_scripts(kept_runtime), do: file_scripts(kept_runtime.mfas)
+  defp initial_file_scripts(kept_runtime), do: Compiler.list_file_scripts(kept_runtime.mfas)
 
-  # The types and exception callbacks whose chunks use the client's file system, by the code of the
-  # bundles served until the first batch (see initial_chunk_bundles_info/4).
-  defp initial_file_system_types(nil, _chunks, _chunks_to_build), do: []
+  # The types and exception callbacks whose chunks need file scripts, each with the ones it needs, by the
+  # code of the bundles served until the first batch (see initial_chunk_bundles_info/4).
+  defp initial_file_script_types(nil, _chunks, _chunks_to_build), do: %{}
 
-  defp initial_file_system_types(_kept_chunks, chunks, chunks_to_build)
+  defp initial_file_script_types(_kept_chunks, chunks, chunks_to_build)
        when chunks_to_build == %{},
-       do: Compiler.list_file_system_types(chunks)
+       do: Compiler.list_file_script_types(chunks)
 
-  defp initial_file_system_types(kept_chunks, _chunks, _chunks_to_build) do
-    for {signature, bundle_info} <- mark_file_system_use(kept_chunks.bundle_infos, kept_chunks),
-        bundle_info.file_system?,
+  defp initial_file_script_types(kept_chunks, _chunks, _chunks_to_build) do
+    for {signature, bundle_info} <- mark_file_scripts(kept_chunks.bundle_infos, kept_chunks),
+        bundle_info.file_scripts != [],
         key <- signature,
-        uniq: true,
-        do: key
+        reduce: %{} do
+      acc ->
+        Map.update(acc, key, bundle_info.file_scripts, &Enum.uniq(&1 ++ bundle_info.file_scripts))
+    end
   end
 
   # The names of the ported functions that the runtime served until the first batch defines. No runtime
@@ -3430,7 +3426,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   defp outdated_chunk_bundles_info(nil, _chunks), do: %{}
 
   defp outdated_chunk_bundles_info(kept_chunks, chunks) do
-    for {signature, bundle_info} <- mark_file_system_use(kept_chunks.bundle_infos, kept_chunks),
+    for {signature, bundle_info} <- mark_file_scripts(kept_chunks.bundle_infos, kept_chunks),
         Map.has_key?(chunks, signature),
         into: %{} do
       {signature, Map.put(bundle_info, :outdated?, true)}
@@ -3600,15 +3596,15 @@ defmodule Mix.Tasks.Compile.Hologram do
     _exception -> false
   end
 
-  # The given kept chunk bundles, each with whether its code uses the client's file system. A bundle
-  # that a compile that failed marked keeps its mark, since the kept MFAs can be newer than its code.
-  defp mark_file_system_use(bundle_infos, kept_chunks) do
+  # The given kept chunk bundles, each with the file scripts that its code needs. A bundle that
+  # a compile that failed marked keeps its mark, since the kept MFAs can be newer than its code.
+  defp mark_file_scripts(bundle_infos, kept_chunks) do
     Map.new(bundle_infos, fn {signature, bundle_info} ->
       marked_bundle_info =
-        Map.put_new_lazy(bundle_info, :file_system?, fn ->
+        Map.put_new_lazy(bundle_info, :file_scripts, fn ->
           kept_chunks.mfas_by_signature
           |> Map.get(signature, [])
-          |> Compiler.uses_file_system?()
+          |> Compiler.list_file_scripts()
         end)
 
       {signature, marked_bundle_info}
@@ -3656,16 +3652,17 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types its
   # client code names, with the regex scripts its functions need (see
   # Hologram.Compiler.list_regex_scripts/2), :runtime_atoms when they look up atoms, for the chunk
-  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), :file_system when they
-  # use the client's file system, for its chunk (see Hologram.Compiler.put_file_system_chunk/1), and
-  # the code scripts they need (see Hologram.Compiler.list_code_scripts/1).
+  # with the runtime's atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), and the code scripts and
+  # the file scripts they need (see Hologram.Compiler.list_code_scripts/1 and
+  # Hologram.Compiler.list_file_scripts/1).
   defp list_batch_chunk_types(batch_reach_by_page, context) do
     Map.new(batch_reach_by_page, fn {page_module, reach} ->
       regex_scripts = Compiler.list_regex_scripts(reach.mfas, context.pattern_makers)
       atom_scripts = if Compiler.looks_up_atoms?(reach.mfas), do: [:runtime_atoms], else: []
 
       code_scripts = Compiler.list_code_scripts(reach.mfas)
-      scripts = atom_scripts ++ code_scripts ++ file_scripts(reach.mfas) ++ regex_scripts
+      file_scripts = Compiler.list_file_scripts(reach.mfas)
+      scripts = atom_scripts ++ code_scripts ++ file_scripts ++ regex_scripts
 
       {page_module, Enum.sort(scripts ++ reach.types)}
     end)

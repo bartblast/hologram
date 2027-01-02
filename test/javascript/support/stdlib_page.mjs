@@ -9,6 +9,7 @@
 // the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import DroppedFileReader from "../../../assets/js/dropped_file_reader.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
@@ -19,6 +20,7 @@ import HologramInterpreterError from "../../../assets/js/errors/interpreter_erro
 import Inspector from "../../../assets/js/inspector.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
+import OpenFile from "../../../assets/js/open_file.mjs";
 import PortedFunctions from "../../../assets/js/ported_functions.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
@@ -1238,6 +1240,8 @@ export function start({config, pcre2Version}, portedEntries) {
 
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
+  OpenFile.provideDeps({Bitstring, Type});
+  ERTS.openFileClasses = {DroppedFileReader, OpenFile};
   ERTS.pcre2Version = pcre2Version;
 
   ErrorPorts.provideDeps({

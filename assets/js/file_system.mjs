@@ -1,8 +1,6 @@
 "use strict";
 
-import DroppedFileReader from "./dropped_file_reader.mjs";
 import FileLocks from "./file_locks.mjs";
-import OpenFile from "./open_file.mjs";
 
 // Given by the runtime (see provideDeps()). This class is in a script of its own, and imports of
 // them would put a second copy of the runtime's state in it.
@@ -36,7 +34,7 @@ let Type = null;
 export default class FileSystem {
   // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
   // AbortError for a file, and Chrome a NotFoundError.
-  static #DELETED_ERRORS = DroppedFileReader.DELETED_ERRORS;
+  static #DELETED_ERRORS = ["AbortError", "NotFoundError"];
 
   // The directory in /$hologram with what was dropped on the page.
   static #DROPS_NAME = "drops";
@@ -77,6 +75,27 @@ export default class FileSystem {
 
   // Settles after the last change of the working directory.
   static #workingDirectoryChange = Promise.resolve();
+
+  // Rejects with the browser's error for the File of a dropped file that can't be read.
+  static async checkReadable(file) {
+    if (file.size > 0) {
+      await file.slice(0, 1).arrayBuffer();
+
+      return;
+    }
+
+    // Chrome gives the size 0 for a deleted file, and no error for a part of it. In Firefox a file with the
+    // size 0 can have grown to any size since the drop, so only the first chunk is read.
+    const reader = file.stream().getReader();
+
+    try {
+      await reader.read();
+    } catch {
+      await $.throwReadError(file);
+    } finally {
+      reader.cancel().catch(() => {});
+    }
+  }
 
   // Removes a directory, which has to be empty.
   static deleteDirectory(path) {
@@ -183,6 +202,11 @@ export default class FileSystem {
     });
   }
 
+  // Whether the browser's error is the one for a dropped file or folder that was deleted.
+  static isDeletedError(error) {
+    return $.#DELETED_ERRORS.includes(error.name);
+  }
+
   // Gives the names of the entries of a directory, as charlists, in no particular order.
   static listDirectory(path) {
     return $.#attempt(async () => {
@@ -241,7 +265,9 @@ export default class FileSystem {
   }
 
   // Opens a file for reading its parts, or with directory a directory, whose content can't be read. Gives
-  // {ok, OpenFile}, where OpenFile is the JS object (see OpenFile).
+  // {ok, OpenFile}, where OpenFile is the JS object (see OpenFile). Its class and DroppedFileReader are in
+  // a script of their own, which only the code that opens files loads, and come through the runtime, so
+  // the two scripts can be defined in any order.
   static openFile(path, {directory = false} = {}) {
     const absolutePath = $.#absolutePath(path);
 
@@ -291,9 +317,16 @@ export default class FileSystem {
         });
       };
 
+      const {DroppedFileReader, OpenFile} = ERTS.openFileClasses;
+
       const reader =
         file && isDropped
-          ? new DroppedFileReader(() => handle.getFile())
+          ? new DroppedFileReader({
+              checkReadable: $.checkReadable,
+              getFile: () => handle.getFile(),
+              isDeletedError: $.isDeletedError,
+              throwReadError: $.throwReadError,
+            })
           : null;
 
       return new OpenFile({
@@ -313,7 +346,6 @@ export default class FileSystem {
   // Gives the class the runtime's classes it uses, before its first use.
   static provideDeps(deps) {
     ({Bitstring, DroppedFileRegistry, ERTS, Type} = deps);
-    OpenFile.provideDeps(deps);
   }
 
   // Gives the content of a file as a whole, never a part of an old and a part of a new one (see
@@ -346,6 +378,15 @@ export default class FileSystem {
     $.#workingDirectoryChange = change.catch(() => {});
 
     return change;
+  }
+
+  // Throws the error for a File whose stream failed. Chrome and Firefox give the same TypeError for every
+  // cause, and only another way to read the file tells which one it is.
+  static async throwReadError(file) {
+    // The whole file is read only when its size is 0, as Chrome gives no error for a part of it then.
+    await (file.size === 0 ? file : file.slice(0, 1)).arrayBuffer();
+
+    throw new DOMException("The stream failed", "NotReadableError");
   }
 
   // Replaces the content of a file with the bytes, or makes the file when it's missing. A write that fails
@@ -491,7 +532,7 @@ export default class FileSystem {
   // for another reason. Firefox still gives a File for a deleted file, with the size and time from the drop,
   // and so does Chrome for one without an entry, with the size 0. Only reading it fails.
   static #checkDroppedFile(file) {
-    return $.#readDropped(() => DroppedFileReader.check(file));
+    return $.#readDropped(() => $.checkReadable(file));
   }
 
   // Throws "enoent" for a dropped folder that was deleted. The entry from the drop is kept, so only reading
@@ -978,7 +1019,7 @@ export default class FileSystem {
     try {
       return await operation();
     } catch (error) {
-      throw $.#DELETED_ERRORS.includes(error.name) ? $.#error("enoent") : error;
+      throw $.isDeletedError(error) ? $.#error("enoent") : error;
     }
   }
 
@@ -1007,8 +1048,7 @@ export default class FileSystem {
     try {
       return await $.#callEntry(reader, "readEntries");
     } catch (error) {
-      throw error.name === "InvalidStateError" ||
-        $.#DELETED_ERRORS.includes(error.name)
+      throw error.name === "InvalidStateError" || $.isDeletedError(error)
         ? $.#error("enoent")
         : error;
     }

@@ -43,7 +43,7 @@ defmodule Hologram.Compiler.Cache do
   # new code was built, and then keeps the digests of the new modules with parts of the old shape. So
   # it's also bumped when the new code can't use the bundles that the old one built, like when a list
   # moves from one bundle to another.
-  @dump_version 21
+  @dump_version 22
 
   # What the chunk bundles were built from: the bundle info of each chunk's last bundle, whose
   # file can be gone, and the MFAs of each chunk as bundled, folded (see
@@ -59,8 +59,8 @@ defmodule Hologram.Compiler.Cache do
   # Hologram.Compiler.CallGraph.list_chunk_mfas_with_off_rules/5), since both are listed again
   # exactly when the chunks are. A chunk with MFAs and no bundle info, or with one marked as
   # outdated, is one still to build: the mark is for the old bundle of a chunk to rebuild. An old
-  # bundle, or one of a chunk the app no longer has, also says whether its code uses the client's file
-  # system, since the MFAs kept here can be newer than its code. The
+  # bundle, or one of a chunk the app no longer has, also lists the file scripts that its code needs (see
+  # Hologram.Compiler.list_file_scripts/1), since the MFAs kept here can be newer than its code. The
   # regex engine's chunk and the regex compiler's are among them, with the signatures
   # :regex_engine and :regex_compiler and no MFAs, and so are the ones with their Unicode data,
   # :regex_unicode and, when the app's fixed regexes use a property, :regex_used_unicode, which
@@ -68,14 +68,14 @@ defmodule Hologram.Compiler.Cache do
   # chunk with the runtime's atoms, with the signature :runtime_atoms, unless the runtime looks up
   # atoms (see Hologram.Compiler.put_runtime_atoms_chunk/2), the code loader's and the code
   # table's, with the signatures :code_loader and :code_table (see
-  # Hologram.Compiler.put_code_chunks/1), and the file system's, with the signature :file_system (see
-  # Hologram.Compiler.put_file_system_chunk/1). The chunks of the exception callbacks are among them
-  # too, with signatures of their own (see Hologram.Compiler.CallGraph.chunk_key).
-  # The ported MFAs are the manually ported functions the app's client code can call (see
-  # Hologram.Compiler.CallGraph.list_reached_ported_mfas/2): the runtime ships them, but they're a fact of
-  # the walk that lists the chunks, so a compile without that walk finds them here.
-  # A bundle info whose signature the MFAs don't have is of a chunk the app no longer has, which
-  # no compile has reported yet, marked as outdated or not.
+  # Hologram.Compiler.put_code_chunks/1), and the file system's and the open files', with
+  # the signatures :file_system and :open_file (see Hologram.Compiler.put_file_chunks/1). The chunks of
+  # the exception callbacks are among them too, with signatures of their own (see
+  # Hologram.Compiler.CallGraph.chunk_key). The ported MFAs are the manually ported functions the app's
+  # client code can call (see Hologram.Compiler.CallGraph.list_reached_ported_mfas/2): the runtime ships
+  # them, but they're a fact of the walk that lists the chunks, so a compile without that walk finds
+  # them here. A bundle info whose signature the MFAs don't have is of a chunk the app no longer has,
+  # which no compile has reported yet, marked as outdated or not.
   @type chunks_state :: %{
           bundle_infos: %{CallGraph.chunk_signature() => map},
           gate_held_types: MapSet.t(module),
@@ -125,16 +125,16 @@ defmodule Hologram.Compiler.Cache do
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
   # code makes regex patterns, :regex_compiler when it compiles one from a string, :runtime_atoms
-  # when it looks up atoms, :file_system when it uses the client's file system, and the code scripts
-  # it needs (see Hologram.Compiler.list_code_scripts/1). The component modules are the page and its
-  # components, the ones the runtime holds included (see
+  # when it looks up atoms, and the code scripts and the file scripts it needs (see
+  # Hologram.Compiler.list_code_scripts/1 and Hologram.Compiler.list_file_scripts/1). The component
+  # modules are the page and its components, the ones the runtime holds included (see
   # Hologram.Compiler.CallGraph.list_page_reach/5). The page looks up atoms when its own MFAs hold the
-  # port that does it (see Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has
-  # the list that the port needs, which every page's has when the runtime or a chunk holds the port.
-  # All these are kept here because the page's MFA list isn't dumped: the first edit in a new VM
-  # checks them too. The shared bundle infos are the ones of the files the page loads the code it
-  # shares with other pages from, by the key of each file (see Hologram.share_page_code?/0), none
-  # while the setting is off.
+  # port that does it (see Hologram.Compiler.looks_up_atoms?/1), and lists atoms when its bundle has the
+  # list that the port needs, which every page's has when the runtime or a chunk holds the port. All
+  # these are kept here because the page's MFA list isn't dumped: the first edit in a new VM checks them
+  # too. The shared bundle infos are the ones of the files the page loads the code it shares with other
+  # pages from, by the key of each file (see Hologram.share_page_code?/0), none while the setting is
+  # off.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],

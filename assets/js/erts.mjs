@@ -109,6 +109,10 @@ export default class ERTS {
   // The class for the client's files (see file_system.mjs), behind the ports of the file module,
   // set by the class's own script (see Hologram.Compiler.build_file_system_js/1). Only the pages
   // and the chunks with a port that uses the class load the script, before the port can run.
+  //
+  // The classes of the files it opens are in openFileClasses, set by another script, which only the
+  // pages and the chunks that open files load (see Hologram.Compiler.build_open_file_js/1). It isn't
+  // declared here, as that would make the runtime of every page bigger.
   static fileSystem = null;
 
   // Lazy getter for the same reason as etsTables.

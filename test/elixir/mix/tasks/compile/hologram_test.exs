@@ -1676,13 +1676,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
     bundle_sources(cache_state().runtime.bundle_info)
   end
 
-  # The pages, types and exception callbacks that load the script with the file system's class, by
-  # the chunk registry. The runtime bundle never has the class.
+  # The pages, types and exception callbacks that load the script with the classes for open files.
+  defp list_open_file_loaders(opts) do
+    list_file_script_loaders(opts, :open_file)
+  end
+
+  # The pages, types and exception callbacks that load the script with the file system's class.
   defp list_file_system_loaders(opts) do
-    refute Enum.any?(runtime_sources(), &String.ends_with?(&1, "/assets/js/file_system.mjs"))
+    list_file_script_loaders(opts, :file_system)
+  end
+
+  # The pages, types and exception callbacks that load the given file script, by the chunk registry. The
+  # runtime bundle never has the script's class.
+  defp list_file_script_loaders(opts, script) do
+    refute Enum.any?(runtime_sources(), &String.ends_with?(&1, "/assets/js/#{script}.mjs"))
 
     items = load_chunk_registry_items(opts)
-    [digest] = items[{:type, :file_system}]
+    [digest] = items[{:type, script}]
 
     for {key, digests} <- items,
         key not in [
@@ -1690,7 +1700,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
           :chunks_digest,
           :ported_functions,
           :ported_functions_digest,
-          {:type, :file_system}
+          {:type, script}
         ],
         digest in digests,
         do: key
@@ -9431,7 +9441,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute {:type, type} in loaders_after
     end
 
-    test "the chunk registry names the file system's chunk for a type while the kept chunk served for it since compiles that failed reads files",
+    test "the chunk registry names the open files' chunk for a type while the kept chunk served for it opens files",
          %{opts: opts} do
       run(opts)
 
@@ -9440,7 +9450,46 @@ defmodule Mix.Tasks.Compile.HologramTest do
       [signature] = signatures_carrying(chunks, @chunk_only_impl)
 
       mfas_by_signature =
-        Map.update!(chunks.mfas_by_signature, signature, &[{:file, :read_file, 1} | &1])
+        Map.update!(chunks.mfas_by_signature, signature, &[{:prim_file, :open_nif, 2} | &1])
+
+      Cache.put_chunks(%{chunks | mfas_by_signature: mfas_by_signature})
+
+      fake_edit(@chunk_only_impl)
+      Cache.put_pending_pages([Module1])
+
+      {record_loaders, recorded_loaders} = record_calls()
+
+      next_batch = fn remaining_pages, _links ->
+        opts
+        |> list_open_file_loaders()
+        |> record_loaders.()
+
+        MapSet.to_list(remaining_pages)
+      end
+
+      bundles_built = fn _built ->
+        opts
+        |> list_open_file_loaders()
+        |> record_loaders.()
+      end
+
+      run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
+
+      assert [loaders_before, loaders_after] = recorded_loaders.()
+      assert {:type, type} in loaders_before
+      refute {:type, type} in loaders_after
+    end
+
+    test "the chunk registry names the chunks of both file scripts for a type while the kept chunk served for it since compiles that failed opens files",
+         %{opts: opts} do
+      run(opts)
+
+      {type, _old_bundle_info} = put_kept_chunk_bundle_under_old_digest(opts)
+      chunks = cache_state().chunks
+      [signature] = signatures_carrying(chunks, @chunk_only_impl)
+
+      mfas_by_signature =
+        Map.update!(chunks.mfas_by_signature, signature, &[{:prim_file, :open_nif, 2} | &1])
 
       Cache.put_chunks(%{chunks | mfas_by_signature: mfas_by_signature})
 
@@ -9457,25 +9506,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       {record_loaders, recorded_loaders} = record_calls()
 
-      next_batch = fn remaining_pages, _links ->
-        opts
-        |> list_file_system_loaders()
-        |> record_loaders.()
+      record_script_loaders = fn ->
+        record_loaders.({list_file_system_loaders(opts), list_open_file_loaders(opts)})
+      end
 
+      next_batch = fn remaining_pages, _links ->
+        record_script_loaders.()
         MapSet.to_list(remaining_pages)
       end
 
-      bundles_built = fn _built ->
-        opts
-        |> list_file_system_loaders()
-        |> record_loaders.()
-      end
+      bundles_built = fn _built -> record_script_loaders.() end
 
       run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
 
-      assert [loaders_before, loaders_after] = recorded_loaders.()
-      assert {:type, type} in loaders_before
-      refute {:type, type} in loaders_after
+      assert [{file_system_before, open_file_before}, {file_system_after, open_file_after}] =
+               recorded_loaders.()
+
+      assert {:type, type} in file_system_before
+      assert {:type, type} in open_file_before
+      refute {:type, type} in file_system_after
+      refute {:type, type} in open_file_after
     end
 
     test "the chunk registry names the file system's chunk for every page while the kept runtime served reads files",
@@ -9519,7 +9569,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert pages_after == []
     end
 
-    test "the chunk registry names the file system's chunk for every page while the runtime served since compiles that failed reads files",
+    test "the chunk registry names the chunks of both file scripts for every page while the runtime served since compiles that failed opens files",
          %{opts: opts} do
       run(opts)
 
@@ -9529,7 +9579,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> Enum.sort()
 
       runtime = cache_state().runtime
-      file_mfa = {:file, :read_file, 1}
+      file_mfa = {:prim_file, :open_nif, 2}
 
       # The eager MFAs too, so that the runtime is rebuilt, which the compiles that fail never get to.
       Cache.put_runtime(%{
@@ -9556,11 +9606,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # The kept state has no runtime while the batches run, so this reads the registry alone.
       record_loading_pages = fn ->
         items = load_chunk_registry_items(opts)
-        [digest] = items[{:type, :file_system}]
-        pages = for {{:page, page_module}, digests} <- items, digest in digests, do: page_module
-        sorted_pages = Enum.sort(pages)
 
-        record_pages.(sorted_pages)
+        pages_by_script =
+          Map.new([:file_system, :open_file], fn script ->
+            [digest] = items[{:type, script}]
+
+            pages =
+              for {{:page, page_module}, digests} <- items, digest in digests, do: page_module
+
+            {script, Enum.sort(pages)}
+          end)
+
+        record_pages.(pages_by_script)
       end
 
       next_batch = fn remaining_pages, _links ->
@@ -9573,8 +9630,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(Keyword.merge(opts, bundles_built: bundles_built, next_batch: next_batch))
 
       assert [pages_before, pages_after] = recorded_pages.()
-      assert pages_before == page_modules
-      assert pages_after == []
+      assert pages_before == %{file_system: page_modules, open_file: page_modules}
+      assert pages_after == %{file_system: [], open_file: []}
     end
 
     test "the build digest in the chunk registry changes when a page is removed", %{opts: opts} do
@@ -9864,6 +9921,35 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute File.exists?(old_bundle_path)
     end
 
+    test "rebuilds the open files' bundle when one of its files was edited", %{opts: opts} do
+      run(opts)
+
+      %{bundle_inputs: bundle_inputs, chunks: chunks} = cache_state()
+      signature = MapSet.new([:open_file])
+      bundle_info = chunks.bundle_infos[signature]
+
+      # The edit is faked in the kept state: the bundle is under another digest, and the inputs it was
+      # built with hold another size of the file.
+      old_bundle_path = Path.join(opts[:static_dir], "chunk-OLDCHUNK.js")
+      old_bundle_info = move_bundle_files(bundle_info, "OLDCHUNK", old_bundle_path)
+
+      bundle_infos = Map.put(chunks.bundle_infos, signature, old_bundle_info)
+      Cache.put_chunks(%{chunks | bundle_infos: bundle_infos})
+
+      {[{path, mtime, size}], other_js_sources} =
+        Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
+          Path.basename(path) == "dropped_file_reader.mjs"
+        end)
+
+      js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
+      Cache.put_bundle_inputs(%{bundle_inputs | js_sources: js_sources})
+
+      run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
+
+      assert cache_state().chunks.bundle_infos[signature].digest == bundle_info.digest
+      refute File.exists?(old_bundle_path)
+    end
+
     test "rebuilds the file system's bundle when its file was edited", %{opts: opts} do
       run(opts)
 
@@ -9973,7 +10059,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
                Map.update!(
                  chunks.bundle_infos,
                  signature,
-                 &Map.merge(&1, %{file_system?: false, outdated?: true})
+                 &Map.merge(&1, %{file_scripts: [], outdated?: true})
                )
 
       assert cache_state().chunks.mfas_by_signature == chunks.mfas_by_signature
@@ -13316,6 +13402,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
 
       list_loading_pages = fn page_opts ->
+        # Code that reads only whole files doesn't need the classes for open files.
+        refute waiting_page in list_open_file_loaders(page_opts)
+
         for {:page, _page_module} = key <- list_file_system_loaders(page_opts), do: key
       end
 
@@ -13346,6 +13435,63 @@ defmodule Mix.Tasks.Compile.HologramTest do
       removed_record = build_incrementally(page_opts)
       assert list_loading_pages.(page_opts) == []
       assert removed_record.bundles.runtime == initial_record.bundles.runtime
+    end
+
+    @tag timeout: 600_000
+    test "load the classes for open files only on a page while its client code opens files", %{
+      opts: opts
+    } do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      waiting_page = {:page, IncrementalBuild.WaitingPage}
+
+      put_page = fn text_code ->
+        edit_incremental_source(
+          IncrementalBuild.WaitingPage,
+          waiting_page_source("WaitingPage", "page", text_code)
+        )
+      end
+
+      # The pages that load the file system, and the ones that load the classes for open files.
+      list_loading_pages = fn page_opts ->
+        for loaders <- [list_file_system_loaders(page_opts), list_open_file_loaders(page_opts)] do
+          Enum.filter(loaders, &match?({:page, _page_module}, &1))
+        end
+      end
+
+      put_page.("File.read(params.path)")
+      page_opts = put_incremental_pages(opts)
+
+      initial_record = build_from_scratch(page_opts)
+      assert list_loading_pages.(page_opts) == [[waiting_page], []]
+
+      put_page.("Enum.to_list(File.stream!(params.path))")
+      opening_record = build_incrementally(page_opts)
+      assert list_loading_pages.(page_opts) == [[waiting_page], [waiting_page]]
+      assert opening_record.bundles.runtime == initial_record.bundles.runtime
+
+      # The page is kept, in the same VM and in a new one.
+      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited"))
+      kept_record = build_incrementally(page_opts)
+      assert kept_record.built == expected_built([{:page, IncrementalBuild.Page1}])
+      assert list_loading_pages.(page_opts) == [[waiting_page], [waiting_page]]
+
+      Cache.reset()
+      edit_incremental_source(IncrementalBuild.Page1, page_source("Page1", "edited again"))
+      restarted_record = build_incrementally(page_opts)
+      assert restarted_record.built == expected_built([{:page, IncrementalBuild.Page1}])
+      assert list_loading_pages.(page_opts) == [[waiting_page], [waiting_page]]
+
+      # The page's own code opens the file here, and not the chunk of a type it uses.
+      put_page.("File.open(params.path, [:raw])")
+      build_incrementally(page_opts)
+      assert list_loading_pages.(page_opts) == [[waiting_page], [waiting_page]]
+      assert :open_file in page_state(IncrementalBuild.WaitingPage).chunk_types
+
+      put_page.("File.read(params.path)")
+      reading_record = build_incrementally(page_opts)
+      assert list_loading_pages.(page_opts) == [[waiting_page], []]
+      assert reading_record.bundles.runtime == initial_record.bundles.runtime
     end
 
     # The client opens only raw files, so nothing needs the process of an open file, nor the code that
@@ -13381,9 +13527,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute page_js =~ "io_lib_pretty"
     end
 
-    # File.Stream's implementation of Enumerable reads the file's info.
+    # File.Stream's implementation of Enumerable reads the file's info, and opens the file.
     @tag timeout: 600_000
-    test "load the file system with a file stream's chunk, and not on the page whose server code makes the stream and reads files",
+    test "load the file scripts with a file stream's chunk, and not on the page whose server code makes the stream and reads files",
          %{opts: opts} do
       restore_initial_build(opts)
 
@@ -13398,9 +13544,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       build_incrementally(opts)
 
-      loaders = list_file_system_loaders(opts)
-      assert {:type, File.Stream} in loaders
-      refute {:page, IncrementalBuild.Page1} in loaders
+      for loaders <- [list_file_system_loaders(opts), list_open_file_loaders(opts)] do
+        assert {:type, File.Stream} in loaders
+        refute {:page, IncrementalBuild.Page1} in loaders
+      end
     end
 
     # No page names the struct, and it isn't one of the app's own, so a value of it can only come
@@ -13418,6 +13565,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       loaders = list_file_system_loaders(opts)
       assert {:type, IncrementalBuild.Struct1} in loaders
+      refute {:type, IncrementalBuild.Struct1} in list_open_file_loaders(opts)
       refute Enum.any?(loaders, &match?({:page, _page_module}, &1))
 
       # The chunk is kept.

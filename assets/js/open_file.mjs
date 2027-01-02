@@ -1,6 +1,7 @@
 "use strict";
 
-// Given by the file system (see provideDeps()), for the same reason the runtime gives them to it.
+// Given by the runtime (see provideDeps()). This class is in a script of its own, and imports of
+// them would put a second copy of the runtime's state in it.
 let Bitstring = null;
 let Type = null;
 
@@ -37,6 +38,7 @@ export default class OpenFile {
     this.#source = source;
   }
 
+  // Gives the class the runtime's classes it uses, before its first use.
   static provideDeps(deps) {
     ({Bitstring, Type} = deps);
   }

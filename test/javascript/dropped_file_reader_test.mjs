@@ -3,6 +3,7 @@
 import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
 
 import DroppedFileReader from "../../assets/js/dropped_file_reader.mjs";
+import FileSystem from "../../assets/js/file_system.mjs";
 
 defineRuntimeGlobals();
 
@@ -70,6 +71,15 @@ describe("DroppedFileReader", () => {
   const read = async (from, to) =>
     new TextDecoder().decode(await reader.read(from, to));
 
+  // The reader with what the file system gives it.
+  const buildReader = (getFile) =>
+    new DroppedFileReader({
+      checkReadable: FileSystem.checkReadable,
+      getFile,
+      isDeletedError: FileSystem.isDeletedError,
+      throwReadError: FileSystem.throwReadError,
+    });
+
   const labels = () => streams.map(({label}) => label);
 
   beforeEach(() => {
@@ -77,7 +87,7 @@ describe("DroppedFileReader", () => {
     fileCount = 0;
     streams = [];
 
-    reader = new DroppedFileReader(async () => {
+    reader = buildReader(async () => {
       fileCount += 1;
 
       if (content instanceof Error) {
@@ -251,7 +261,7 @@ describe("DroppedFileReader", () => {
       });
 
       const files = [changed, fakeFile(["a".repeat(MAX_SKIP + 1), "bc"])];
-      reader = new DroppedFileReader(async () => files.shift());
+      reader = buildReader(async () => files.shift());
 
       assert.equal(await read(MAX_SKIP + 1, MAX_SKIP + 9), "bc");
 
@@ -337,7 +347,7 @@ describe("DroppedFileReader", () => {
 
       it("tries the stream that replaces it once more", async () => {
         const files = [content, content, fakeFile([...chunks, "gh"])];
-        reader = new DroppedFileReader(async () => files.shift());
+        reader = buildReader(async () => files.shift());
 
         await read(0, end);
         assert.equal(await read(end, end + 9), "gh");
@@ -378,53 +388,6 @@ describe("DroppedFileReader", () => {
       content = new TypeError("my bug");
 
       assert.equal(await catchError(read(8, 9)), content);
-    });
-  });
-
-  describe("check()", () => {
-    const checkError = async (file) => {
-      try {
-        await DroppedFileReader.check(file);
-      } catch (error) {
-        return error;
-      }
-
-      return null;
-    };
-
-    it("reads only the first byte of a file", async () => {
-      const ranges = [];
-
-      await DroppedFileReader.check({
-        size: 9,
-        slice: (...range) => {
-          ranges.push(range);
-
-          return {arrayBuffer: async () => new ArrayBuffer(1)};
-        },
-      });
-
-      assert.deepStrictEqual(ranges, [[0, 1]]);
-    });
-
-    it("gives the error of a deleted file with the size 0, as in Chrome", async () => {
-      const error = new DOMException("", "NotFoundError");
-
-      assert.equal(await checkError(fakeFile([], {error})), error);
-    });
-
-    it("reads one chunk of a file that was empty and grew, as in Firefox", async () => {
-      const file = fakeFile(["abc", "def"], {size: 0});
-      let isReadWhole = false;
-
-      file.arrayBuffer = async () => {
-        isReadWhole = true;
-      };
-
-      assert.isNull(await checkError(file));
-      assert.isFalse(isReadWhole);
-      assert.equal(streams[0].pullCount, 1);
-      assert.isTrue(streams[0].isCancelled);
     });
   });
 
