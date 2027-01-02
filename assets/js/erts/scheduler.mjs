@@ -111,7 +111,8 @@ import WaitingCall from "./waiting_call.mjs";
 //    call of one drops the caller's frame first, as in 8.
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
 //    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
-//    block of a compiled function that can pause, and it gets a call stack frame as in 8.
+//    block of a compiled function that can pause, and it gets a call stack frame as in 8. In place of
+//    the promise the port can return a WaitingCall, as in 11, to wait for a call of compiled code.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -3524,8 +3525,9 @@ export default class Scheduler {
   }
 
   // Makes the entry block of a port that waits: a JS function that takes terms and returns a
-  // promise of a term. The process waits for the promise. In code that can't wait it raises an error
-  // that names the port, before it calls the port, so the port changes nothing then.
+  // promise of a term, which the process waits for, or a WaitingCall (erts/waiting_call.mjs), whose
+  // call the block makes. In code that can't wait it raises an error that names the port, before it
+  // calls the port, so the port changes nothing then.
   static portEntry(moduleExName, functionName, arity, port) {
     return (stack) => {
       if (!canPause()) {
@@ -3533,9 +3535,11 @@ export default class Scheduler {
       }
 
       // The port runs before the pop, so an error it throws finds the caller's continuation.
-      const promise = port(...state.x.slice(0, arity));
+      const result = port(...state.x.slice(0, arity));
 
-      return Scheduler.awaitTerm(promise, stack.pop());
+      return result instanceof WaitingCall
+        ? enterWaitingCall(stack, result)
+        : Scheduler.awaitTerm(result, stack.pop());
     };
   }
 

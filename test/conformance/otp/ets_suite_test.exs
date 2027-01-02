@@ -11,7 +11,8 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
       case_timeout: 180_000,
       failing:
         [
-          {"opens a file, which the client can't do yet (#3184)", [:match_heavy]},
+          {"opens a file without the :raw mode, which the client can't do yet (#3351), and past that " <>
+             "opens one for writing, which it can't do yet either (#3352)", [:match_heavy]},
           {"start the Dets or disk_log server under a supervisor of the kernel app, which doesn't " <>
              "run on the client",
            [
@@ -58,10 +59,6 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
              [:update_counter_with_default_bad_default, :update_element_default]},
             {"expects no cause in the error for a default object that isn't a tuple, but the " <>
                "client gives one on every version, as OTP 29 does", [:error_info]}
-          ]) ++
-          from_otp(29, [
-            {"reads the module's docs from its BEAM file, which the browser doesn't have",
-             [:doctests]}
           ]),
       not_run:
         [

@@ -8,8 +8,8 @@ defmodule Hologram.Conformance.ERTS.BigSuiteTest do
       case_timeout: 60_000,
       failing: [
         {"compiles code at runtime, and the client doesn't have the compiler", [:big_literals]},
-        {"open files of the suite, which the client can't do yet (#3184), and past that need " <>
-           "the files, which the page doesn't have",
+        {"open files of the suite without the :raw mode, which the client can't do yet (#3351), and " <>
+           "past that need the files, which the page doesn't have",
          [
            :borders,
            :eq_28,

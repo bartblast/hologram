@@ -51,7 +51,10 @@ import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import Erlang_Prim_Buffer from "../../../assets/js/erlang/prim_buffer.mjs";
 import Erlang_Prim_File from "../../../assets/js/erlang/prim_file.mjs";
+import Erlang_Ram_File from "../../../assets/js/erlang/ram_file.mjs";
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
+import Erlang_Raw_File_Io_Compressed from "../../../assets/js/erlang/raw_file_io_compressed.mjs";
+import Erlang_Raw_File_Io_Delayed from "../../../assets/js/erlang/raw_file_io_delayed.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Records from "../../../assets/js/erlang/records.mjs";
 import Erlang_String from "../../../assets/js/erlang/string.mjs";
@@ -645,7 +648,13 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Persistent_Term", Erlang_Persistent_Term);
   defineGlobalModule("Erlang_Prim_Buffer", Erlang_Prim_Buffer);
   defineGlobalModule("Erlang_Prim_File", Erlang_Prim_File);
+  defineGlobalModule("Erlang_Ram_File", Erlang_Ram_File);
   defineGlobalModule("Erlang_Rand", Erlang_Rand);
+  defineGlobalModule(
+    "Erlang_Raw_File_Io_Compressed",
+    Erlang_Raw_File_Io_Compressed,
+  );
+  defineGlobalModule("Erlang_Raw_File_Io_Delayed", Erlang_Raw_File_Io_Delayed);
   defineGlobalModule("Erlang_Re", Erlang_Re);
   defineGlobalModule("Erlang_Records", Erlang_Records);
   defineGlobalModule("Erlang_String", Erlang_String);

@@ -6,7 +6,8 @@ defmodule Hologram.Conformance.OTP.SysSuiteTest do
       called: [:sys_SUITE, :sys_sp1, :sys_sp2],
       case_timeout: 15_000,
       failing: [
-        {"opens a file, which the client can't do yet (#3184)", [:log_to_file]}
+        {"opens a file for writing (#3352) and one for reading (#3351), both without the :raw mode, " <>
+           "which the client can't do yet", [:log_to_file]}
       ],
       not_run: [
         {"waits for the answer of Common Test's group leader, which the client doesn't have",

@@ -14,8 +14,6 @@ defmodule Hologram.Conformance.OTP.BinaryModuleSuiteTest do
       # takes 2 minutes. Both take longer on CI.
       case_timeout: 400_000,
       failing: [
-        {"opens the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
-           "and past that needs the file, which the browser doesn't have", [:doctests]},
         {"expects a part of a binary that starts or ends inside a byte to keep the whole binary in " <>
            "memory, and the client keeps a copy of the part once its bytes are read",
          [:referenced]}

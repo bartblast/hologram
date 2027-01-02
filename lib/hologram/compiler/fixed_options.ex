@@ -275,8 +275,8 @@ defmodule Hologram.Compiler.FixedOptions do
   #
   #   * Ecto.Type.format/1 calls format/1 of the module of a parameterized type. The exception/1 of
   #     Ecto.CastError calls it, so each app with Ecto has it in a chunk.
-  #   * file:write/2 and file_io_server:put_chars/3 call the module of a #file_descriptor{} record,
-  #     which is a module with file operations, like raw_file_io.
+  #   * file:write/2, file_io_server:put_chars/3 and raw_file_io_list:write/2 call the module of a
+  #     #file_descriptor{} record, which is a module with file operations, like prim_file.
   #   * The other functions of file_io_server, the process of a file device, run the function an io
   #     request names, or pass it on. The request comes from a function of :io, whose callers are
   #     checked for the format themselves, or from code that names io_lib in it, which is a sign of
@@ -300,7 +300,8 @@ defmodule Hologram.Compiler.FixedOptions do
     {:file_io_server, :io_request, 2},
     {:file_io_server, :put_chars, 3},
     {:hologram_logger, :try_format, 3},
-    {:proc_lib, :"-format_exception/5-fun-0-", 3}
+    {:proc_lib, :"-format_exception/5-fun-0-", 3},
+    {:raw_file_io_list, :write, 2}
   ]
 
   # The control chars of a format that don't print with the pretty printer.

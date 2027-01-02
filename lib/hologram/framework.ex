@@ -13,6 +13,19 @@ defmodule Hologram.Framework do
   # Erlang modules have port files, so the dir erlang_funs_availability/1 is given isn't needed there.
   @erlang_js_dir Path.expand("../../assets/js/erlang", __DIR__)
 
+  # The compiled functions called by Elixir that can't do their work without the port of file:call/2, which
+  # only raises (see file.mjs). Between two open files file:copy/2 and /3 don't call it, but no file can be
+  # open for writing yet.
+  @file_server_mfas [
+    {:file, :change_group, 2},
+    {:file, :change_mode, 2},
+    {:file, :change_owner, 2},
+    {:file, :consult, 1},
+    {:file, :copy, 2},
+    {:file, :copy, 3},
+    {:file, :rename, 2}
+  ]
+
   @type erlang_funs_availability :: %{mfa => :available | :partial | :missing}
 
   @elixir_stdlib_module_groups [
@@ -163,7 +176,15 @@ defmodule Hologram.Framework do
 
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
-    overrides: %{}
+    overrides: %{
+      # They open files only with the :raw mode and only for reading.
+      {File, :open, 1} => {:in_progress, 50},
+      {File, :open, 2} => {:in_progress, 50},
+      {File, :open, 3} => {:in_progress, 50},
+      {File, :open!, 1} => {:in_progress, 50},
+      {File, :open!, 2} => {:in_progress, 50},
+      {File, :open!, 3} => {:in_progress, 50}
+    }
   ]
 
   @doc """
@@ -526,7 +547,7 @@ defmodule Hologram.Framework do
   until it reaches no new Erlang module. A function is:
 
   - `:missing` - when it is neither ported by hand in the given Erlang JS dir nor compiled from its
-    BEAM file,
+    BEAM file, or when it always needs OTP's file server, which the client doesn't have,
   - `:partial` - when it is ported or compiled, but some function it calls, directly or not,
     through Erlang or Elixir functions, is missing, or is an Elixir function the bytecode compiler
     refuses,
@@ -563,10 +584,12 @@ defmodule Hologram.Framework do
       |> Enum.filter(&erlang_fun_vertex?/1)
 
     missing_mfas =
-      Enum.reject(erlang_mfas, fn {module, fun, arity} ->
+      Enum.reject(erlang_mfas, fn {module, fun, arity} = mfa ->
         %{info: info, hand_ported: hand_ported} = Map.fetch!(built_modules, module)
 
-        MapSet.member?(hand_ported, {fun, arity}) or CompiledErlang.compiled?(info, {fun, arity})
+        mfa not in @file_server_mfas and
+          (MapSet.member?(hand_ported, {fun, arity}) or
+             CompiledErlang.compiled?(info, {fun, arity}))
       end)
 
     missing_set = MapSet.new(missing_mfas)
@@ -757,7 +780,7 @@ defmodule Hologram.Framework do
       iex> stdlib_status_opts()
       [
         in_progress_erlang_funs: [],
-        overrides: %{}
+        overrides: %{{File, :open, 1} => {:in_progress, 50}, ...}
       ]
   """
   @spec stdlib_status_opts :: keyword()

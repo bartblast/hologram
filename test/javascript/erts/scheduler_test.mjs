@@ -542,6 +542,66 @@ describe("Scheduler", () => {
       assert.strictEqual(process.result.caught, error);
     });
 
+    it("makes the call of a WaitingCall the port returns, and returns its result", async () => {
+      const deferred = buildDeferred();
+
+      const entry = buildEntry(
+        (term) =>
+          new WaitingCall((scheduler) =>
+            scheduler.awaitTerm(
+              deferred.promise.then((result) => Type.tuple([term, result])),
+              state.stack.pop(),
+            ),
+          ),
+        1,
+      );
+
+      const process = spawnWaiting(entry, [a]);
+
+      assert.strictEqual(process.status, "waiting");
+
+      deferred.resolve(b);
+      await nextMacrotask();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.tuple([a, b]));
+    });
+
+    it("gives the result of a WaitingCall to its finish", async () => {
+      const entry = buildEntry(
+        () =>
+          new WaitingCall(
+            (scheduler) =>
+              scheduler.awaitTerm(Promise.resolve(a), state.stack.pop()),
+            (result) => Type.tuple([result, b]),
+          ),
+        0,
+      );
+
+      const process = spawnWaiting(buildCaller(entry, buildCatcher()));
+      await nextMacrotask();
+
+      assert.deepStrictEqual(process.result, {
+        returned: Type.tuple([a, b]),
+      });
+    });
+
+    it("throws the error of the call of a WaitingCall to the caller", () => {
+      const entry = buildEntry(
+        () =>
+          new WaitingCall(() => () => {
+            throw error;
+          }),
+        0,
+      );
+
+      const process = Scheduler.spawn(buildCaller(entry, buildCatcher()), []);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result.caught, error);
+    });
+
     it("lets two processes wait at once", async () => {
       const deferreds = [buildDeferred(), buildDeferred()];
       const entry = buildEntry((index) => deferreds[index].promise, 1);

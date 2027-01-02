@@ -1851,6 +1851,60 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    # The functions of :file call the function of the module in the open file's record by name.
+    test "adds edges from the functions that open files to the functions of an open file", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      {:module, :prim_file} = Code.ensure_loaded(:prim_file)
+      {:module, :raw_file_io_list} = Code.ensure_loaded(:raw_file_io_list)
+
+      functions = [
+        advise: 4,
+        allocate: 3,
+        close: 1,
+        datasync: 1,
+        position: 2,
+        pread: 2,
+        pread: 3,
+        pwrite: 2,
+        pwrite: 3,
+        read: 2,
+        read_line: 1,
+        sync: 1,
+        truncate: 1,
+        write: 2
+      ]
+
+      for from <- [{:prim_file, :open, 2}, {:raw_file_io_list, :open_layer, 3}],
+          {function, arity} <- functions do
+        module = elem(from, 0)
+
+        assert function_exported?(module, function, arity)
+        assert has_edge?(call_graph, from, {module, function, arity})
+      end
+
+      # raw_file_io_list doesn't have this one.
+      assert has_edge?(call_graph, {:prim_file, :open, 2}, {:prim_file, :copy, 3})
+    end
+
+    test "adds edges from raw_file_io:open/2 to the layers that open files", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      for module <- [:raw_file_io_compressed, :raw_file_io_delayed, :raw_file_io_list] do
+        assert has_edge?(call_graph, {:raw_file_io, :open, 2}, {module, :open_layer, 3})
+      end
+
+      assert has_edge?(
+               call_graph,
+               {:raw_file_io_delayed, :open_layer, 3},
+               {:raw_file_io, :open, 2}
+             )
+    end
+
     test "adds edges from the logger to the client's log handler, which only its table names", %{
       empty_call_graph: call_graph
     } do
@@ -4335,6 +4389,20 @@ defmodule Hologram.Compiler.CallGraphTest do
                  {:timer, :tc, 3}
                ]
              }
+    end
+
+    test "adds no edge to the function that File.Stream runs only on another node",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(File.Stream, @erlang_js_dir)
+      assert {:file_io_server, :start, 3} in info.compiled[{:__open__, 2}]
+
+      build_beam_module(call_graph, File.Stream, info, IR.for_module(File.Stream))
+
+      from_vertex = {File.Stream, :__open__, 2}
+
+      assert has_edge?(call_graph, from_vertex, {:erpc, :call, 4})
+      assert has_edge?(call_graph, from_vertex, {:file, :open, 2})
+      refute has_vertex?(call_graph, {:file_io_server, :start, 3})
     end
 
     # The calls of funs, in fun_call/2 and in the closure, add no edges.
@@ -16644,6 +16712,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              {:file, :altname, 1},
              {:file, :make_link, 2},
              {:file, :make_symlink, 2},
+             {:raw_file_io_delayed, :open_layer, 3},
              {:file, :del_dir, 1},
              {:file, :delete, 1},
              {:file, :delete, 2},

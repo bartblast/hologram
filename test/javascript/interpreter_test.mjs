@@ -38,6 +38,7 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import ProcessExit from "../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
+import WaitingCall from "../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -5783,6 +5784,46 @@ describe("Interpreter", () => {
           frames.map((frame) => frame.function),
           ["my_fun_a"],
         );
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+    });
+
+    it("drops its frame before the call of a WaitingCall it returns", async () => {
+      globalThis.Hologram.config.stacktraces = true;
+
+      const functionNames = () =>
+        CallStack.snapshot().map((frame) => frame.function);
+
+      try {
+        const seen = [];
+
+        const target = Interpreter.defineWaitingPort(
+          "aaa_bbb",
+          "my_fun_b",
+          0,
+          async () => {
+            seen.push(functionNames());
+            return term;
+          },
+        );
+
+        const fun = Interpreter.defineWaitingPort(
+          "aaa_bbb",
+          "my_fun_a",
+          0,
+          () => {
+            seen.push(functionNames());
+            return new WaitingCall(() => target.entry);
+          },
+        );
+
+        const process = await runInProcess(fun.entry, []);
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result, term);
+        assert.deepStrictEqual(seen, [["my_fun_a"], ["my_fun_b"]]);
       } finally {
         globalThis.Hologram.config.stacktraces = false;
         CallStack.reset();

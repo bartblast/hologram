@@ -1735,11 +1735,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
            end)
   end
 
-  # The run calls each function on the BEAM too, so the ones that write aren't here, and neither are the
-  # ones that open a file, which the client can't do yet (#3184).
+  # The run calls each function on the BEAM too, so the ones that write aren't here.
   # test/elixir/hologram/compiler/bytecode/differential/file_changes_test.exs has the ones that write,
   # make and delete, and test/elixir/hologram/compiler/bytecode/differential/file_calls_test.exs the
-  # ones that give a file's info or change the working directory.
+  # ones that give a file's info or change the working directory. The ones that open a file and read it
+  # in parts are in test/elixir/hologram/compiler/bytecode/differential/open_files_test.exs.
   @tag :skip_on_windows
   test ":file", %{tmp_dir: tmp_dir} do
     dir = FilesFixture.create!(tmp_dir)

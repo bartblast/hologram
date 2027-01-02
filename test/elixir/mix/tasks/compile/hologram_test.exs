@@ -13465,6 +13465,39 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute {:type, :file_system} in registry_keys
     end
 
+    # The client opens only raw files, so nothing needs the process of an open file, nor the code that
+    # prints the terms written to it.
+    @tag timeout: 600_000
+    test "build the page of a file stream without the code of files opened with a process", %{
+      opts: opts
+    } do
+      on_exit(fn -> unload(IncrementalBuild.WaitingPage) end)
+
+      edit_incremental_source(
+        IncrementalBuild.WaitingPage,
+        waiting_page_source("WaitingPage", "page", "Enum.to_list(File.stream!(params.path))")
+      )
+
+      build_from_scratch(put_incremental_pages(opts))
+
+      chunks_js =
+        for {_signature, info} <- cache_state().chunks.bundle_infos,
+            do: File.read!(info.static_bundle_path)
+
+      page_js = bundle_js({:page, IncrementalBuild.WaitingPage})
+
+      defined? = fn module, function, arity ->
+        Enum.any?([page_js | chunks_js], fn js ->
+          defined_in_minified?(js, "defineErlangFunction", module, function, arity) or
+            defined_in_minified?(js, "definePausableFunction", module, function, arity)
+        end)
+      end
+
+      assert defined?.(:raw_file_io_list, "open_layer", 3)
+      refute defined?.(:file_io_server, "start", 3)
+      refute page_js =~ "io_lib_pretty"
+    end
+
     # File.Stream's implementation of Enumerable reads the file's info.
     @tag timeout: 600_000
     test "load the file system with a file stream's chunk, and not on the page whose server code makes the stream and reads files",

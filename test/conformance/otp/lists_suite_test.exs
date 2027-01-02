@@ -7,9 +7,7 @@ defmodule Hologram.Conformance.OTP.ListsSuiteTest do
       case_timeout: 50_000,
       failing: [
         {"asks the BEAM for the list of its C functions, which the client doesn't have",
-         [:error_info]},
-        {"opens the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
-           "and past that needs the file, which the browser doesn't have", [:doctests]}
+         [:error_info]}
       ]
     )
   end

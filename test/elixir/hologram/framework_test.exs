@@ -1145,6 +1145,16 @@ defmodule Hologram.FrameworkTest do
              |> Enum.any?(fn {module, _fun, _arity} -> Reflection.alias?(module) end)
     end
 
+    test "compiled function that always needs OTP's file server is missing", %{
+      erlang_funs_availability: availability
+    } do
+      assert availability[{:file, :rename, 2}] == :missing
+      assert availability[{:file, :copy, 3}] == :missing
+
+      # It needs the file server only without the :raw mode.
+      assert availability[{:file, :open, 2}] == :available
+    end
+
     test "option vertices are not keys", %{
       stdlib_call_graph: graph,
       erlang_funs_availability: availability
@@ -1590,7 +1600,15 @@ defmodule Hologram.FrameworkTest do
                stdlib_status_opts()
 
       assert in_progress_erlang_funs == []
-      assert overrides == %{}
+
+      assert overrides == %{
+               {File, :open, 1} => {:in_progress, 50},
+               {File, :open, 2} => {:in_progress, 50},
+               {File, :open, 3} => {:in_progress, 50},
+               {File, :open!, 1} => {:in_progress, 50},
+               {File, :open!, 2} => {:in_progress, 50},
+               {File, :open!, 3} => {:in_progress, 50}
+             }
     end
   end
 

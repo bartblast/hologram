@@ -1,8 +1,10 @@
 "use strict";
 
-// What a hand-ported function returns in place of its result when it has to wait for another call. Only
-// the ports whose scheduler entry blocks waitingPortEntry() in erts/scheduler.mjs makes return one, and
-// only when their last JS argument, canWait, is true. The block makes the call and the port's result.
+// What a hand-ported function returns in place of its result when it has to wait for another call. Two
+// kinds of ports return one. The ones whose scheduler entry blocks waitingPortEntry() in
+// erts/scheduler.mjs makes do it only when their last JS argument, canWait, is true. The ones defined
+// with Interpreter.defineWaitingPort() do it in place of a promise, and run only in code that can wait.
+// The block makes the call and the port's result.
 //
 // Fields:
 // - enter: a function that starts the call. It's given the scheduler, and returns what the

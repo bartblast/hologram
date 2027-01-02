@@ -290,6 +290,11 @@ defmodule Hologram.Compiler.CallGraph do
   # client fills with the functions of :hologram_logger (see assets/js/erts/ets_tables.mjs).
   # logger_server:do_internal_log/5 spawns logger:macro_log/4 with a list of args it puts together, or
   # macro_log/5 when it's given a format, which only logger_proxy does.
+  # raw_file_io:open/2 reads the layer that opens the file from a list. The functions of :file read the
+  # module of an open file from its #file_descriptor{} record, which the functions that open it make.
+  # read_handle_info/2, sendfile/8 and ipread_s32bu_p32bu/3 have no edges, since the ports of
+  # file:read_file_info/1 and /2 raise for an open file, the client has no sockets, and only dets calls the
+  # last one. raw_file_io_list doesn't have copy/3.
   @dynamic_dispatch_edges [
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 3}},
     {{Code, :eval_verify, 2}, {:elixir, :eval_forms, 4}},
@@ -383,6 +388,38 @@ defmodule Hologram.Compiler.CallGraph do
     {{:logger_backend, :log_allowed, 3}, {:hologram_logger, :translate, 2}},
     {{:logger_proxy, :notify, 2}, {:logger, :macro_log, 5}},
     {{:logger_server, :do_internal_log, 5}, {:logger, :macro_log, 4}},
+    {{:prim_file, :open, 2}, {:prim_file, :advise, 4}},
+    {{:prim_file, :open, 2}, {:prim_file, :allocate, 3}},
+    {{:prim_file, :open, 2}, {:prim_file, :close, 1}},
+    {{:prim_file, :open, 2}, {:prim_file, :copy, 3}},
+    {{:prim_file, :open, 2}, {:prim_file, :datasync, 1}},
+    {{:prim_file, :open, 2}, {:prim_file, :position, 2}},
+    {{:prim_file, :open, 2}, {:prim_file, :pread, 2}},
+    {{:prim_file, :open, 2}, {:prim_file, :pread, 3}},
+    {{:prim_file, :open, 2}, {:prim_file, :pwrite, 2}},
+    {{:prim_file, :open, 2}, {:prim_file, :pwrite, 3}},
+    {{:prim_file, :open, 2}, {:prim_file, :read, 2}},
+    {{:prim_file, :open, 2}, {:prim_file, :read_line, 1}},
+    {{:prim_file, :open, 2}, {:prim_file, :sync, 1}},
+    {{:prim_file, :open, 2}, {:prim_file, :truncate, 1}},
+    {{:prim_file, :open, 2}, {:prim_file, :write, 2}},
+    {{:raw_file_io, :open, 2}, {:raw_file_io_compressed, :open_layer, 3}},
+    {{:raw_file_io, :open, 2}, {:raw_file_io_delayed, :open_layer, 3}},
+    {{:raw_file_io, :open, 2}, {:raw_file_io_list, :open_layer, 3}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :advise, 4}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :allocate, 3}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :close, 1}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :datasync, 1}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :position, 2}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :pread, 2}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :pread, 3}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :pwrite, 2}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :pwrite, 3}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :read, 2}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :read_line, 1}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :sync, 1}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :truncate, 1}},
+    {{:raw_file_io_list, :open_layer, 3}, {:raw_file_io_list, :write, 2}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfc, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfd, 1}},
     {{:string, :equal_norm, 3}, {:unicode_util, :nfkc, 1}},
@@ -535,6 +572,13 @@ defmodule Hologram.Compiler.CallGraph do
     :gen_fsm,
     :gen_server,
     :gen_statem
+  ]
+
+  # The calls that never run on the client, so the functions they name get no edge. File.Stream opens a
+  # stream made on another node with :erpc.call/4, which gives its error before it runs anything. The
+  # function would add about 14 KB (Brotli) to each page that reads a file as a stream.
+  @unused_edges [
+    {{File.Stream, :__open__, 2}, {:file_io_server, :start, 3}}
   ]
 
   # TODO: Determine automatically based on deps annotations next to function implementations
@@ -1030,7 +1074,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:file, :read_file, 1}, {:file, :_with_path, 2}},
     {{:file, :read_file, 2}, {:file, :_check_args, 1}},
     {{:file, :read_file, 2}, {:file, :_with_path, 2}},
+    {{:file, :read_file_info, 1}, {:file, :_raise_for_open_file, 2}},
     {{:file, :read_file_info, 1}, {:file, :_read_info, 3}},
+    {{:file, :read_file_info, 2}, {:file, :_raise_for_open_file, 2}},
     {{:file, :read_file_info, 2}, {:file, :_read_info, 3}},
     {{:file, :read_link, 1}, {:file, :_path_text, 1}},
     {{:file, :read_link_all, 1}, {:file, :read_link, 1}},
@@ -1114,6 +1160,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:prim_file, :write_nif, 2}, {:prim_file, :_write_error, 1}},
     {{:rand, :uniform, 0}, {:rand, :uniform_s, 1}},
     {{:rand, :uniform, 1}, {:rand, :uniform_s, 2}},
+    {{:raw_file_io_delayed, :open_layer, 3}, {:raw_file_io, :open, 2}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
     {{:re, :compile, 2}, {:erlang, :iolist_to_binary, 1}},
     {{:re, :compile, 2}, {:erlang, :make_ref, 0}},
@@ -1232,14 +1279,15 @@ defmodule Hologram.Compiler.CallGraph do
   ]
 
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
-  # file. A function that calls one can pause (see Hologram.Compiler.PausableFunctions). In code that
-  # can't wait, a call of one raises. The compiler registers the Erlang ones with
-  # Interpreter.defineWaitingPort(). No Elixir one is listed yet: its entry (see
-  # Compiler.render_ported_functions/2) would have to register it that way too.
+  # file, or for a call of compiled code. A function that calls one can pause (see
+  # Hologram.Compiler.PausableFunctions). In code that can't wait, a call of one raises. The compiler
+  # registers the Erlang ones with Interpreter.defineWaitingPort(). No Elixir one is listed yet: its
+  # entry (see Compiler.render_ported_functions/2) would have to register it that way too.
   @waiting_ported_mfas [
     {:file, :altname, 1},
     {:file, :make_link, 2},
-    {:file, :make_symlink, 2} | @file_system_mfas
+    {:file, :make_symlink, 2},
+    {:raw_file_io_delayed, :open_layer, 3} | @file_system_mfas
   ]
 
   # These functions are transpiled manually for at least one of the following reasons:
@@ -4016,9 +4064,9 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the list of ported MFAs, Erlang and Elixir ones, that wait for a promise. Each is a JS
-  function that returns a promise of a term (see `Interpreter.defineWaitingPort()`), and only code
-  that runs as a process can call it.
+  Returns the list of ported MFAs, Erlang and Elixir ones, that wait for a promise or a call of
+  compiled code. Each is a JS function that returns a promise of a term or a `WaitingCall` (see
+  `Interpreter.defineWaitingPort()`), and only code that runs as a process can call it.
   """
   @spec waiting_ported_mfas :: [mfa]
   def waiting_ported_mfas, do: @waiting_ported_mfas
@@ -4235,11 +4283,13 @@ defmodule Hologram.Compiler.CallGraph do
         do: otp_callback_edges(server_vertex(module), info.otp_callbacks),
         else: []
 
-    edges =
+    all_edges =
       kind_edges ++
         beam_call_edges(call_graph, module, info) ++
         beam_clause_head_edges(module, info, module_def) ++
         beam_ir_edges(call_graph, module, info, module_def, protocol?) ++ callback_edges
+
+    edges = Enum.reject(all_edges, &(&1 in @unused_edges))
 
     # Taken out first: the function is copied to the agent with what it holds.
     handler_exports = CompiledErlang.undefined_handler_exports(info)

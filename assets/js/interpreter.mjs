@@ -1020,10 +1020,11 @@ export default class Interpreter {
     globalThis[moduleJsName].__serverExports__ = new Set(exports);
   }
 
-  // Registers a port that waits: a JS function that takes terms and returns a promise of a term. The
-  // module is given by its atom text, also an Elixir one. A process that calls the port waits for the
-  // promise, while the other processes go on, and an error the promise is rejected with is thrown
-  // where the process waits. In code that can't wait, and in a build without pausable execution, a
+  // Registers a port that waits: a JS function that takes terms and returns a promise of a term, or a
+  // WaitingCall (erts/waiting_call.mjs) when it waits for a call of compiled code. The module is given
+  // by its atom text, also an Elixir one. A process that calls the port waits for the promise, while
+  // the other processes go on, and an error the promise is rejected with is thrown where the process
+  // waits. In code that can't wait, and in a build without pausable execution, a
   // call raises before the port runs.
   //
   // What the port does before its first await runs as a part of the calling process. After it,

@@ -5,7 +5,6 @@ import ERTS from "../erts.mjs";
 import Erlang from "./erlang.mjs";
 import Erlang_Lists from "./lists.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
-import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -248,6 +247,30 @@ const Erlang_File = {
   },
   // End _with_path_status/2
   // Deps: [:file._with_path/2]
+
+  // Raises when what read_file_info is given, with the arity given as a JS number, is an open file, which is
+  // a #file_descriptor{} record.
+  // TODO: read the info of an open file (#3351).
+  // Start _raise_for_open_file/2
+  "_raise_for_open_file/2": (term, arity) => {
+    if (
+      Type.isTuple(term) &&
+      Type.tupleSize(term) === 3 &&
+      Interpreter.isStrictlyEqual(
+        Type.tupleGet(term, 0),
+        Type.atom("file_descriptor"),
+      )
+    ) {
+      Interpreter.raiseNotYetPortedError(
+        "file",
+        "read_file_info",
+        arity,
+        "an open file",
+      );
+    }
+  },
+  // End _raise_for_open_file/2
+  // Deps: []
 
   // Reads the info of a file for read_file_info/2 and read_link_info/2, as there are no links. The name
   // of the one that called it is given as a JS string. The options are a list, maybe an improper one.
@@ -577,6 +600,30 @@ const Erlang_File = {
   // End altname/1
   // Deps: [:file._path_text/1]
 
+  // The only way to OTP's file server, so the functions that go through it and have no port of their
+  // own raise here. Compiling it would add over 100 KB (Brotli) to the page.
+  // TODO: open files without the raw mode (#3351).
+  // Start call/2
+  "call/2": (command, args) => {
+    const functionName = Type.atomToString(command);
+
+    if (functionName === "open") {
+      Interpreter.raiseNotYetPortedError(
+        "file",
+        "open",
+        2,
+        "files opened without the :raw mode, as File.open/2 and the :encoding option of File.stream!/3 do",
+      );
+    }
+
+    // A command has the name and the arguments of its function, and copy/3 adds the modes of both files.
+    const arity = functionName === "copy" ? 3 : Type.listToArray(args).length;
+
+    Interpreter.raiseNotYetPortedError("file", functionName, arity);
+  },
+  // End call/2
+  // Deps: []
+
   // Start del_dir/1
   "del_dir/1": (path) =>
     Erlang_File["_with_path_status/2"](path, (text) =>
@@ -773,18 +820,6 @@ const Erlang_File = {
   // End native_name_encoding/0
   // Deps: []
 
-  // Start open/2
-  // TODO: open the file (#3184).
-  // It raises, since an error tuple would make File.stream!/2 fail with a confusing message.
-  "open/2": (_path, _modes) => {
-    throw new HologramInterpreterError(
-      "file:open/2, which File.open/2 and File.stream!/2 call, isn't supported on the client yet",
-      {isUnported: true},
-    );
-  },
-  // End open/2
-  // Deps: []
-
   // Start read_file/1
   "read_file/1": (path) =>
     Erlang_File["_with_path/2"](path, (text) => ERTS.fileSystem.readFile(text)),
@@ -814,11 +849,14 @@ const Erlang_File = {
   // Deps: [:file._check_args/1, :file._with_path/2]
 
   // Start read_file_info/1
-  // No file is open on the client, so a PID or a file descriptor isn't one.
-  "read_file_info/1": (path) =>
-    Erlang_File["_read_info/3"]("read_file_info", path, Type.list()),
+  // No file is open with a process on the client, so a PID isn't one.
+  "read_file_info/1": (path) => {
+    Erlang_File["_raise_for_open_file/2"](path, 1);
+
+    return Erlang_File["_read_info/3"]("read_file_info", path, Type.list());
+  },
   // End read_file_info/1
-  // Deps: [:file._read_info/3]
+  // Deps: [:file._raise_for_open_file/2, :file._read_info/3]
 
   // Start read_file_info/2
   "read_file_info/2": (path, opts) => {
@@ -829,10 +867,12 @@ const Erlang_File = {
       ]);
     }
 
+    Erlang_File["_raise_for_open_file/2"](path, 2);
+
     return Erlang_File["_read_info/3"]("read_file_info", path, opts);
   },
   // End read_file_info/2
-  // Deps: [:file._read_info/3]
+  // Deps: [:file._raise_for_open_file/2, :file._read_info/3]
 
   // Start read_link/1
   // The client has no links, so nothing that a path leads to is one. It doesn't look whether there is

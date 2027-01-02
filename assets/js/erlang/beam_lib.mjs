@@ -7,10 +7,9 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Beam_Lib = {
-  // It gives the result for no .erlang.crypt file to take the key from.
+  // It always gives the result for no .erlang.crypt file to take the key from.
   // Hand-ported, not compiled: OTP's version evaluates the file, which would add Erlang's evaluator
   // and qlc, over 300 KB gzipped, to every page that can reach it.
-  // TODO: look for the file in the client's file system (#3184).
   // Start crypto_key_fun_from_file/0
   "crypto_key_fun_from_file/0": () => Type.atom("error"),
   // End crypto_key_fun_from_file/0

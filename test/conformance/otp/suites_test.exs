@@ -11,8 +11,8 @@ defmodule Hologram.Conformance.OTP.SuitesTest do
   @left_out [
     {"compiles an example parse transform and runs it on the BEAM files on the disk, and tests " <>
        "no module of stdlib", ["id_transform_SUITE"]},
-    {"opens files for writing in its only case, which the client can't do yet (#3184)",
-     ["ets_tough_SUITE"]},
+    {"opens files for writing (#3352) and for reading (#3351) in its only case, all without the " <>
+       ":raw mode, which the client can't do yet", ["ets_tough_SUITE"]},
     {"test starting other nodes, which the client can't do",
      ["peer_SUITE", "pool_SUITE", "slave_SUITE"]}
   ]

@@ -8,8 +8,8 @@ defmodule Hologram.Conformance.OTP.MsTransformSuiteTest do
     assert_suite_passes({:otp, "ms_transform_SUITE"}, tmp_dir,
       called: [:dbg, :ms_transform],
       failing: [
-        {"open a file, which the client can't do yet (#3184), and past that compile it, and the " <>
-           "client doesn't have the compiler",
+        {"open a file without the :raw mode, which the client can't do yet (#3351), and past that " <>
+           "compile it, and the client doesn't have the compiler",
          [
            :no_warnings,
            :otp_16824,

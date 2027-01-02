@@ -687,6 +687,47 @@ describe("Erlang_File", () => {
     });
   });
 
+  // Client-only: the server has a process that does the command.
+  describe("call/2", () => {
+    const assertNotYetPorted = (command, args, expectedMessage) => {
+      let thrown = null;
+
+      try {
+        Erlang_File["call/2"](Type.atom(command), Type.list(args));
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.isTrue(HologramInterpreterError.isUnported(thrown));
+
+      assert.include(thrown.message, expectedMessage);
+    };
+
+    const path = Type.bitstring("a.txt");
+    const modes = Type.list([Type.atom("read")]);
+
+    it("open", () =>
+      assertNotYetPorted(
+        "open",
+        [path, modes],
+        "Function :file.open/2 is not yet ported for files opened without the :raw mode, as File.open/2",
+      ));
+
+    it("a command with the args of its function", () =>
+      assertNotYetPorted(
+        "rename",
+        [path, path],
+        "Function :file.rename/2 is not yet ported.",
+      ));
+
+    it("copy, which has the modes of both files too", () =>
+      assertNotYetPorted(
+        "copy",
+        [path, modes, path, modes, Type.atom("infinity")],
+        "Function :file.copy/3 is not yet ported.",
+      ));
+  });
+
   describe("del_dir/1", () => {
     const del_dir = Erlang_File["del_dir/1"];
 
@@ -1127,24 +1168,6 @@ describe("Erlang_File", () => {
       const result = Erlang_File["native_name_encoding/0"]();
       assert.deepStrictEqual(result, Type.atom("utf8"));
     });
-  });
-
-  // Client-only: the server opens the file.
-  it("open/2", () => {
-    let thrown;
-
-    try {
-      Erlang_File["open/2"](Type.bitstring("a.txt"), Type.list());
-    } catch (error) {
-      thrown = error;
-    }
-
-    assert.isTrue(HologramInterpreterError.isUnported(thrown));
-
-    assert.equal(
-      thrown.message,
-      "file:open/2, which File.open/2 and File.stream!/2 call, isn't supported on the client yet",
-    );
   });
 
   describe("read_file/1", () => {
@@ -1658,6 +1681,32 @@ describe("Erlang_File", () => {
 
         assert.deepStrictEqual(stacktrace[0].arityOrArgs, Type.list(args));
       });
+    }
+  });
+
+  // Client-only: the BEAM gives the info of the open file.
+  it("read_file_info/1 and read_file_info/2 with a file opened with the raw mode", () => {
+    const file = Type.tuple([
+      Type.atom("file_descriptor"),
+      Type.atom("prim_file"),
+      Type.map(),
+    ]);
+
+    for (const args of [[file], [file, Type.list()]]) {
+      let thrown = null;
+
+      try {
+        Erlang_File[`read_file_info/${args.length}`](...args);
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.isTrue(HologramInterpreterError.isUnported(thrown));
+
+      assert.include(
+        thrown.message,
+        `Function :file.read_file_info/${args.length} is not yet ported for an open file.`,
+      );
     }
   });
 

@@ -516,6 +516,48 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       refute Enum.any?(instructions_before ++ other_instructions, by_name_call?)
     end
 
+    test "in raw_file_io_list:write/2" do
+      from = {:raw_file_io_list, :write, 2}
+      args = [:unknown, :unknown]
+
+      assert call_signs(from, :unknown, {:fixed, :write}, args) == []
+
+      # A call with the module written out still counts.
+      assert fixed_call_signs({:io_lib, :write, 2}, args, from) == [option: :pretty_print]
+    end
+
+    # The rule leaves out every call by name of the function, so a new OTP version must not add one.
+    test "raw_file_io_list:write/2 calls only the module of a file descriptor by name" do
+      {:raw_file_io_list, binary, _path} = :code.get_object_code(:raw_file_io_list)
+
+      assert %{body: body} =
+               binary
+               |> BeamFile.read()
+               |> Map.fetch!(:functions)
+               |> Enum.find(&match?(%{name: :write, arity: 2}, &1))
+
+      # The record in the 3rd element of the open file's record, whose module is its 2nd element.
+      assert [
+               {:test, :is_tagged_tuple, _fail1, [{:x, 0}, 3, {:atom, :file_descriptor}]},
+               {:get_tuple_element, {:x, 0}, 2, {:x, 0}},
+               {:test, :is_tagged_tuple, _fail2, [{:x, 0}, 3, {:atom, :file_descriptor}]},
+               {:allocate, _stack_need, _live},
+               {:get_tuple_element, {:x, 0}, 1, {:x, 2}},
+               {:move, {:atom, :write}, {:x, 3}},
+               {:line, _location},
+               {:apply_last, 2, _deallocate} | other_instructions
+             ] = body
+
+      assert [
+               {:label, _label1},
+               {:badrecord, _arg1},
+               {:label, _label2},
+               _line,
+               {:badrecord, _arg2}
+             ] =
+               other_instructions
+    end
+
     test "in the functions of a file device" do
       for {function, arity} <- [
             get_chars_apply: 7,

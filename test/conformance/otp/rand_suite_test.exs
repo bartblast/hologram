@@ -12,8 +12,6 @@ defmodule Hologram.Conformance.OTP.RandSuiteTest do
       case_timeout: 180_000,
       failing:
         [
-          {"opens the module's BEAM file to read its docs, which the client can't do yet (#3184), " <>
-             "and past that needs the file, which the browser doesn't have", [:doctests]},
           {"calls :crypto.strong_rand_range_nif/1, which the client doesn't have", [:measure]}
         ] ++
           from_otp(29, [

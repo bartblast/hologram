@@ -793,6 +793,43 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the functions of an OTP module with a C implementation, as the ones to leave out in `:ported`
+  of `otp_module_opts/1`: they can't be compiled, and a port stands for the ones that the client has.
+  """
+  @spec c_functions(module) :: [mfa]
+  def c_functions(module) do
+    {^module, binary, _path} = :code.get_object_code(module)
+
+    for function <- BeamFile.read(binary).functions,
+        nif?(function),
+        do: {module, function.name, function.arity}
+  end
+
+  @doc """
+  Asserts that the calls give the same results on the BEAM and on the client, which has the files of the
+  directory (see `files_js/1`), and returns the results. Functions that read files wait for the file
+  system, so they run only as pausable code.
+  """
+  @spec assert_file_calls_run_like_beam(binary, [call], Path.t(), Path.t(), keyword) :: [term]
+  def assert_file_calls_run_like_beam(binary, calls, dir, tmp_dir, opts) do
+    expected = run_beam(binary, calls)
+
+    for pausable <- [:all, :listed] do
+      opts = [pausable: pausable, setup_js: files_js(dir)] ++ opts
+      results = run_js(binary, calls, tmp_dir, opts)
+
+      different =
+        for {call, beam, js} <- Enum.zip([calls, expected, results]),
+            beam != js,
+            do: {call, beam, js}
+
+      assert different == []
+    end
+
+    expected
+  end
+
+  @doc """
   Returns the `:setup_js` that puts the files of the directory at the given path, relative to the
   working directory, into the client's file system, at the same relative path, for calls that read
   them on both sides. The client's directories above it have nothing else in them. They're the files

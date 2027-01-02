@@ -7,8 +7,8 @@ defmodule Hologram.Conformance.ERTS.BifSuiteTest do
         {"ask the BEAM for the list of its C functions, which the client doesn't have",
          [:erl_bif_types, :guard_bifs_in_erl_bif_types]},
         {"ask the BEAM for the list of its C functions, which the client doesn't have, and past " <>
-           "that open BEAM files, which the client can't do yet (#3184) and the browser doesn't " <>
-           "have", [:improper_bif_stubs, :shadow_comments, :specs]},
+           "that read BEAM files, which the browser doesn't have",
+         [:improper_bif_stubs, :shadow_comments, :specs]},
         {"calls module_info/1 on every loaded module, which works on the client only for the " <>
            "modules that the page's code names in such a call, and past that asks the BEAM for " <>
            "the list of its C functions, which the client doesn't have", [:is_builtin]},
