@@ -194,6 +194,13 @@ describe("RemoteProcesses", () => {
   // A reference that the slot has made.
   const referenceOf = (slot) => actingFor(slot, () => ERTS.uniqueReference());
 
+  // The scheduler catches what the code of a process throws, so a failed assertion in it would be lost.
+  const rethrowFailedAssertion = ({error}) => {
+    if (error?.name === "AssertionError") {
+      throw error;
+    }
+  };
+
   // Starts a process of this thread that lives on the slot and waits after its first turn, in which it
   // calls fun.
   const startOn = (slot, fun = () => {}) => {
@@ -205,6 +212,7 @@ describe("RemoteProcesses", () => {
     );
 
     Scheduler.run();
+    rethrowFailedAssertion(process);
 
     return process;
   };
@@ -233,6 +241,7 @@ describe("RemoteProcesses", () => {
 
     Scheduler.resume(process);
     Scheduler.run();
+    rethrowFailedAssertion(process);
 
     return result;
   };
