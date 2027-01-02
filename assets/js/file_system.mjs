@@ -32,6 +32,10 @@ let Type = null;
 // origin (see #change()). The ones that read don't wait for them (see readFile()). One whose locks the
 // browser dropped runs again (see FileLocks.run()).
 export default class FileSystem {
+  // The user and the group that the files belong to, and so the one the app runs as: a normal user, with the
+  // ids that the first one gets on most Linux systems.
+  static #APP_USER_ID = 1000;
+
   // The names of the exceptions for a dropped file or folder that was deleted: Firefox gives an
   // AbortError for a file, and Chrome a NotFoundError.
   static #DELETED_ERRORS = ["AbortError", "NotFoundError"];
@@ -165,8 +169,7 @@ export default class FileSystem {
       }
 
       const {file, lastModified, names, size} = status;
-      const readOnly = names[1] !== $.#FILES_NAME;
-      const mode = file ? 0o100644 : 0o40755;
+      const isWritable = names[1] === $.#FILES_NAME;
 
       const seconds = Math.floor(lastModified / 1000);
 
@@ -174,21 +177,28 @@ export default class FileSystem {
         Math.min($.#MAX_TIME, Math.max($.#MIN_TIME, seconds)),
       );
 
+      // "/" belongs to another user (see #checkWritable()), which is root on an OS.
+      const userId = Type.integer(names.length === 0 ? 0 : $.#APP_USER_ID);
+
       return Type.tuple([
         Type.atom("file_info"),
         Type.integer(size),
         Type.atom(file ? "regular" : "directory"),
-        Type.atom(readOnly ? "read" : "read_write"),
+        Type.atom(isWritable ? "read_write" : "read"),
         // The times of the last access, modification and change.
         time,
         time,
         time,
-        // The mode, without the write permission of the owner when it's read-only.
-        Type.integer(readOnly ? mode & ~0o200 : mode),
+        // The mode. What is read-only has the one of a file on a read-only disk, which keeps the write
+        // permission of the owner. So a copy of a dropped file, which gets its mode, can be changed.
+        Type.integer(file ? 0o100644 : 0o40755),
         // The number of links.
         Type.integer(1),
-        // The two device numbers, the inode, the user id and the group id.
-        ...Array(5).fill(Type.integer(0)),
+        // The two device numbers and the inode.
+        ...Array(3).fill(Type.integer(0)),
+        // The user id and the group id.
+        userId,
+        userId,
       ]);
     });
   }

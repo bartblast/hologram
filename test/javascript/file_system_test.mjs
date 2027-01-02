@@ -567,7 +567,7 @@ describe("FileSystem", () => {
     const text = (content) =>
       ok(Bitstring.fromBytes(new TextEncoder().encode(content)));
 
-    const info = (size, type, time, mode) =>
+    const info = (size, type, time, mode, userId = 1000) =>
       ok(
         Type.tuple([
           Type.atom("file_info"),
@@ -577,7 +577,8 @@ describe("FileSystem", () => {
           ...Array(3).fill(Type.integer(time)),
           Type.integer(mode),
           Type.integer(1),
-          ...Array(5).fill(Type.integer(0)),
+          ...Array(3).fill(Type.integer(0)),
+          ...Array(2).fill(Type.integer(userId)),
         ]),
       );
 
@@ -684,13 +685,13 @@ describe("FileSystem", () => {
     const modifiedAt = Math.floor(MODIFIED_AT / 1000);
 
     const infos = [
-      ["/", info(0, "directory", 0, 0o40555)],
-      ["/$hologram", info(0, "directory", 0, 0o40555)],
-      [DROPS, info(0, "directory", 0, 0o40555)],
-      [`${DROPS}/id_1`, info(0, "directory", 0, 0o40555)],
-      [`${DROPS}/id_1/notes.txt`, info(4, "regular", modifiedAt, 0o100444)],
-      [`${DROPS}/id_2/photos`, info(0, "directory", 0, 0o40555)],
-      [`${DROPS}/id_2/photos/b.png`, info(3, "regular", modifiedAt, 0o100444)],
+      ["/", info(0, "directory", 0, 0o40755, 0)],
+      ["/$hologram", info(0, "directory", 0, 0o40755)],
+      [DROPS, info(0, "directory", 0, 0o40755)],
+      [`${DROPS}/id_1`, info(0, "directory", 0, 0o40755)],
+      [`${DROPS}/id_1/notes.txt`, info(4, "regular", modifiedAt, 0o100644)],
+      [`${DROPS}/id_2/photos`, info(0, "directory", 0, 0o40755)],
+      [`${DROPS}/id_2/photos/b.png`, info(3, "regular", modifiedAt, 0o100644)],
     ];
 
     for (const [path, expected] of infos) {
@@ -738,7 +739,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(path),
-        info(5, "regular", modifiedAt, 0o100444),
+        info(5, "regular", modifiedAt, 0o100644),
       );
     });
 
@@ -873,7 +874,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(`${DROPS}/id_1/notes.txt`),
-        info(0, "regular", modifiedAt, 0o100444),
+        info(0, "regular", modifiedAt, 0o100644),
       );
     });
 
@@ -889,7 +890,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(path),
-        info(4, "regular", modifiedAt, 0o100444),
+        info(4, "regular", modifiedAt, 0o100644),
       );
 
       assert.deepStrictEqual(await FileSystem.readFile(path), error("eio"));
@@ -977,7 +978,7 @@ describe("FileSystem", () => {
 
       assert.deepStrictEqual(
         await FileSystem.info(path),
-        info(0, "directory", 0, 0o40555),
+        info(0, "directory", 0, 0o40755),
       );
 
       assert.deepStrictEqual(
@@ -2002,6 +2003,8 @@ describe("FileSystem", () => {
 
         assert.deepStrictEqual(Type.tupleGet(info, 3), Type.atom("read_write"));
         assert.deepStrictEqual(Type.tupleGet(info, 7), Type.integer(mode));
+        assert.deepStrictEqual(Type.tupleGet(info, 12), Type.integer(1000));
+        assert.deepStrictEqual(Type.tupleGet(info, 13), Type.integer(1000));
       });
     }
 
