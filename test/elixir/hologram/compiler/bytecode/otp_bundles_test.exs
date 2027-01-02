@@ -265,8 +265,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     refute {:global, :handle_call, 3} in reached_mfas
   end
 
-  # The unit tests of the port stub logger:log/3, so they don't show whether it's reached. From
-  # register_name/2 it's also reached through the default resolver.
+  # The unit tests of the port stub hologram_logger:log_apart/3, so they don't show whether the logger is
+  # reached. From register_name/2 it's also reached through the default resolver.
   test "the logger is reached from the port that registers a global name" do
     assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
   end
@@ -284,6 +284,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:hologram_logger, :format, 2},
       {:hologram_logger, :format_terminate, 3},
       {:hologram_logger, :log, 2},
+      {:hologram_logger, :log_allowed, 3},
       {:hologram_logger, :print, 2},
       {:hologram_logger, :process_level, 2},
       {:hologram_logger, :translate, 2},

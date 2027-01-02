@@ -4,6 +4,7 @@ import Erlang_Lists from "./lists.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
+import WaitingCall from "../erts/waiting_call.mjs";
 
 // IMPORTANT!
 // If the given ported Erlang function calls other Erlang functions, then list such dependencies in the "Deps" comment (see :erlang./=/2 for an example).
@@ -126,8 +127,15 @@ const Erlang_Global = {
   // End re_register_name/3
   // Deps: [:global._check_args/4]
 
+  // A process that has a name already gets no second one, and that's logged. On the BEAM a process of the
+  // global_name_server logs it, and the name is refused once it has. Here a process started for it does
+  // (see lib/hologram/logger.ex), so a log handler of the app's own can wait.
+  //
+  // The scheduler's entry block of this function gives it one more argument, canWait. When it's true, it
+  // returns a WaitingCall (erts/waiting_call.mjs) in place of the result when it logs. Without it, it
+  // doesn't wait until the message is logged.
   // Start register_name/3
-  "register_name/3": (name, pid, resolver) => {
+  "register_name/3": (name, pid, resolver, canWait) => {
     Erlang_Global["_check_args/4"]("register_name", name, pid, resolver);
 
     if (ERTS.globalNames.lookup(name) !== null) {
@@ -148,13 +156,31 @@ const Erlang_Global = {
         Interpreter.isStrictlyEqual(action, Type.atom("allow"));
 
       if (!isAllowed) {
-        Interpreter.moduleProxy(Type.atom("logger"))["log/3"](
+        const logArgs = [
           Type.atom("error"),
           Type.charlist("global: ~w registered under several names: ~tw\n"),
           Type.list([pid, Type.list([name, ...otherNames])]),
+        ];
+
+        const refuse = () => Type.atom("no");
+
+        if (canWait) {
+          return new WaitingCall(
+            (scheduler) =>
+              scheduler.apply(
+                Type.atom("hologram_logger"),
+                Type.atom("log_apart"),
+                Type.list(logArgs),
+              ),
+            refuse,
+          );
+        }
+
+        Interpreter.moduleProxy(Type.atom("hologram_logger"))["log_apart/3"](
+          ...logArgs,
         );
 
-        return Type.atom("no");
+        return refuse();
       }
     }
 
@@ -163,7 +189,7 @@ const Erlang_Global = {
     return Type.atom("yes");
   },
   // End register_name/3
-  // Deps: [:global._check_args/4, :logger.log/3]
+  // Deps: [:global._check_args/4, :hologram_logger.log_apart/3]
 
   // Undocumented in OTP, for the processes of a C node. Unlike register_name/3, it takes any resolver
   // and gives a process a second name without an error. On the BEAM the global_name_server process

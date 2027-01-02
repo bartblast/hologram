@@ -26,8 +26,8 @@ defmodule Hologram.Compiler.PausableFunctions do
 
   Any other function that isn't compiled counts as plain, unless it's:
 
-    1. one of the hand ports listed as calling callbacks (see
-       `Hologram.Compiler.CallGraph.pausable_ported_erlang_mfas/0`), since a callback can pause,
+    1. one of the hand ports listed as calling callbacks, which can pause, or as waiting for a
+       process (see `Hologram.Compiler.CallGraph.pausable_ported_erlang_mfas/0`),
     2. one of the hand ports that wait for a promise (see
        `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`),
     3. a function of an Elixir-named module: it's hand-ported, one the compiler can't compile, or

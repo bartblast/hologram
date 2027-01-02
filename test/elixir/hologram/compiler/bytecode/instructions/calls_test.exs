@@ -1699,6 +1699,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {{ErlangError, :normalize, 2}, "normalizeError"},
             {{:error_handler, :undefined_function, 3}, "undefinedFunction"},
             {{:error_handler, :undefined_lambda, 3}, "undefinedLambda"},
+            {{:global, :register_name, 3}, "registerGlobalName"},
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
             {{IO, :inspect, 3}, "inspect3"},
@@ -1738,6 +1739,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {{:error_handler, :undefined_function, 3}, "undefinedFunction"},
             {{:error_handler, :undefined_lambda, 3}, "undefinedLambda"},
             {{:file, :format_error, 1}, "formatFileError"},
+            {{:global, :register_name, 3}, "registerGlobalName"},
             {{ErlangError, :normalize, 2}, "normalizeError"},
             {{IO, :inspect, 1}, "inspect1"},
             {{IO, :inspect, 2}, "inspect2"},
@@ -1761,6 +1763,35 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         assert js =~ "#{args_js}$.dropFrame(); return $.#{block};\n"
         refute js =~ "setFrameLocation"
         refute js =~ "S.push"
+      end
+    end
+
+    test "a local call of a hand port with a scheduler's block enters the block" do
+      port = {:global, :register_name, 3}
+
+      for {instruction, expected} <- [
+            {{:call, 3, port}, "S.push(p, 3); return $.registerGlobalName;"},
+            {{:call_only, 3, port}, "$.dropFrame(); return $.registerGlobalName;"},
+            {{:call_last, 3, port, 0}, "$.dropFrame(); return $.registerGlobalName;"}
+          ],
+          {pausable?, pausable_mfas} <- [{true, [{:global, :f, 3}]}, {false, []}],
+          {skip?, skip} <- [{true, [{:register_name, 3}]}, {false, []}] do
+        js =
+          :global
+          |> beam_file([
+            function(:f, 3, 2, [instruction, :return]),
+            function(:register_name, 3, 4, [:return])
+          ])
+          |> Bytecode.compile(
+            @families,
+            pausable_mfas: MapSet.new(pausable_mfas),
+            skip: MapSet.new(skip)
+          )
+
+        assert {instruction, pausable?, skip?, js =~ expected} ==
+                 {instruction, pausable?, skip?, pausable? and skip?}
+
+        assert js =~ "registerGlobalName" == (pausable? and skip?)
       end
     end
 
@@ -1810,6 +1841,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 3, {:extfunc, :error_handler, :undefined_lambda, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},
             {:call_ext_only, 1, {:extfunc, :file, :format_error, 1}},
+            {:call_ext, 3, {:extfunc, :global, :register_name, 3}},
+            {:call_ext_only, 3, {:extfunc, :global, :register_name, 3}},
             {:apply, 1},
             {:apply_last, 1, 0},
             {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},

@@ -421,7 +421,9 @@ defmodule Hologram.Compiler.CallGraph do
   # listed on the functions that call the servers. Naming one isn't enough, as for the
   # other servers started that way (see Hologram.Compiler.Bytecode.OnDemandServers), since
   # elixir_config is also the key of the settings other functions read without it, and
-  # logger is also the name of OTP's module, its table and an app's env.
+  # logger is also the name of OTP's module, its table and an app's env. So is the one of
+  # hologram_log_events, the process that runs an app's log handlers for the code that
+  # can't wait, on the function that sends it the events.
   @otp_server_edges [
     {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
     {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
@@ -480,11 +482,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :start_erl_signal_server, 0}, {:gen_event, :init_it, 6}},
     {{:hologram_kernel, :start_global_name_server, 0}, {:hologram_global_name_server, :run, 0}},
     {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
+    {{:hologram_kernel, :start_log_events, 0}, {:hologram_logger, :run_events, 0}},
     {{:hologram_kernel, :start_logger, 0}, {:gen_server, :enter_loop, 4}},
     {{:hologram_kernel, :start_logger, 0}, {:logger_server, :handle_call, 3}},
     {{:hologram_kernel, :start_logger, 0}, {:logger_server, :handle_cast, 2}},
     {{:hologram_kernel, :start_logger, 0}, {:logger_server, :handle_info, 2}},
     {{:hologram_kernel, :start_logger, 0}, {:logger_server, :terminate, 2}},
+    {{:hologram_logger, :log_elsewhere, 3}, {:hologram_kernel, :start_log_events, 0}},
     {{:logger_server, :call, 1}, {:hologram_kernel, :start_logger, 0}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
     {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
@@ -1066,7 +1070,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:global, :del_lock, 2}, {:global, :_for_client_node, 4}},
     {{:global, :re_register_name, 3}, {:global, :_check_args, 4}},
     {{:global, :register_name, 3}, {:global, :_check_args, 4}},
-    {{:global, :register_name, 3}, {:logger, :log, 3}},
+    {{:global, :register_name, 3}, {:hologram_logger, :log_apart, 3}},
     {{:global, :set_lock_on_nodes, 2}, {:global, :_for_client_node, 4}},
     {{:global, :set_lock_on_nodes, 2}, {:lists, :member, 2}},
     {{:hologram_logger, :_format_terminate, 4}, {:hologram_logger, :_format_terminate_client, 2}},
@@ -1152,8 +1156,9 @@ defmodule Hologram.Compiler.CallGraph do
                        do: {{:io, function, arity}, {:erl_stdlib_errors, :_check_io_format, 3}}
 
   # Ported Erlang functions that call callbacks, so a function that calls one can pause: a callback
-  # can wait for a message. All but :erlang.apply/2 have a block in the scheduler, which lets the
-  # callback wait in pausable code (see Hologram.Compiler.Bytecode.Instructions.Calls).
+  # can wait for a message. :global.register_name/3 calls none, but waits for a process that logs. All
+  # but :erlang.apply/2 have a block in the scheduler, which lets them wait in pausable code (see
+  # Hologram.Compiler.Bytecode.Instructions.Calls).
   @pausable_ported_erlang_mfas [
     # Stays a port for the bundle size.
     {:elixir_erl_pass, :no_parens_remote, 2},
@@ -1161,7 +1166,8 @@ defmodule Hologram.Compiler.CallGraph do
     {:erlang, :apply, 2},
     {:error_handler, :undefined_function, 3},
     {:error_handler, :undefined_lambda, 3},
-    {:file, :format_error, 1}
+    {:file, :format_error, 1},
+    {:global, :register_name, 3}
   ]
 
   # See otp_vertex/1, server_vertex/1, log_handler_vertex/1 and log_formatter_vertex/1.

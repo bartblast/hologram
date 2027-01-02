@@ -2153,7 +2153,9 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:hologram_kernel, :start_global_name_server, 0},
          {:hologram_global_name_server, :run, 0}},
         {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_log_events, 0}, {:hologram_logger, :run_events, 0}},
         {{:hologram_kernel, :start_logger, 0}, {:gen_server, :enter_loop, 4}},
+        {{:hologram_logger, :log_elsewhere, 3}, {:hologram_kernel, :start_log_events, 0}},
         {{:logger_server, :call, 1}, {:hologram_kernel, :start_logger, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
@@ -2269,6 +2271,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                :gen_server,
                :gen_statem,
                :hologram_kernel,
+               :hologram_logger,
                :io,
                :logger_server,
                :net_kernel,
@@ -9239,6 +9242,35 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "includes the process that logs for code that can't wait only when the page can add a log handler or filter",
+         %{ir_plt: ir_plt} do
+      process_mfas = [
+        {:hologram_kernel, :start_log_events, 0},
+        {:hologram_logger, :log_elsewhere, 3},
+        {:hologram_logger, :log_with_app_settings, 3},
+        {:hologram_logger, :run_events, 0}
+      ]
+
+      list_process = fn mfas ->
+        result = otp_page_mfas([{:logger, :error, 1} | mfas], ir_plt)
+        assert {:hologram_logger, :log_allowed, 3} in result
+
+        Enum.filter(process_mfas, &(&1 in result))
+      end
+
+      for mfas <- [[], [{:gen_server, :start, 3}], [{:logger, :set_module_level, 2}]] do
+        assert {mfas, list_process.(mfas)} == {mfas, []}
+      end
+
+      for mfa <- [
+            {:logger, :add_handler, 3},
+            {:logger, :add_primary_filter, 2},
+            {:logger, :set_handler_config, 3}
+          ] do
+        assert {mfa, list_process.([mfa])} == {mfa, process_mfas}
+      end
+    end
+
     test "includes Logger's translator only when the page can change a log handler, a translator or the filters",
          %{ir_plt: ir_plt} do
       translator_mfas = [{Logger.Translator, :translate, 4}, {Logger.Utils, :translator, 2}]
@@ -12086,7 +12118,8 @@ defmodule Hologram.Compiler.CallGraphTest do
              {:erlang, :apply, 2},
              {:error_handler, :undefined_function, 3},
              {:error_handler, :undefined_lambda, 3},
-             {:file, :format_error, 1}
+             {:file, :format_error, 1},
+             {:global, :register_name, 3}
            ]
   end
 

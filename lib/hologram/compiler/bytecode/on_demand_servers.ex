@@ -7,7 +7,8 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServers do
   #
   # elixir_config and logger aren't among them, since code also names them to read settings without the
   # server. The call graph has edges from the functions that call them instead (see
-  # Hologram.Compiler.CallGraph).
+  # Hologram.Compiler.CallGraph). hologram_log_events isn't either: only :hologram_logger names it, in
+  # a function that most pages never run, and the call graph has an edge from that one.
 
   alias Hologram.Compiler.Bytecode.Atoms
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -20,8 +21,8 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServers do
 
   @doc """
   Returns the function that starts the server with the given name on the client, or nil when naming
-  it isn't enough to need one: the client starts no such server on demand, or it's elixir_config or
-  logger.
+  it isn't enough to need one: the client starts no such server on demand, or it's elixir_config,
+  hologram_log_events or logger.
   """
   @spec starter(atom) :: mfa | nil
   def starter(name), do: @starters[name]

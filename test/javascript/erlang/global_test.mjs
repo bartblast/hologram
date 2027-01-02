@@ -15,11 +15,13 @@ import {
 } from "../support/helpers.mjs";
 
 import Erlang_Global from "../../../assets/js/erlang/global.mjs";
+import Erlang_Hologram_Logger from "../../../assets/js/erlang/hologram_logger.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
+import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
 
 defineRuntimeGlobals();
 
@@ -203,7 +205,7 @@ function spawnWaiting() {
 // Always update both together.
 
 describe("Erlang_Global", () => {
-  let deadPid, log, originalLogger, pid1, pid2;
+  let deadPid, log, originalLogApart, pid1, pid2;
 
   beforeEach(() => {
     Scheduler.reset();
@@ -215,12 +217,17 @@ describe("Erlang_Global", () => {
 
     // The unit tests have no compiled logger.
     log = sinon.spy(() => ok);
-    originalLogger = globalThis.Erlang_Logger;
-    globalThis.Erlang_Logger = {"log/3": log};
+    originalLogApart = Erlang_Hologram_Logger["log_apart/3"];
+    Erlang_Hologram_Logger["log_apart/3"] = log;
   });
 
   afterEach(() => {
-    globalThis.Erlang_Logger = originalLogger;
+    if (originalLogApart === undefined) {
+      delete Erlang_Hologram_Logger["log_apart/3"];
+    } else {
+      Erlang_Hologram_Logger["log_apart/3"] = originalLogApart;
+    }
+
     ERTS.applicationEnv.clear();
 
     Scheduler.reset();
@@ -488,6 +495,40 @@ describe("Erlang_Global", () => {
         Type.charlist("global: ~w registered under several names: ~tw\n"),
         Type.list([pid1, Type.list([name3, name1, name2])]),
       );
+    });
+
+    // Client-only, so it has no Elixir consistency test.
+    it("refuses a second name with a WaitingCall that logs, when it can wait", () => {
+      register_name(name1, pid1, resolver);
+
+      const waitingCall = register_name(name2, pid1, resolver, true);
+
+      assert.instanceOf(waitingCall, WaitingCall);
+      sinon.assert.notCalled(log);
+
+      const scheduler = {apply: sinon.stub().returns("my_entry")};
+
+      assert.strictEqual(waitingCall.enter(scheduler), "my_entry");
+
+      sinon.assert.calledOnceWithExactly(
+        scheduler.apply,
+        Type.atom("hologram_logger"),
+        Type.atom("log_apart"),
+        Type.list([
+          Type.atom("error"),
+          Type.charlist("global: ~w registered under several names: ~tw\n"),
+          Type.list([pid1, Type.list([name2, name1])]),
+        ]),
+      );
+
+      assertBoxedStrictEqual(waitingCall.finish(ok), no);
+      assertBoxedStrictEqual(whereis_name(name2), undefinedAtom);
+    });
+
+    // Client-only, so it has no Elixir consistency test.
+    it("gives its plain result when it can wait but doesn't log", () => {
+      assertBoxedStrictEqual(register_name(name1, pid1, resolver, true), yes);
+      assertBoxedStrictEqual(register_name(name1, pid2, resolver, true), no);
     });
 
     it("gives a process a second name when global_multi_name_action is allow", () => {

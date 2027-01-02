@@ -88,7 +88,8 @@ defmodule Hologram.Compiler.Bytecode do
   `ErlangError.normalize/2`, which waits when the given escape function or the formatter named by an
   `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A call to
   `Module.ParallelChecker.verify/1`, which waits when the evaluated code it runs waits, enters
-  `$.verifyModules`. A call to a hand port that waits for a promise (see
+  `$.verifyModules`. A call to `:global.register_name/3`, which waits for the process that logs why it
+  refused the name, enters `$.registerGlobalName`. A call to a hand port that waits for a promise (see
   `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a function of the
   set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to any other
   function is the same JS call as in a plain function.

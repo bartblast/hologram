@@ -748,6 +748,64 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       assert beam_file(binary) == BeamFile.read(binary)
     end
+
+    test "gives :logger the client's function that runs the filters and the handlers" do
+      binary =
+        :logger
+        |> beam_path()
+        |> File.read!()
+
+      original = BeamFile.read(binary)
+      result = beam_file(binary)
+
+      server_mfa = {:logger_backend, :log_allowed, 3}
+      client_mfa = {:hologram_logger, :log_allowed, 3}
+
+      callees = fn beam_file ->
+        for function <- beam_file.functions,
+            instruction <- function.body,
+            is_tuple(instruction),
+            {:extfunc, module, name, arity} <- Tuple.to_list(instruction),
+            do: {module, name, arity}
+      end
+
+      original_callees = callees.(original)
+      replace = fn mfa -> if mfa == server_mfa, do: client_mfa, else: mfa end
+
+      assert server_mfa in original_callees
+      assert server_mfa in original.imports
+
+      assert callees.(result) == Enum.map(original_callees, replace)
+      assert result.imports == Enum.map(original.imports, replace)
+      assert %{result | functions: original.functions, imports: original.imports} == original
+    end
+
+    test "raises for a :logger that runs the handlers in another way" do
+      remote_call = fn name, arity ->
+        {:call, 1, {:remote, 1, {:atom, 1, :logger_backend}, {:atom, 1, name}},
+         List.duplicate({:atom, 1, :my_arg}, arity)}
+      end
+
+      bodies = [
+        [{:atom, 1, :ok}],
+        [remote_call.(:log_allowed, 4)],
+        [remote_call.(:log_allowed, 3), remote_call.(:call_handlers, 3)]
+      ]
+
+      for body <- bodies do
+        # Only compiled, never loaded.
+        {:ok, :logger, binary} =
+          :compile.forms([
+            {:attribute, 1, :module, :logger},
+            {:attribute, 1, :export, [f: 0]},
+            {:function, 1, :f, 0, [{:clause, 1, [], [], body}]}
+          ])
+
+        assert_error Hologram.CompileError,
+                     ":logger doesn't run the log handlers with :logger_backend.log_allowed/3 alone, which Hologram has to replace, so this version of Erlang/OTP isn't supported.",
+                     fn -> beam_file(binary) end
+      end
+    end
   end
 
   describe "beam_path/1" do

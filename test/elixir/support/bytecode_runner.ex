@@ -769,6 +769,18 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the decoded BEAM file of the given binary. The one of `:logger` has its calls of the handlers
+  changed, as a build does it (see `Hologram.Compiler.CompiledErlang.beam_file/2`).
+  """
+  @spec read_beam(binary) :: BeamFile.t()
+  def read_beam(binary) do
+    case BeamFile.read(binary) do
+      %BeamFile{module: :logger} -> CompiledErlang.beam_file(binary)
+      beam_file -> beam_file
+    end
+  end
+
+  @doc """
   Returns the options that make `run_js/4` run the given OTP modules compiled from their BEAM files,
   with their hand ports, as in a build with pausable execution on, which compiles
   `io:execute_request/3` instead of using its port.
@@ -869,7 +881,7 @@ defmodule Hologram.Test.BytecodeRunner do
   # The {define, onLoad} object of the code table's compileModule(). The on_load instruction starts the
   # function that the BEAM runs when it loads the module, and does nothing itself.
   defp loadable_module_js(binary, opts) do
-    read_beam_file = BeamFile.read(binary)
+    read_beam_file = read_beam(binary)
     on_load = Enum.find(read_beam_file.functions, &(:on_load in &1.body))
     functions = Enum.map(read_beam_file.functions, &%{&1 | body: List.delete(&1.body, :on_load)})
 
@@ -1395,7 +1407,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp beam_file(%BeamFile{} = beam_file), do: beam_file
 
-  defp beam_file(binary) when is_binary(binary), do: BeamFile.read(binary)
+  defp beam_file(binary) when is_binary(binary), do: read_beam(binary)
 
   # The JS of each module with short names, and the names of all of them.
   defp extract_shared_names(modules_js) do

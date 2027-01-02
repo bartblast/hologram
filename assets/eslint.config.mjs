@@ -54,6 +54,7 @@ export default [
         Erlang_Error_Handler: "readonly",
         Erlang_Erts_Internal: "readonly",
         Erlang_File: "readonly",
+        Erlang_Global: "readonly",
         Erlang_Lists: "readonly",
         Erlang_Maps: "readonly",
         Erlang_Math: "readonly",

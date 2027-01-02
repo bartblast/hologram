@@ -98,8 +98,11 @@ defmodule Hologram.Compiler.FixedOptions do
     # never fail (see lib/hologram/logger.ex), and only the guarded functions, which the setters of
     # :logger call, can add others. Setting a module's level can't. The debug message about the failure
     # isn't gated, since the client's own handler logs its formatter's errors with the same function.
+    # The handler and the filters a page starts with don't wait on their own either, so only a page that
+    # can add others needs the process that runs them for the code that can't wait.
     logger_settings: %{
       gated: [
+        {{:hologram_logger, :log_allowed, 3}, {:hologram_logger, :log_with_app_settings, 3}},
         {{:logger_backend, :call_handlers, 3}, {:logger, :internal_log, 2}},
         {{:logger_backend, :call_handlers, 3}, {:logger, :remove_handler, 1}},
         {{:logger_backend, :handle_filter_failed, 4}, {:logger, :internal_log, 2}},

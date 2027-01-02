@@ -510,7 +510,7 @@ defmodule Hologram.Test.Differential do
     module = BytecodeRunner.load_beam(binary)
     # The BEAM runs the calls too, so a module given as a binary has to be loaded for it as well.
     Enum.each(opts[:other_modules], &BytecodeRunner.load_beam/1)
-    beam_file = BeamFile.read(binary)
+    beam_file = BytecodeRunner.read_beam(binary)
     validate_only!(opts[:only], beam_file)
     validate_args!(opts[:args], beam_file)
     only = only_filter(opts[:only])
@@ -804,7 +804,7 @@ defmodule Hologram.Test.Differential do
     {beam_files, removed_exports} =
       binaries
       |> Enum.map(fn binary ->
-        beam_file = BeamFile.read(binary)
+        beam_file = BytecodeRunner.read_beam(binary)
         {kept_beam_file, _skipped} = compilable(beam_file, families, ported)
 
         {kept_beam_file, removed_exports(beam_file, kept_beam_file)}

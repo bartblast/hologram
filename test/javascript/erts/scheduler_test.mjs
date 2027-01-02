@@ -26,6 +26,7 @@ import * as Elixir_IO from "../../../assets/js/elixir/io.mjs";
 import * as Elixir_Macro from "../../../assets/js/elixir/macro.mjs";
 import * as Elixir_Module_ParallelChecker from "../../../assets/js/elixir/module/parallel_checker.mjs";
 import * as Elixir_Task from "../../../assets/js/elixir/task.mjs";
+import Erlang_Global from "../../../assets/js/erlang/global.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import GlobalNames from "../../../assets/js/erts/global_names.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -4169,10 +4170,11 @@ describe("Scheduler", () => {
     });
   });
 
-  for (const [nameText, trapsExits] of [
+  for (const [nameText, trapsExits, startName = `start_${nameText}`] of [
     ["elixir_config", false],
     ["erl_signal_server", true],
     ["global_name_server", true],
+    ["hologram_log_events", true, "start_log_events"],
     ["kernel_sup", true],
     ["logger", true],
   ]) {
@@ -4186,7 +4188,7 @@ describe("Scheduler", () => {
       function defineKernel() {
         Interpreter.definePausableFunction(
           "hologram_kernel",
-          `start_${nameText}`,
+          startName,
           0,
           () => {
             startArgs.push([...x]);
@@ -4272,7 +4274,7 @@ describe("Scheduler", () => {
 
         Interpreter.definePausableFunction(
           "hologram_kernel",
-          `start_${nameText}`,
+          startName,
           0,
           () => {
             child = Scheduler.spawn(identity, []);
@@ -4373,6 +4375,7 @@ describe("Scheduler", () => {
       "elixir_config",
       "erl_signal_server",
       "global_name_server",
+      "hologram_log_events",
       "kernel_sup",
       "logger",
     ];
@@ -4380,7 +4383,7 @@ describe("Scheduler", () => {
     for (const nameText of names) {
       Interpreter.definePausableFunction(
         "hologram_kernel",
-        `start_${nameText}`,
+        `start_${nameText.replace("hologram_", "")}`,
         0,
         pauser,
       );
@@ -5761,9 +5764,17 @@ describe("Scheduler", () => {
         [term],
         "Module.ParallelChecker.verify/1",
       ],
+      [
+        "registerGlobalName",
+        "global",
+        "register_name",
+        [term, term, term],
+        "global.register_name/3",
+      ],
     ];
 
     const ports = {
+      Erlang_Global,
       Elixir_ErlangError,
       Elixir_IO,
       Elixir_Macro,
@@ -5836,16 +5847,17 @@ describe("Scheduler", () => {
       waitFrame,
     ] of blocks) {
       const key = `${functionName}/${args.length}`;
+      const moduleAtom =
+        moduleName === "global"
+          ? Type.atom(moduleName)
+          : Type.alias(moduleName);
       const stubPort = () =>
-        sinon.stub(
-          globalThis[`Elixir_${moduleName.replaceAll(".", "_")}`],
-          key,
-        );
+        sinon.stub(globalThis[Interpreter.moduleJsName(moduleAtom)], key);
 
       it(`${blockName} is the entry block of ${moduleName}.${key}`, () => {
         assert.strictEqual(
           Scheduler.applyEntry(
-            Type.alias(moduleName),
+            moduleAtom,
             Type.atom(functionName),
             Type.list(args),
           ),
@@ -13158,6 +13170,40 @@ describe("Scheduler", () => {
       await waitUntil(() => log.length > 2);
 
       assert.deepStrictEqual(log, ["a", "b", "c"]);
+    });
+  });
+
+  describe("canWait()", () => {
+    const canWait = () => Type.boolean(Scheduler.canWait());
+
+    it("is false in the page's own process", () => {
+      assert.isFalse(Scheduler.canWait());
+    });
+
+    it("is true in a spawned process, and false in a call from JS there", () => {
+      const results = Scheduler.start(
+        pausable(() => {
+          const block = () => {
+            x[0] = canWait();
+            return state.stack.pop();
+          };
+
+          x[0] = Type.list([
+            canWait(),
+            Scheduler.callEntry(block, []),
+            canWait(),
+          ]);
+          return state.stack.pop();
+        }),
+        [],
+      );
+
+      assert.deepStrictEqual(
+        results,
+        Type.list([true, false, true].map(Type.boolean)),
+      );
+
+      assert.isFalse(Scheduler.canWait());
     });
   });
 

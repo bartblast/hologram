@@ -103,10 +103,11 @@ import WaitingCall from "./waiting_call.mjs";
 //    one for its message function too. Macro.inspect_atom/3 can wait for the escape function it's
 //    given, and ErlangError.normalize/2 for the formatter that an error_info names.
 //    Module.ParallelChecker.verify/1 can wait for the function it's given, which runs evaluated code.
+//    global:register_name/3 can wait for the process that logs why it refused the name.
 //    The entry blocks of these, Scheduler.inspect1, inspect2, inspect3, warn1, warn2, warnOnce,
-//    inspectAtom, normalizeError and verifyModules, run the port itself, with one more argument that
-//    tells it whether it can wait. The port then returns its result, or a WaitingCall
-//    (erts/waiting_call.mjs) with the call to wait for, which the block makes as a block.
+//    inspectAtom, normalizeError, verifyModules and registerGlobalName, run the port itself, with one
+//    more argument that tells it whether it can wait. The port then returns its result, or a
+//    WaitingCall (erts/waiting_call.mjs) with the call to wait for, which the block makes as a block.
 //    All of these are used like the ones in 10, but on the BEAM they aren't implemented in C, so a tail
 //    call of one drops the caller's frame first, as in 8.
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
@@ -274,17 +275,18 @@ import WaitingCall from "./waiting_call.mjs";
 // a message. The sender of a message timer's message is the root process here, and so is the one of a
 // request that comes from another slot.
 //
-// Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
-// for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
-// page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
-// of them starts it. When it ends, the next ask starts a new one. For kernel_sup, erl_signal_server,
-// global_name_server and logger that's because the BEAM stops the whole node then, which a page can't
-// do. For elixir_config it's because its supervisor on the BEAM starts a new one. While a server
-// lives without its name, nothing starts another. Its group leader is user, whoever asked for it,
-// since on the BEAM its output doesn't go to the asker's group leader either. All of them but
-// elixir_config trap exits from the start, not only once their code sets the flag, since on the BEAM
-// they have set it before any code of the app runs. So an exit signal sent before the first run
-// becomes a message too.
+// Some of OTP's and Elixir's servers and one of Hologram's, the ones in ON_DEMAND_SERVERS, start when
+// something first asks for their name: lookupName() spawns the server, once its code
+// (lib/hologram/kernel.ex) is on the page. Every use of a name but registeredNames() and unregister()
+// goes through lookupName(), so each of them starts it. When it ends, the next ask starts a new one.
+// For kernel_sup, erl_signal_server, global_name_server and logger that's because the BEAM stops the
+// whole node then, which a page can't do. For elixir_config it's because its supervisor on the BEAM
+// starts a new one. hologram_log_events isn't on the BEAM, and the events logged after its end need a
+// new one. While a server lives without its name, nothing starts another. Its group leader is user,
+// whoever asked for it, since on the BEAM its output doesn't go to the asker's group leader either.
+// All of them but elixir_config trap exits from the start, not only once their code sets the flag,
+// since on the BEAM they have set it before any code of the app runs. So an exit signal sent before
+// the first run becomes a message too.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -434,6 +436,7 @@ const ON_DEMAND_SERVERS = new Map([
     "global_name_server",
     {startKey: "start_global_name_server/0", trapExit: true},
   ],
+  ["hologram_log_events", {startKey: "start_log_events/0", trapExit: true}],
   ["kernel_sup", {startKey: "start_kernel_sup/0", trapExit: true}],
   ["logger", {startKey: "start_logger/0", trapExit: true}],
 ]);
@@ -478,6 +481,14 @@ const INSPECT_ATOM_FRAME = {
   ...INSPECT_FRAME,
   module: "Macro",
   function: "inspect_atom",
+};
+
+// The call stack frame of Scheduler.registerGlobalName while it waits.
+const REGISTER_GLOBAL_NAME_FRAME = {
+  ...INSPECT_FRAME,
+  module: "global",
+  moduleIsAtom: true,
+  function: "register_name",
 };
 
 // The call stack frame of Scheduler.verifyModules while its function runs.
@@ -1799,6 +1810,9 @@ function schedulerEntry(moduleText, key) {
     case "file":
       return key === "format_error/1" ? Scheduler.formatFileError : null;
 
+    case "global":
+      return key === "register_name/3" ? Scheduler.registerGlobalName : null;
+
     default:
       return null;
   }
@@ -2553,6 +2567,14 @@ export default class Scheduler {
   // For the code table (see erts/code_table.mjs), which looks for the processes that run old code.
   static processTable = processTable;
 
+  // The entry block of global:register_name/3, which can wait for the process that logs why it refused
+  // the name.
+  static registerGlobalName = waitingPortEntry(
+    () => Erlang_Global["register_name/3"],
+    3,
+    REGISTER_GLOBAL_NAME_FRAME,
+  );
+
   // Gives the marker that a process with the given entry starts with, or undefined for none. The code
   // loader sets it (see CodeLoader.install()), so the runtime, which every page has, holds nothing of the
   // loader. Null on a page without the loader.
@@ -2789,6 +2811,11 @@ export default class Scheduler {
         x.length = 0;
       }
     }
+  }
+
+  // Whether the running code can wait: it runs in a spawned process, and not in a call from JS.
+  static canWait() {
+    return canPause();
   }
 
   // For blocks: ends the block with a call of fun with the args (a JS array of terms). Returns the

@@ -29,8 +29,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # The hand-ported functions that can pause the process, with the names of the scheduler's blocks for
   # them, which pausable code enters instead of calling the ports. The BEAM implements the ones of
-  # erlang in C. The others aren't C functions: they wait for a task or an output device, or call a
-  # function that can wait.
+  # erlang in C. The others aren't C functions: they wait for a task, an output device or a process that
+  # logs, or call a function that can wait.
   @scheduler_blocks %{
     {ErlangError, :normalize, 2} => "normalizeError",
     {IO, :inspect, 1} => "inspect1",
@@ -48,7 +48,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {:erlang, :yield, 0} => "yield",
     {:error_handler, :undefined_function, 3} => "undefinedFunction",
     {:error_handler, :undefined_lambda, 3} => "undefinedLambda",
-    {:file, :format_error, 1} => "formatFileError"
+    {:file, :format_error, 1} => "formatFileError",
+    {:global, :register_name, 3} => "registerGlobalName"
   }
 
   # The BIFs computed in place when both operands are small integers.
@@ -110,9 +111,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       do: jump_call(context, mfa, group[{name, arity}])
 
   def encode({:call, _arity, mfa}, context) do
-    if split?(context, mfa),
-      do: split_call(context, mfa, local_entry(context, mfa)),
-      else: direct_call(context, mfa)
+    cond do
+      local_scheduler_block?(context, mfa) ->
+        split_call(context, mfa, scheduler_entry(context, mfa))
+
+      split?(context, mfa) ->
+        split_call(context, mfa, local_entry(context, mfa))
+
+      true ->
+        direct_call(context, mfa)
+    end
   end
 
   def encode({:call_last, arity, mfa, _dealloc}, context),
@@ -141,9 +149,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   def encode({:call_only, _arity, mfa}, context) do
-    if split?(context, mfa),
-      do: split_tail_call(context, mfa, local_entry(context, mfa)),
-      else: direct_tail_call(context, mfa)
+    cond do
+      local_scheduler_block?(context, mfa) ->
+        split_tail_call(context, mfa, scheduler_entry(context, mfa))
+
+      split?(context, mfa) ->
+        split_tail_call(context, mfa, local_entry(context, mfa))
+
+      true ->
+        direct_tail_call(context, mfa)
+    end
   end
 
   def encode({:call_ext, _arity, {:extfunc, :erlang, :apply, arity}}, context)
@@ -291,6 +306,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode(instruction, context)
       when is_tuple(instruction) and elem(instruction, 0) in @no_ops,
       do: {[], context}
+
+  # Whether a local call in pausable code is one of a hand port with a block, like the one
+  # global:register_name/2 makes of register_name/3. A function in the output is compiled, so it has an
+  # entry of its own.
+  defp local_scheduler_block?(
+         %Context{functions: functions, mode: :pausable},
+         {_module, name, arity} = mfa
+       ),
+       do: is_map_key(@scheduler_blocks, mfa) and not is_map_key(functions, {name, arity})
+
+  defp local_scheduler_block?(_context, _mfa), do: false
 
   # Pausable code enters a function of the pausable set, or a hand port that waits for a promise,
   # through the scheduler loop, and calls any other function directly. The pausable set can hold a

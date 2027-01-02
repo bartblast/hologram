@@ -24,7 +24,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   either, and a call to one raises an error that says so.
 
   The functions are compiled from the module's BEAM with the defaults and the validation options of
-  server-only attributes hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
+  server-only attributes hidden, for a protocol its dispatcher pruned and for `:logger` its calls of
+  the handlers changed (see `beam_file/2`).
   """
 
   alias Hologram.Commons.TaskUtils
@@ -129,6 +130,11 @@ defmodule Hologram.Compiler.CompiledErlang do
   # the VM (see beam_md5/1).
   @term_chunks [~c"Attr", ~c"CInf", ~c"Dbgi"]
 
+  # OTP's function that runs the log's filters and handlers, and the client's one that logger calls
+  # instead (see beam_file/2).
+  @log_allowed_mfa {:logger_backend, :log_allowed, 3}
+  @client_log_allowed_mfa {:hologram_logger, :log_allowed, 3}
+
   # What tells that a BEAM file is still the same one: its ctime, inode, mtime and size, the times in
   # POSIX seconds. Nil when nothing can (see trusted_stamp/2).
   @type beam_stamp :: {integer, non_neg_integer, integer, non_neg_integer} | nil
@@ -203,8 +209,12 @@ defmodule Hologram.Compiler.CompiledErlang do
   them for funs of the server's lambda. The rewritten MD5 changes with the rewritten code, so a fun
   kept from another build never runs other code either.
 
-  Raises `Hologram.CompileError` when the defaults and the validation options can't be hidden or the
-  dispatcher can't be pruned.
+  In the module `:logger`, the calls of `:logger_backend.log_allowed/3`, which runs the filters and the
+  handlers, call `:hologram_logger.log_allowed/3` instead. That one hands the event to another process
+  where the code can't wait.
+
+  Raises `Hologram.CompileError` when the defaults and the validation options can't be hidden, the
+  dispatcher can't be pruned or that function isn't the only one of `:logger_backend` that `:logger` calls.
   """
   @spec beam_file(binary, MapSet.t(String.t())) :: BeamFile.t()
   def beam_file(binary, dropped_impls \\ MapSet.new()) do
@@ -226,7 +236,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
     attributes = ServerOnlyDefaults.hide_attributes(beam_file.info.attributes, binary)
 
-    %{beam_file | info: %{beam_file.info | attributes: attributes}}
+    redirect_log_calls(%{beam_file | info: %{beam_file.info | attributes: attributes}})
   end
 
   @doc """
@@ -824,6 +834,48 @@ defmodule Hologram.Compiler.CompiledErlang do
       {:error, _reason} -> nil
     end
   end
+
+  defp redirect_import(@log_allowed_mfa), do: @client_log_allowed_mfa
+
+  defp redirect_import(mfa), do: mfa
+
+  defp redirect_log_call(instruction)
+       when is_tuple(instruction) and
+              elem(instruction, 0) in [:call_ext, :call_ext_last, :call_ext_only] do
+    case elem(instruction, 2) do
+      {:extfunc, module, name, arity} when {module, name, arity} == @log_allowed_mfa ->
+        put_elem(instruction, 2, Tuple.insert_at(@client_log_allowed_mfa, 0, :extfunc))
+
+      _other_callee ->
+        instruction
+    end
+  end
+
+  defp redirect_log_call(instruction), do: instruction
+
+  # Raises unless log_allowed/3 is all that logger calls in logger_backend, so a new OTP that runs the
+  # handlers another way, even in one place, doesn't go unnoticed: an app's handler that waits would fail
+  # there when the code can't wait.
+  defp redirect_log_calls(%BeamFile{module: :logger} = beam_file) do
+    if Enum.filter(beam_file.imports, &match?({:logger_backend, _name, _arity}, &1)) !=
+         [@log_allowed_mfa] do
+      raise Hologram.CompileError,
+        message:
+          ":logger doesn't run the log handlers with :logger_backend.log_allowed/3 alone, which Hologram " <>
+            "has to replace, so this version of Erlang/OTP isn't supported."
+    end
+
+    functions =
+      Enum.map(beam_file.functions, fn function ->
+        %{function | body: Enum.map(function.body, &redirect_log_call/1)}
+      end)
+
+    imports = Enum.map(beam_file.imports, &redirect_import/1)
+
+    %{beam_file | functions: functions, imports: imports}
+  end
+
+  defp redirect_log_calls(beam_file), do: beam_file
 
   # The functions of the module that only the server can run.
   defp server_only_functions(%BeamFile{} = beam_file) do

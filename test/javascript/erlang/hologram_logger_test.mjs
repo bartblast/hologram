@@ -88,6 +88,34 @@ describe("Erlang_Hologram_Logger", () => {
     });
   });
 
+  describe("can_wait/0", () => {
+    const canWait = Erlang_Hologram_Logger["can_wait/0"];
+
+    let originalScheduler;
+
+    beforeEach(() => {
+      originalScheduler = ERTS.scheduler;
+    });
+
+    afterEach(() => {
+      ERTS.scheduler = originalScheduler;
+    });
+
+    for (const expected of [true, false]) {
+      it(`returns what the scheduler says: ${expected}`, () => {
+        ERTS.scheduler = {canWait: () => expected};
+
+        assert.deepStrictEqual(canWait(), Type.boolean(expected));
+      });
+    }
+
+    it("returns false without the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assertBoxedFalse(canWait());
+    });
+  });
+
   describe("format_terminate/3", () => {
     const formatParts = (
       report,

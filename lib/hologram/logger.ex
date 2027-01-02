@@ -8,10 +8,21 @@ defmodule :hologram_logger do
   # [level] as the only thing before them. The logger table names the functions (see
   # assets/js/erts/ets_tables.mjs).
   #
+  # It also decides where the filters and the handlers run. On the BEAM that's always the process that
+  # logs. On the client some code can't wait for messages, like a template or a command's callback, and a
+  # handler of the app's own can, like by calling a server. So an event logged there goes to the
+  # hologram_log_events process, which the client starts on demand (see :hologram_kernel).
+  #
   # Only the client runs them. The server has the handler and the formatter of Logger.
 
   @behaviour :logger_formatter
   @behaviour :logger_handler
+
+  # The process dictionary's key of the number of the last event hologram_log_events has handled.
+  @handled_event_key :"$hologram_handled_log_event"
+
+  # The process dictionary's key of the number of the last event a process sent to hologram_log_events.
+  @sent_event_key :"$hologram_sent_log_event"
 
   # The labels Logger.Translator translates in a report that isn't just a label and a report. It skips such
   # a report with any other label, except the formats of error_logger (see skipped_report?/1).
@@ -26,6 +37,13 @@ defmodule :hologram_logger do
   """
   @spec can_spawn() :: boolean
   def can_spawn, do: :erlang.nif_error(:client_only)
+
+  @doc """
+  Returns whether the running code can wait for a message: it runs in a spawned process, and no JS that
+  has to have its result at once called it. Implemented in JavaScript.
+  """
+  @spec can_wait() :: boolean
+  def can_wait, do: :erlang.nif_error(:client_only)
 
   @doc """
   Accepts any config, since the formatter reads none.
@@ -73,6 +91,61 @@ defmodule :hologram_logger do
   end
 
   @doc """
+  Runs the filters and the handlers for the event, like `:logger_backend.log_allowed/3`, which it stands
+  in for in the functions of `:logger` (see `Hologram.Compiler.CompiledErlang.beam_file/2`).
+
+  They run in another process when the running code can't wait and one of them could: when the page has
+  other handlers or filters than it starts with. The next events of the same process go there too until
+  that one has handled the earlier ones, so a handler gets the events of a process in order.
+  """
+  @spec log_allowed(:logger.log_event(), :ets.table(), :logger.primary_config()) :: :ok
+  def log_allowed(event, table, config) do
+    if not can_spawn() or starting_settings?(table, config),
+      do: :logger_backend.log_allowed(event, table, config),
+      else: __MODULE__.log_with_app_settings(event, table, config)
+  end
+
+  @doc """
+  Logs the message from a new process, whose group leader is the page's standard output device and which
+  has no metadata, as the BEAM does for a function of a server that logs. Returns once it's logged when
+  the running code can wait. Without processes it logs from the running code.
+  """
+  @spec log_apart(:logger.level(), :io.format(), [term]) :: :ok
+  def log_apart(level, format, args) do
+    cond do
+      not can_spawn() ->
+        :logger.log(level, format, args)
+
+      can_wait() ->
+        {_pid, ref} = spawn_monitor(fn -> log_as_user(level, format, args) end)
+
+        receive do
+          {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+        end
+
+      true ->
+        spawn(fn -> log_as_user(level, format, args) end)
+        :ok
+    end
+  end
+
+  @doc """
+  Runs the filters and the handlers for the event on a page with other ones than it starts with: in the
+  running code when it can wait and the hologram_log_events process has no earlier event of its process
+  left to handle, else in that process.
+
+  Only a page that can add a handler or a filter, or change one, has it (see
+  `Hologram.Compiler.FixedOptions`). `log_allowed/3` calls it with the module's name, since the functions
+  a function calls without one are always compiled along with it.
+  """
+  @spec log_with_app_settings(:logger.log_event(), :ets.table(), :logger.primary_config()) :: :ok
+  def log_with_app_settings(event, table, config) do
+    if can_wait() and not queued_events?(),
+      do: :logger_backend.log_allowed(event, table, config),
+      else: log_elsewhere(event, table, config)
+  end
+
+  @doc """
   Prints the text to the browser console at the given level. Implemented in JavaScript.
   """
   @spec print(:logger.level(), String.t()) :: :ok
@@ -87,6 +160,27 @@ defmodule :hologram_logger do
     Logger.Utils.process_level(event, extra)
   catch
     _kind, _reason -> :ignore
+  end
+
+  @doc """
+  Runs the filters and the handlers for the events that `log_allowed/3` sends to the process, one at a
+  time, in the order they were logged in. Never returns.
+
+  The process is registered as hologram_log_events, and traps exits. Other messages are dropped.
+  """
+  @spec run_events() :: no_return
+  def run_events do
+    receive do
+      {:hologram_log_event, number, event, table, config, process_level} ->
+        set_process_level(process_level)
+        :logger_backend.log_allowed(event, table, config)
+        Process.put(@handled_event_key, number)
+
+      _message ->
+        :ok
+    end
+
+    run_events()
   end
 
   @doc """
@@ -144,10 +238,60 @@ defmodule :hologram_logger do
   @spec translated_cb(map) :: {:io.format(), [term]}
   def translated_cb(%{elixir_translation: translation}), do: {~c"~ts", [translation]}
 
+  # Runs the filters and the handlers in the hologram_log_events process. While the handlers of the app's
+  # own are all that could wait, the message is printed first, in the running code, so it's in the console
+  # when the log call returns, also when a handler is stuck.
+  #
+  # The level set for the running process goes along, since the filter that stops the messages below it
+  # reads it from the dictionary of the process it runs in.
+  defp log_elsewhere(event, table, %{handlers: handlers} = config) do
+    default_config = %{config | handlers: [:default]}
+
+    new_handlers =
+      if :default in handlers and starting_settings?(table, default_config) do
+        :logger_backend.log_allowed(event, table, default_config)
+        List.delete(handlers, :default)
+      else
+        handlers
+      end
+
+    # Later events have higher numbers.
+    number = :erlang.unique_integer([:monotonic])
+
+    message =
+      {:hologram_log_event, number, event, table, %{config | handlers: new_handlers},
+       Logger.get_process_level(self())}
+
+    send(:hologram_log_events, message)
+    Process.put(@sent_event_key, number)
+
+    :ok
+  end
+
+  defp log_as_user(level, format, args) do
+    Process.group_leader(self(), Process.whereis(:user))
+    :logger.log(level, format, args)
+  end
+
   # Logger.Utils gives a translator a report that has only a label and a report split in two.
   defp message_report({:logger, report}), do: report
 
   defp message_report({label, report}), do: %{label: label, report: report}
+
+  # Whether hologram_log_events still has to handle an event the running process sent it. One that started
+  # anew has handled none, so it counts as having the event until it has handled the next one.
+  defp queued_events? do
+    with sent when sent != nil <- Process.get(@sent_event_key),
+         pid when pid != nil <- Process.whereis(:hologram_log_events),
+         {_item, handled} when not is_integer(handled) or handled < sent <-
+           :erlang.process_info(pid, {:dictionary, @handled_event_key}) do
+      true
+    else
+      _none_queued ->
+        Process.delete(@sent_event_key)
+        false
+    end
+  end
 
   # Mirrors registered_name/1 of Logger.Translator. A task keeps its name with its other values.
   defp registered_name(%{label: {Task.Supervisor, _type}, report: report}),
@@ -203,6 +347,33 @@ defmodule :hologram_logger do
   defp skipped_report?(%{msg: {:report, %{label: label}}}), do: label not in @translated_labels
 
   defp skipped_report?(_event), do: false
+
+  defp set_process_level(nil), do: Logger.delete_process_level(self())
+
+  defp set_process_level(level), do: Logger.put_process_level(self(), level)
+
+  # Whether all the filters and handlers are ones a page starts with (see assets/js/erts/ets_tables.mjs),
+  # which don't wait on their own. Some of them can be removed, and the default handler's formatter can
+  # have another config, since a page without log_with_app_settings/3 can do that too. The handler's level
+  # doesn't matter, as it can't make it wait.
+  defp starting_settings?(table, %{filters: filters, handlers: handlers}) do
+    starting_filters = [
+      logger_translator:
+        {&__MODULE__.translate/2,
+         %{otp: true, sasl: false, translators: [{Logger.Translator, :translate}]}},
+      logger_process_level: {&__MODULE__.process_level/2, []}
+    ]
+
+    filters -- starting_filters == [] and
+      (handlers == [] or (handlers == [:default] and starting_handler?(table)))
+  end
+
+  defp starting_handler?(table) do
+    match?(
+      {:ok, %{filters: [], formatter: {__MODULE__, _config}, module: __MODULE__}},
+      :logger_config.get(table, :default)
+    )
+  end
 
   # The server turns the text into a binary outside of the code that catches the formatter's errors,
   # and gives one that isn't valid chardata another message.

@@ -8,8 +8,8 @@ defmodule :hologram_kernel do
   # in its mailbox (see Scheduler.lookupName()). That's why none is started with a function like
   # :supervisor.start_link/3, which registers the name itself and fails when the name is taken. Each
   # server has its own start function, so a page ships only the ones it can reach (see
-  # Hologram.Compiler.Bytecode.OnDemandServers and, for elixir_config and logger,
-  # Hologram.Compiler.CallGraph).
+  # Hologram.Compiler.Bytecode.OnDemandServers and, for elixir_config, hologram_log_events and
+  # logger, Hologram.Compiler.CallGraph).
   #
   # kernel_sup is OTP's top supervisor of the kernel application. erl_signal_server is the event
   # manager that tells its handlers about Unix signals. It has none at first, not even OTP's
@@ -22,6 +22,8 @@ defmodule :hologram_kernel do
   # that trap signals. Elixir runs it under a supervisor of its own, the client without one.
   # logger is OTP's server that changes the settings of the log. Logging reads them from a table without
   # it. On the BEAM it starts with the node, under no supervisor.
+  # hologram_log_events isn't on the BEAM. It runs the log's filters and handlers for the events logged
+  # in code that can't wait (see :hologram_logger).
   #
   # Each server is its own parent, as OTP makes a process that is started without a link. A server of
   # OTP's ends when its parent sends it an exit signal, even a normal one, so no process of the page can
@@ -98,6 +100,15 @@ defmodule :hologram_kernel do
   @spec start_kernel_sup() :: no_return
   def start_kernel_sup do
     :proc_lib.init_p(self(), [], :hologram_kernel, :run, [])
+  end
+
+  @doc """
+  The first function of the hologram_log_events process: runs its loop as a process that proc_lib started,
+  with itself as its parent.
+  """
+  @spec start_log_events() :: no_return
+  def start_log_events do
+    :proc_lib.init_p(self(), [], :hologram_logger, :run_events, [])
   end
 
   @doc """

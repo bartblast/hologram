@@ -215,6 +215,50 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
                ~r/^\[error\] global: #PID<[0-9.]+> registered under several names: \[:my_name_2, :my_name_1\]\n\z/
     end
 
+    test "prints the error of a refused name from a process of its own", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_refused_name).
+      -export([f/0, g/0, printed/0, refused/0, rest/0]).
+      printed() -> bytecode_runner_js:printed().
+      refused() -> {global:register_name(my_name_2, self()), length(printed())}.
+      prepare() ->
+        global:register_name(my_name_1, self()),
+        logger:set_process_metadata(\#{domain => [otp, sasl]}),
+        ok = logger:error("not printed").
+      f() ->
+        prepare(),
+        {refused(), process_info(self(), message_queue_len)}.
+      g() ->
+        prepare(),
+        {otp_servers_test_refused_name_js:call(), process_info(self(), message_queue_len)}.
+      rest() -> receive after 50 -> ok end.
+      """
+
+      plain_call_js = """
+      Interpreter.defineErlangFunction("otp_servers_test_refused_name_js", "call", 0, () =>
+        Erlang_Otp_Servers_Test_Refused_Name["refused/0"](),
+      );
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: [], g: [], rest: []], tmp_dir,
+          otp_modules: [:global],
+          setup_js: plain_call_js
+        )
+
+      # The caller waits for the text where it can.
+      assert results == [
+               ok: {{:no, 1}, {:message_queue_len, 0}},
+               ok: {{:no, 1}, {:message_queue_len, 0}},
+               ok: :ok
+             ]
+
+      assert [{:error, text}, {:error, text}] = printed
+      assert text =~ "registered under several names"
+    end
+
     # OTP's own suites, run in test/conformance/otp, cover the rest of what the behaviours do with
     # global names.
     test "reaches processes of OTP's behaviours by their names", %{tmp_dir: tmp_dir} do
@@ -1063,11 +1107,210 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
+  # On the BEAM all code can wait, so the expected results are written out.
+  describe "log events of code that can't wait" do
+    @settings_modules [List, :hologram_kernel, :queue]
+
+    # The plain call runs the exported function with no args from JS, like a template's code. The
+    # handler, the filter and the formatter wait for a message before they answer.
+    @plain_call_js """
+    Interpreter.defineErlangFunction("otp_servers_test_log_events_js", "call", 1, (name) =>
+      Erlang_Otp_Servers_Test_Log_Events[`${name.value}/0`](),
+    );
+    """
+
+    # In both_kinds/0, the process is done with the second event only after the handler returns, so the
+    # test waits before it logs the third.
+    @log_events_source ~S"""
+    -module(otp_servers_test_log_events).
+    -export([both_kinds/0, failing/0, filtered/0, formatted/0, handled/0, in_order/0, only_handler/0, printed/0, process_level/0]).
+    -export([removed_filter/0, removed_handler/0]).
+    -export([log_first_second/0, log_warning_error/0]).
+    -export([filter/2, format/2, log/2]).
+    printed() -> bytecode_runner_js:printed().
+    plain_call(Name) -> otp_servers_test_log_events_js:call(Name).
+    log_first_second() ->
+      Results = [logger:error("first"), logger:error("second")],
+      {Results, printed()}.
+    log_warning_error() -> [logger:warning("warning"), logger:error("error")].
+    wait() ->
+      Parent = self(),
+      Pid = spawn(fun() -> Parent ! {self(), done} end),
+      receive {Pid, done} -> ok end.
+    text({string, Text}) -> Text.
+    log(_Event, #{config := fails}) -> error(my_error);
+    log(#{msg := Msg}, #{config := Parent}) ->
+      wait(),
+      Parent ! {handled, self(), text(Msg)}.
+    filter(#{msg := Msg} = Event, Stopped) ->
+      wait(),
+      case text(Msg) of
+        Stopped -> stop;
+        _ -> Event
+      end.
+    format(#{msg := Msg}, _Config) ->
+      wait(),
+      ["formatted ", text(Msg)].
+    add_handler(Config) -> ok = logger:add_handler(my_handler, otp_servers_test_log_events, #{config => Config}).
+    handled() -> receive {handled, Pid, Text} -> {Pid, Text} after 200 -> nothing end.
+    handled_texts() ->
+      case handled() of
+        nothing -> [];
+        {_Pid, Text} -> [Text | handled_texts()]
+      end.
+    both_kinds() ->
+      add_handler(self()),
+      Plain = plain_call(log_first_second),
+      {Pid1, Text1} = handled(),
+      {Pid2, Text2} = handled(),
+      receive after 1 -> ok end,
+      ok = logger:error("third"),
+      {Pid3, Text3} = handled(),
+      LogEvents = whereis(hologram_log_events),
+      {Plain, {Pid1 =:= LogEvents, Text1}, {Pid2 =:= LogEvents, Text2}, {Pid3 =:= self(), Text3}}.
+    in_order() ->
+      add_handler(self()),
+      plain_call(log_first_second),
+      ok = logger:error("third"),
+      plain_call(log_first_second),
+      handled_texts().
+    plain_call_in_place() ->
+      Plain = plain_call(log_first_second),
+      {Plain, lists:member(hologram_log_events, registered())}.
+    removed_filter() ->
+      ok = logger:remove_primary_filter(logger_process_level),
+      plain_call_in_place().
+    removed_handler() ->
+      ok = logger:remove_handler(default),
+      plain_call_in_place().
+    only_handler() ->
+      add_handler(self()),
+      ok = logger:remove_handler(default),
+      {plain_call(log_first_second), handled_texts()}.
+    failing() ->
+      add_handler(fails),
+      Plain = plain_call(log_first_second),
+      receive after 50 -> ok end,
+      {Plain, logger:get_handler_ids()}.
+    filtered() ->
+      ok = logger:add_primary_filter(my_filter, {fun otp_servers_test_log_events:filter/2, "first"}),
+      add_handler(self()),
+      {plain_call(log_first_second), handled_texts()}.
+    formatted() ->
+      ok = logger:set_handler_config(default, formatter, {otp_servers_test_log_events, #{}}),
+      Plain = plain_call(log_first_second),
+      receive after 50 -> ok end,
+      Plain.
+    process_level() ->
+      add_handler(self()),
+      'Elixir.Logger':put_process_level(self(), error),
+      plain_call(log_warning_error),
+      WithLevel = handled_texts(),
+      'Elixir.Logger':delete_process_level(self()),
+      plain_call(log_warning_error),
+      {WithLevel, handled_texts()}.
+    """
+
+    defp run_log_events(function, tmp_dir) do
+      {[result], printed} =
+        @log_events_source
+        |> compile_erlang()
+        |> run_js_with_console([{function, []}], tmp_dir,
+          otp_modules: @settings_modules,
+          setup_js: @terminal_js <> @plain_call_js
+        )
+
+      {result, printed}
+    end
+
+    test "reach a handler that waits, in order, and the console before the log call returns", %{
+      tmp_dir: tmp_dir
+    } do
+      {result, printed} = run_log_events(:both_kinds, tmp_dir)
+
+      printed_in_call = [error: "[error] first", error: "[error] second"]
+
+      assert result ==
+               {:ok,
+                {{[:ok, :ok], printed_in_call}, {true, ~c"first"}, {true, ~c"second"},
+                 {true, ~c"third"}}}
+
+      assert printed == Enum.concat(printed_in_call, error: "[error] third")
+    end
+
+    test "reach a handler before the later events of the same process, which can wait", %{
+      tmp_dir: tmp_dir
+    } do
+      assert {{:ok, [~c"first", ~c"second", ~c"third", ~c"first", ~c"second"]}, _printed} =
+               run_log_events(:in_order, tmp_dir)
+    end
+
+    # A page that can only remove a handler or a filter doesn't have the process.
+    test "stay where they are on a page that only removed a handler or a filter", %{
+      tmp_dir: tmp_dir
+    } do
+      printed = [error: "[error] first", error: "[error] second"]
+
+      assert run_log_events(:removed_filter, tmp_dir) ==
+               {{:ok, {{[:ok, :ok], printed}, false}}, printed}
+
+      assert run_log_events(:removed_handler, tmp_dir) == {{:ok, {{[:ok, :ok], []}, false}}, []}
+    end
+
+    test "reach a handler of a page without the default one", %{tmp_dir: tmp_dir} do
+      assert run_log_events(:only_handler, tmp_dir) ==
+               {{:ok, {{[:ok, :ok], []}, [~c"first", ~c"second"]}}, []}
+    end
+
+    test "remove a handler that fails", %{tmp_dir: tmp_dir} do
+      {result, printed} = run_log_events(:failing, tmp_dir)
+
+      assert {:ok, {{[:ok, :ok], [_first, _second]}, [:default]}} = result
+
+      # OTP prints the next two without the log handlers, and logs the last one.
+      assert [
+               {:error, "[error] first"},
+               {:error, "[error] second"},
+               {:standard_error, "Logger - error: "},
+               {:user, "{removed_failing_handler,my_handler}\n"},
+               {:debug, debug_text}
+             ] = printed
+
+      assert debug_text =~ "reason: {:error, :my_error,"
+    end
+
+    test "aren't printed when a filter of the app stops them", %{tmp_dir: tmp_dir} do
+      assert run_log_events(:filtered, tmp_dir) ==
+               {{:ok, {{[:ok, :ok], []}, [~c"second"]}}, [error: "[error] second"]}
+    end
+
+    test "are printed with a formatter that waits", %{tmp_dir: tmp_dir} do
+      assert run_log_events(:formatted, tmp_dir) ==
+               {{:ok, {[:ok, :ok], []}}, [error: "formatted first", error: "formatted second"]}
+    end
+
+    test "are stopped by the level of the process that logs them", %{tmp_dir: tmp_dir} do
+      {result, printed} = run_log_events(:process_level, tmp_dir)
+
+      assert result == {:ok, {[~c"error"], [~c"warning", ~c"error"]}}
+
+      assert printed == [
+               error: "[error] error",
+               warn: "[warning] warning",
+               error: "[error] error"
+             ]
+    end
+
+    test "exit signals and other messages don't end their server", %{tmp_dir: tmp_dir} do
+      ask = "hologram_log_events ! my_message, receive after 1 -> ok end"
+
+      assert_outlives_exit_signals(:hologram_log_events, ask, tmp_dir, @settings_modules)
+    end
+  end
+
   # The expected results are written out, since only the client has a default handler of its own. What both
   # sides have is compared in Differential.LoggerServerTest.
   describe "logger settings" do
-    @settings_modules [:hologram_kernel, :queue]
-
     test "of the default handler are changed and read", %{tmp_dir: tmp_dir} do
       source = ~S"""
       -module(otp_servers_test_default_handler_settings).

@@ -359,6 +359,12 @@ const Erlang_Hologram_Logger = {
   // End can_spawn/0
   // Deps: []
 
+  // Start can_wait/0
+  "can_wait/0": () =>
+    Type.boolean(ERTS.scheduler !== null && ERTS.scheduler.canWait()),
+  // End can_wait/0
+  // Deps: []
+
   // The text of the report of a gen_server, a gen_statem, a gen_event handler or a Task that ended, as a
   // binary, and the crash reason for the metadata, in a tuple.
   // Start format_terminate/3
