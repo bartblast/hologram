@@ -259,7 +259,10 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       info = CompiledErlang.info(:erlang, tmp_dir)
 
       refute {:hibernate, 0} in info.skipped
-      assert info.compiled[{:hibernate, 0}] == MapSet.new()
+
+      # Its body in the BEAM file only calls itself.
+      assert info.compiled[{:hibernate, 0}] == MapSet.new([{:erlang, :hibernate, 0}])
+
       assert info.pause_targets[{:hibernate, 0}] == :pauses
     end
   end
