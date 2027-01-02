@@ -751,7 +751,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       %{beam_file | functions: functions}
     end
 
-    test "is compiled as a wait for a message" do
+    test "is compiled as a call that enters the scheduler's block" do
+      # Its body in the BEAM file, which calls itself
       beam_file = %BeamFile{
         module: :erlang,
         exports: MapSet.new([{:hibernate, 0}]),
@@ -767,34 +768,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         ]
       }
 
-      js =
-        Bytecode.compile(beam_file, @families,
-          pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}]),
-          stacktraces?: false
-        )
+      opts = [stacktraces?: false, pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}])]
 
-      assert js ==
+      assert Bytecode.compile(beam_file, @families, opts) =~
                normalize_newlines("""
-               (() => {
-               const m = "erlang";
-               const $ = ERTS.scheduler, X = $.state.x;
-               const c0 = Type.atom("ok");
-               const f0 = Interpreter.definePausableFunction(m, "hibernate", 0, function p(S, label = 2) {
-               let x0 = X[0];
-               body: for (;;) {
-               switch (label) {
                case 2:
-               x0 = Interpreter.receivePeek(); if (x0 === undefined) {label = 3; continue body;}
-               x0 = c0;
-               X[0] = x0; return S.pop();
+               S.push(p, 3); return $.hibernateInPlace;
                case 3:
-               S.push(p); return $.waitForMessage(4);
-               case 4:
-               {label = 2; continue body;}
-               }
-               }
-               });
-               })();
+               X[0] = x0; return S.pop();
                """)
     end
 

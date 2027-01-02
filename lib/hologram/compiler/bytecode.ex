@@ -72,26 +72,33 @@ defmodule Hologram.Compiler.Bytecode do
   and pushes nothing. A tail call of a function to itself, or to another function of its group, is
   a jump to the callee's entry label, with the args already in their registers.
 
-  A call to `erlang:yield/0` or `erlang:hibernate/3`, which the BEAM implements in C and which can
-  pause the process, is a split call too, with the scheduler's own block `$.yield` or `$.hibernate`
-  as the callee's entry. A tail call to one returns that block and keeps the caller's frame, as on
-  the BEAM. A call to `Task.await/1`, which is ported by hand and waits for a JS promise, enters
+  A call to `erlang:yield/0`, which is an instruction of its caller on the BEAM, or to
+  `erlang:hibernate/3`, which the BEAM implements in C, can pause the process, so it is a split
+  call too, with the scheduler's own block `$.yield` or `$.hibernate` as the callee's entry. A tail
+  call to `erlang:hibernate/3` returns that block and keeps the caller's frame, as on the BEAM, and
+  one to `erlang:yield/0` is a split call followed by a return, so that the caller stays on the
+  stack. A call to `Task.await/1`, which is ported by hand and waits for a JS promise, enters
   `$.awaitTask` the same way, but a tail call to it drops the caller's frame. So does a call to
   `String.replace/3`, `elixir_erl_pass:no_parens_remote/2`, `file:format_error/1`,
-  `error_handler:undefined_function/3` or `error_handler:undefined_lambda/3`, which are ported by hand
-  and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote`,
+  `error_handler:undefined_function/3` or `error_handler:undefined_lambda/3`, which are ported by
+  hand and call a function that can wait: it enters `$.replaceString`, `$.noParensRemote`,
   `$.formatFileError`, `$.undefinedFunction` or `$.undefinedLambda`. And so does a call to
-  `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`, which waits when the text goes to an output
-  process of the app's own or the app's `String.Chars` code for the label or the message waits, and
-  the last one also when its message function waits: it enters `$.inspect1`, `$.inspect2`,
-  `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to `Macro.inspect_atom/3` or
-  `ErlangError.normalize/2`, which waits when the given escape function or the formatter named by an
-  `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A call to
-  `Module.ParallelChecker.verify/1`, which waits when the evaluated code it runs waits, enters
-  `$.verifyModules`. A call to a hand port that waits for a promise (see
+  `IO.inspect/1,2,3`, `IO.warn/1,2` or `IO.warn_once/3`, which waits when the text goes to an
+  output process of the app's own or the app's `String.Chars` code for the label or the message
+  waits, and the last one also when its message function waits: it enters `$.inspect1`,
+  `$.inspect2`, `$.inspect3`, `$.warn1`, `$.warn2` or `$.warnOnce`. A call to
+  `Macro.inspect_atom/3` or `ErlangError.normalize/2`, which waits when the given escape function
+  or the formatter named by an `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A
+  call to `Module.ParallelChecker.verify/1`, which waits when the evaluated code it runs waits,
+  enters `$.verifyModules`. A call to a hand port that waits for a promise (see
   `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a function of the
   set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to any other
   function is the same JS call as in a plain function.
+
+  A call to `erlang:hibernate/0`, which is an instruction on the BEAM too, is a split call that
+  enters `$.hibernateInPlace`. A tail call to it is a split call followed by a return, so the
+  caller stays on the stack while the process waits. Its own body in the BEAM file is only such a
+  call to itself, so the function is compiled like any other.
 
   A fun call or an apply is a split call too, as whether its target can pause is known only at run
   time. Outside a function with a `try` or a `catch` (see below), it returns what `$.callFun`,
@@ -144,12 +151,10 @@ defmodule Hologram.Compiler.Bytecode do
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
   call_fun_last or call_fun2_last, as the BEAM loader does, and each is_tuple test followed by a
   test_arity test of the same term with the same fail label into the test is_tuple_of_size.
-  `erlang:hibernate/0`, whose body only stands for an instruction of the BEAM, is compiled from a
-  body that waits for a message instead. The layout sends every other instruction to the
-  instruction family that claims its key: the opcode, or `{opcode, name}` for instructions like
-  `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family module has
-  `instructions/0`, returning the keys it claims, and
-  `encode(instruction, context) :: {iodata, context}`, using the helpers of
+  The layout sends every other instruction to the instruction family that claims its key: the
+  opcode, or `{opcode, name}` for instructions like `{:test, :is_list, ...}` or
+  `{:bif, :raise, ...}`, which is looked up first. A family module has `instructions/0`, returning
+  the keys it claims, and `encode(instruction, context) :: {iodata, context}`, using the helpers of
   `Hologram.Compiler.Bytecode.Context`. The statements it returns must:
 
     1. use only declared names: registers and locals recorded through the context helpers,
@@ -668,11 +673,16 @@ defmodule Hologram.Compiler.Bytecode do
 
         {code_js, new_context} = compile_instructions(member, member_context, table)
 
-        {{["case #{member.entry}:\n", code_js], new_context.registers, new_context.locals},
-         new_context}
+        # Nil for a member that never goes on at a label the compiler added, so it's never on a stack.
+        first_label = if new_context.last_label > last_label, do: last_label + 1
+
+        {{["case #{member.entry}:\n", code_js], new_context.registers, new_context.locals,
+          first_label}, new_context}
       end)
 
     {cases_js, registers, locals} = merge_members(compiled)
+
+    first_labels = Enum.map(compiled, fn {_js, _registers, _locals, label} -> label end)
 
     max_arity =
       members
@@ -688,7 +698,8 @@ defmodule Hologram.Compiler.Bytecode do
       "body: for (;;) {\nswitch (label) {\n",
       cases_js,
       "}\n}\n};\n",
-      Enum.map(members, &member_js(&1, context, group_name, exports))
+      Enum.map(members, &member_js(&1, context, group_name, exports)),
+      members_js(Enum.zip(members, first_labels), context, group_name)
     ]
 
     {js, context}
@@ -696,10 +707,22 @@ defmodule Hologram.Compiler.Bytecode do
 
   # The code of the group's members together, and the registers and locals any of them uses.
   defp merge_members(compiled) do
-    Enum.reduce(compiled, {[], MapSet.new(), MapSet.new()}, fn {js, registers, locals},
+    Enum.reduce(compiled, {[], MapSet.new(), MapSet.new()}, fn {js, registers, locals, _label},
                                                                {all_js, all_registers, all_locals} ->
       {[all_js, js], MapSet.union(all_registers, registers), MapSet.union(all_locals, locals)}
     end)
+  end
+
+  # The list that tells which member a label on a process's stack belongs to, for a process that waits
+  # (see stackFrames() in assets/js/erts/scheduler.mjs): the first label the compiler added for the
+  # member, and its JS function, in the order of the labels.
+  defp members_js(members_with_labels, context, group_name) do
+    entries =
+      for {member, label} when label != nil <- members_with_labels do
+        "[#{label}, #{Map.fetch!(context.functions, {member.name, member.arity})}]"
+      end
+
+    if entries == [], do: [], else: "#{group_name}.members = [#{Enum.join(entries, ", ")}];\n"
   end
 
   # The entry block of a group's member starts the group's JS function at the member's first label.
@@ -729,7 +752,6 @@ defmodule Hologram.Compiler.Bytecode do
   # The table lookups of :unicode_util call a JS class instead of running their instructions, so
   # they call no function.
   defp compile_function(function, module_context, exports, table, mode) do
-    function = replace_hibernate_body(function, module_context.module)
     function_context = Context.for_function(module_context, function, mode)
     key = {function.name, function.arity}
 
@@ -911,27 +933,6 @@ defmodule Hologram.Compiler.Bytecode do
   defp untyped({:tr, register, _type}), do: register
 
   defp untyped(operand), do: operand
-
-  # In the BEAM file erlang:hibernate/0 only calls itself. The BEAM loader turns each call of it into
-  # an instruction that puts the process to sleep until its mailbox has a message. So it's compiled
-  # from a receive loop here, which returns ok once there's a message and leaves it in the mailbox,
-  # with the receive cursor still at it, for the next receive. It isn't a BIF for is_builtin/3, so
-  # it's not left out like the other functions of erlang whose body calls themselves.
-  defp replace_hibernate_body(%{name: :hibernate, arity: 0} = function, :erlang) do
-    wait = max(function.entry, function.fail) + 1
-
-    body = [
-      {:loop_rec, {:f, wait}, {:x, 0}},
-      {:move, {:atom, :ok}, {:x, 0}},
-      :return,
-      {:label, wait},
-      {:wait, {:f, function.entry}}
-    ]
-
-    %{function | body: body}
-  end
-
-  defp replace_hibernate_body(function, _module), do: function
 
   defp compile_instruction({:label, label}, context, _table),
     do: {"case #{Context.label_js(context, label)}:\n", context}

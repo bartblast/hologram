@@ -471,7 +471,7 @@ function defineProtocolImpls() {
 
 // Replaces erlang:statistics/1, which the client doesn't have yet, with one that answers only for
 // runtime. pseudoknot_SUITE times itself with it and checks nothing about the time. The page's clock
-// stands for the CPU time, which the browser doesn't tell. To be removed once #2312 ports the function,
+// stands for the CPU time, which the browser doesn't tell. To be removed once #3337 ports the function,
 // since it would hide the real one from statistics_SUITE.
 function defineRuntimeStatistics() {
   let lastTime = 0;

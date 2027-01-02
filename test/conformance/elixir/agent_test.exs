@@ -8,9 +8,7 @@ defmodule Hologram.Conformance.Elixir.AgentTest do
       called: [Agent.Server, :gen_server],
       failing: [
         {"defines a module, which the client can't do yet (#3287)",
-         [:"test generates child_spec/1"]},
-        {"asks for the priority of a process, which the client doesn't have yet (#2312)",
-         [:"test start_link/2 with spawn_opt"]}
+         [:"test generates child_spec/1"]}
       ]
     )
   end

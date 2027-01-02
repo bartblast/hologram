@@ -469,6 +469,34 @@ describe("CallStack", () => {
     });
   });
 
+  describe("newFrame()", () => {
+    it("returns a frame of the function with no location", () => {
+      const frame = CallStack.newFrame("my_module", "my_fun", 2);
+
+      assert.deepStrictEqual(frame, {
+        module: "my_module",
+        moduleIsAtom: true,
+        function: "my_fun",
+        arityOrArgs: 2,
+        file: null,
+        line: null,
+        errorInfo: null,
+        hidden: false,
+        site: 0,
+      });
+
+      assert.deepStrictEqual(
+        CallStack.boxFrame(frame),
+        Type.tuple([
+          Type.atom("my_module"),
+          Type.atom("my_fun"),
+          Type.integer(2),
+          Type.list(),
+        ]),
+      );
+    });
+  });
+
   describe("peek()", () => {
     it("returns the innermost frame", () => {
       CallStack.push(myModuleFrame);

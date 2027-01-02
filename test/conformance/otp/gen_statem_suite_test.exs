@@ -8,8 +8,6 @@ defmodule Hologram.Conformance.OTP.GenStatemSuiteTest do
       called: [:dummy_via, :format_status_statem, :gen_statem_SUITE, :oc_statem],
       case_timeout: 15_000,
       failing: [
-        {"ask process_info/2 for the current function of a process, which the client doesn't know " <>
-           "(#2312)", [:auto_hibernate, :hibernate]},
         {"start another node, which the client can't do", [:stop10, :stop8, :stop9]},
         {"need the logger's process, handlers and table, which the client doesn't have (#3219)",
          [:error_format_status, :format_all_status]},

@@ -9,9 +9,7 @@ defmodule Hologram.Conformance.Elixir.DynamicSupervisorTest do
       called: [DynamicSupervisor, Registry, :gen_server],
       failing: [
         {"defines a module, which the client can't do yet (#3287)",
-         [:"test use/2 generates child_spec/1"]},
-        {"asks for the priority of a process, which the client doesn't have yet (#2312)",
-         [:"test start_link/3 with spawn_opt"]}
+         [:"test use/2 generates child_spec/1"]}
       ],
       not_run: [
         {"restart a child in a loop that never waits, which blocks the other processes until " <>

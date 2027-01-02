@@ -640,6 +640,77 @@ describe("RemoteProcesses", () => {
       );
     });
 
+    describe("gives process_info/2 what it needs", () => {
+      // Waits after its first turn, so it's still there to ask about.
+      const waitingEntry = applyEntry(
+        "hibernate",
+        erlang,
+        Type.atom("self"),
+        Type.list(),
+      );
+
+      const infoOf = async (pid, item) => {
+        await waitUntil(() => Scheduler.lookup(pid) !== null);
+
+        return Type.tupleGet(Erlang["process_info/2"](pid, Type.atom(item)), 1);
+      };
+
+      it("parent, for a spawner that isn't a root process", async () => {
+        const parent = startOn(0);
+        const pid = spawnFrom(parent, 1, waitingEntry);
+
+        assert.deepStrictEqual(await infoOf(pid, "parent"), parent.pid);
+      });
+
+      it("parent, for the page's root process", async () => {
+        const pid = spawnOn(1, waitingEntry);
+
+        assert.deepStrictEqual(await infoOf(pid, "parent"), ERTS.INIT_PID);
+      });
+
+      it("parent, for a spawner that has ended", async () => {
+        const parent = startOn(0);
+        const pid = spawnFrom(parent, 1, waitingEntry);
+        kill(parent);
+
+        assert.deepStrictEqual(await infoOf(pid, "parent"), parent.pid);
+      });
+
+      it("initial_call, for a function", async () => {
+        const pid = spawnOn(1, waitingEntry);
+
+        assert.deepStrictEqual(
+          await infoOf(pid, "initial_call"),
+          Type.tuple([erlang, Type.atom("hibernate"), Type.integer(3)]),
+        );
+      });
+
+      it("initial_call, for a fun", async () => {
+        const {process} = await arrival(
+          spawnOn(1, {type: "fun", fun: compiledFun([])}),
+        );
+
+        assert.deepStrictEqual(
+          process.initialCall,
+          ERTS.callStack.newFrame("erlang", "apply", 2),
+        );
+      });
+
+      it("links and monitored_by, for the spawner", async () => {
+        const parent = startOn(0);
+
+        const pid = spawnFrom(parent, 1, waitingEntry, {
+          link: {isPriority: false},
+          monitor: {ref: ERTS.uniqueReference(), options: {}},
+        });
+
+        const pids = Type.list([parent.pid]);
+
+        assert.deepStrictEqual(await infoOf(pid, "links"), pids);
+        assert.deepStrictEqual(await infoOf(pid, "monitored_by"), pids);
+      });
+    });
+
     it("gives the process no flags and no origin when it has none", async () => {
       const {flags, origin} = await arrival(spawnOn(1, entry));
 

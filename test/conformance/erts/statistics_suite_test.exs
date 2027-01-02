@@ -4,7 +4,7 @@ defmodule Hologram.Conformance.ERTS.StatisticsSuiteTest do
   test "statistics_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "statistics_SUITE"}, tmp_dir,
       failing: [
-        {"asks for the BEAM's statistics, which the client doesn't have yet (#2312)",
+        {"asks for the BEAM's statistics, which the client doesn't have yet (#3337)",
          [
            :badarg,
            :garbage_collection,
@@ -17,7 +17,7 @@ defmodule Hologram.Conformance.ERTS.StatisticsSuiteTest do
            :wall_clock_update,
            :wall_clock_zero_diff
          ]},
-        {"asks for the BEAM's statistics, which the client doesn't have yet (#2312), and past " <>
+        {"asks for the BEAM's statistics, which the client doesn't have yet (#3337), and past " <>
            "that runs processes on dirty schedulers, which it doesn't have either",
          [:msb_scheduler_wall_time, :scheduler_wall_time, :scheduler_wall_time_all]}
       ],
