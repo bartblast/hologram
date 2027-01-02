@@ -2060,7 +2060,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       supervisor_edges =
         for from <- [
-              {:hologram_kernel, :run, 0},
+              {:hologram_kernel, :run, 2},
               {:supervisor, :start_link, 2},
               {:supervisor, :start_link, 3}
             ],
@@ -2118,14 +2118,15 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
-        {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
+        {{:hologram_kernel, :run, 2}, {:hologram_kernel, :init, 1}},
         {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_call, 3}},
         {{:hologram_kernel, :start_elixir_config, 0}, {:elixir_config, :handle_cast, 2}},
         {{:hologram_kernel, :start_elixir_config, 0}, {:gen_server, :enter_loop, 4}},
+        {{:hologram_kernel, :start_elixir_sup, 0}, {:hologram_kernel, :run, 2}},
         {{:hologram_kernel, :start_erl_signal_server, 0}, {:gen_event, :init_it, 6}},
         {{:hologram_kernel, :start_global_name_server, 0},
          {:hologram_global_name_server, :run, 0}},
-        {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 0}},
+        {{:hologram_kernel, :start_kernel_sup, 0}, {:hologram_kernel, :run, 2}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
