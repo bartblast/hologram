@@ -53,7 +53,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
     [beam_dir: beam_dir]
   end
 
-  describe "compile_elixir!/2" do
+  describe "compile_elixir!/3" do
     test "gives the modules and their cases in source order", %{beam_dir: beam_dir} do
       assert compile_elixir!(@elixir_path, beam_dir) == %StdlibSuite{
                kind: :elixir,
@@ -115,6 +115,46 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       assert %{modules: [FirstByName], cases: [%{module: FirstByName, name: :"test only one"}]} =
                compile_elixir!(path, beam_dir)
+    end
+
+    test "loads the test helper in the given folder of the tests before a file in a subfolder", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      tests_dir = Path.join(tmp_dir, "tests")
+      path = Path.join(tests_dir, "nested/deeper/importing.exs")
+
+      path
+      |> Path.dirname()
+      |> File.mkdir_p!()
+
+      tests_dir
+      |> Path.join("test_helper.exs")
+      |> File.write!("""
+      ExUnit.start()
+
+      defmodule #{inspect(Helper)} do
+        def helper_name, do: "from helper"
+      end
+      """)
+
+      # The import expands before the file's own code runs, so the file can't require the helper in
+      # time.
+      File.write!(path, """
+      Code.require_file("../../test_helper.exs", __DIR__)
+
+      import #{inspect(Helper)}
+
+      defmodule #{inspect(FirstByName)} do
+        use ExUnit.Case
+        test helper_name(), do: :ok
+      end
+      """)
+
+      assert %{
+               modules: [Helper, FirstByName],
+               cases: [%{module: FirstByName, name: :"test from helper"}]
+             } = compile_elixir!(path, beam_dir, tests_dir)
     end
 
     test "gives the tests that ExUnit's tags and the test helper leave out", %{beam_dir: beam_dir} do

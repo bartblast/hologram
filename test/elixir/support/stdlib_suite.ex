@@ -66,21 +66,23 @@ defmodule Hologram.Test.StdlibSuite do
         }
 
   @doc """
-  Compiles the ExUnit test file, together with the `test_helper.exs` beside it when there is one,
-  and the files they require. The protocols they implement are consolidated again, with their
+  Compiles the ExUnit test file, together with the `test_helper.exs` of its tests when there is one,
+  and the files they require. The helper is loaded first, from the given folder of the tests, which is
+  the test file's own folder by default. The protocols they implement are consolidated again, with their
   implementations. The protocols they define stay unconsolidated, except for the ones they consolidate
   and load themselves, which are consolidated with the same types. The tests of a module with the
   `:parameterize` option are listed once per parameter set, set by set, since ExUnit runs the whole
   module for each.
   """
-  @spec compile_elixir!(Path.t(), Path.t()) :: t
-  def compile_elixir!(path, beam_dir) do
+  @spec compile_elixir!(Path.t(), Path.t(), Path.t() | nil) :: t
+  def compile_elixir!(path, beam_dir, tests_dir \\ nil) do
     File.mkdir_p!(beam_dir)
+
+    script_args = [@compile_script_path, path, beam_dir, tests_dir || Path.dirname(path)]
 
     # In an OS process of its own, since compiling an ExUnit module registers it with the ExUnit
     # that is running, and Elixir's test helper changes the compiler options.
-    {output, status} =
-      System.cmd(elixir_path(), [@compile_script_path, path, beam_dir], stderr_to_stdout: true)
+    {output, status} = System.cmd(elixir_path(), script_args, stderr_to_stdout: true)
 
     if status != 0 do
       raise "compiling #{path} failed with exit status #{status}:\n#{output}"

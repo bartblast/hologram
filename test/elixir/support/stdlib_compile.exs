@@ -1,7 +1,9 @@
 # Compiles an ExUnit test file without running it. Hologram.Test.StdlibSuite runs this script in an
 # OS process of its own:
 #
-#   elixir stdlib_compile.exs <test file> <beam dir>
+#   elixir stdlib_compile.exs <test file> <beam dir> <tests dir>
+#
+# The test_helper.exs in the tests dir, when there is one, is loaded before the test file compiles.
 #
 # The beam dir gets the BEAM files, and a "modules" file with the list of the modules, as an Erlang
 # term. They are in the order they were compiled, with the ones the tracer misses at the end. It
@@ -36,7 +38,7 @@ end
 
 alias Hologram.Test.StdlibCompileTracer
 
-[path, beam_dir] = System.argv()
+[path, beam_dir, tests_dir] = System.argv()
 
 # A test helper calls ExUnit.start/1, which would run the tests when this script ends. Set after
 # the start, since loading the application sets the option to its default.
@@ -46,10 +48,7 @@ Application.put_env(:ex_unit, :autorun, false)
 {:ok, _pid} = StdlibCompileTracer.start_link()
 Code.put_compiler_option(:tracers, [StdlibCompileTracer])
 
-helper_path =
-  path
-  |> Path.dirname()
-  |> Path.join("test_helper.exs")
+helper_path = Path.join(tests_dir, "test_helper.exs")
 
 # Required, so a test file that requires its helper itself doesn't compile it again.
 if File.exists?(helper_path), do: Code.require_file(helper_path)
