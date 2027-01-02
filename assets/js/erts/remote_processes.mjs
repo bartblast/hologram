@@ -180,6 +180,9 @@ export default class RemoteProcesses {
       ERTS.scheduler.setGroupLeader(pid, groupLeader)
         ? Type.boolean(true)
         : Type.atom("badarg"),
+
+    processFlag: ([pid, flag, value]) =>
+      ERTS.scheduler.setProcessFlag(pid, flag, value),
   };
 
   // Answers the unlink with the id, which the process with the number made, for the process from.

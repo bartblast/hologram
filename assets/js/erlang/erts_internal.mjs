@@ -1618,35 +1618,32 @@ const Erlang_Erts_Internal = {
   // End port_info/2
   // Deps: []
 
-  // The BEAM returns a reference for a process other than the caller, and sends it the answer as a
-  // {Ref, Answer} message. Here the answer is always returned, which erlang:process_flag/3 takes too.
+  // Sets the flag of a process of the acting slot at once and returns the old value. For a process of another
+  // slot it returns a reference, and that slot sends the caller {ref, result}, as the BEAM does for any process
+  // other than the caller. :erlang.process_flag/3 takes both.
   // Start process_flag/3
   "process_flag/3": (pid, flag, value) => {
-    const process = Type.isPid(pid)
-      ? Interpreter.scheduler().lookup(pid)
-      : null;
+    const scheduler = Interpreter.scheduler();
 
-    if (process === null) {
+    if (!Type.isPid(pid)) {
       return Type.atom("badtype");
     }
 
-    const isValid =
-      Type.isAtom(flag) &&
-      Type.atomToString(flag) === "save_calls" &&
-      Type.isInteger(value) &&
-      Type.integerToBigInt(value) >= 0n &&
-      Type.integerToBigInt(value) <= 10_000n;
+    const slot = scheduler.remoteSlotOf(pid);
 
-    if (!isValid) {
-      return Type.atom("badarg");
+    if (slot === null) {
+      return scheduler.setProcessFlag(pid, flag, value);
     }
 
-    const oldValue = process.flags?.get("save_calls") ?? Type.integer(0);
+    // A slot that can't have a process has nobody to answer, so the process counts as ended.
+    if (!ERTS.threads.canHaveProcess(slot)) {
+      return Type.atom("badtype");
+    }
 
-    process.flags ??= new Map();
-    process.flags.set("save_calls", value);
+    const ref = ERTS.uniqueReference();
+    scheduler.request(slot, "processFlag", ref, [pid, flag, value]);
 
-    return oldValue;
+    return ref;
   },
   // End process_flag/3
   // Deps: []

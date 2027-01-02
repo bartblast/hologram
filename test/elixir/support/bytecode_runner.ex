@@ -794,6 +794,41 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the `:setup_js` that gives the client a second thread, for calls that act on processes of
+  another thread. The page stands in for the thread, as for a worker that couldn't start, and
+  reaches its processes with messages, as ones of a worker. `bytecode_runner_js:pick_other_thread/0`
+  has the next spawned process start there. The last call has to be one of
+  `bytecode_runner_js:close_other_thread/0`, or the run ends only after 30 seconds.
+  """
+  @spec other_thread_js() :: String.t()
+  def other_thread_js do
+    # The runner waits for messages only while a timer is pending, and node exits only without open
+    # ports.
+    """
+    const {default: Threads} = await import("#{import_url("assets/js/erts/threads.mjs")}");
+    const {port1, port2} = new MessageChannel();
+
+    ERTS.threads = Threads;
+    Threads.slotStates.set(1, "adopted");
+    Threads.connect(0, 1, port1);
+    Threads.connect(1, 0, port2);
+
+    const pending = setTimeout(() => port1.close(), 30_000);
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "pick_other_thread", 0, () => {
+      Threads.nextSpawnSlot = 1;
+      return Type.atom("ok");
+    });
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "close_other_thread", 0, () => {
+      clearTimeout(pending);
+      port1.close();
+      return Type.atom("ok");
+    });
+    """
+  end
+
+  @doc """
   Returns the `:setup_js` that puts the files of the directory at the given path, relative to the
   working directory, into the client's file system, at the same relative path, for calls that read
   them on both sides. The client's directories above it have nothing else in them. They're the files

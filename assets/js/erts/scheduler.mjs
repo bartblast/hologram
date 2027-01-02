@@ -3810,6 +3810,35 @@ export default class Scheduler {
     return true;
   }
 
+  // Sets the flag of the process with the PID, which lives on this thread if it lives, and returns the old value.
+  // Returns badtype when it doesn't live, and badarg for a bad value or a flag other than save_calls, the only
+  // one that another process can set. These are the results of erts_internal:process_flag/3.
+  static setProcessFlag(pid, flag, value) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return Type.atom("badtype");
+    }
+
+    const isValid =
+      Type.isAtom(flag) &&
+      Type.atomToString(flag) === "save_calls" &&
+      Type.isInteger(value) &&
+      Type.integerToBigInt(value) >= 0n &&
+      Type.integerToBigInt(value) <= 10_000n;
+
+    if (!isValid) {
+      return Type.atom("badarg");
+    }
+
+    const oldValue = process.flags?.get("save_calls") ?? Type.integer(0);
+
+    process.flags ??= new Map();
+    process.flags.set("save_calls", value);
+
+    return oldValue;
+  }
+
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
   // process.
   static spawn(entry, args) {

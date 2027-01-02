@@ -299,13 +299,12 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
              expected
   end
 
-  # The page stands in for the slot 1 here, so its processes are reached with messages, as ones of a worker.
   # The BEAM runs the same calls with all processes on its one node.
   test "group_leader/2 for processes of another thread", %{tmp_dir: tmp_dir} do
     source = """
     -module(standard_output_test_other_thread_group_leader).
     -export([close/0, dead/1, live/1]).
-    close() -> standard_output_test_js:close().
+    close() -> bytecode_runner_js:close_other_thread().
     live(Runtime) ->
       Child = spawn_reporter(Runtime),
       Before = leader_of(Child) =:= group_leader(),
@@ -331,38 +330,14 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
     spawn_reporter(Runtime) ->
       case Runtime of
         beam -> ok;
-        js -> standard_output_test_js:pick_other_thread()
+        js -> bytecode_runner_js:pick_other_thread()
       end,
       spawn(fun() -> report() end).
     no_messages() -> receive Message -> Message after 0 -> none end.
     """
 
-    # The runner waits for messages only while a timer is pending, and node exits only without open ports.
-    setup_js = """
-    const {default: Threads} = await import("#{import_url("assets/js/erts/threads.mjs")}");
-    const {port1, port2} = new MessageChannel();
-
-    ERTS.threads = Threads;
-    Threads.slotStates.set(1, "adopted");
-    Threads.connect(0, 1, port1);
-    Threads.connect(1, 0, port2);
-
-    const pending = setTimeout(() => port1.close(), 30_000);
-
-    Interpreter.defineErlangFunction("standard_output_test_js", "pick_other_thread", 0, () => {
-      Threads.nextSpawnSlot = 1;
-      return Type.atom("ok");
-    });
-
-    Interpreter.defineErlangFunction("standard_output_test_js", "close", 0, () => {
-      clearTimeout(pending);
-      port1.close();
-      return Type.atom("ok");
-    });
-    """
-
     binary = compile_erlang(source)
-    opts = [pausable: :all, setup_js: setup_js] ++ otp_module_opts([:erlang])
+    opts = [pausable: :all, setup_js: other_thread_js()] ++ otp_module_opts([:erlang])
 
     expected = [
       {:ok, {true, true, true, :none}},

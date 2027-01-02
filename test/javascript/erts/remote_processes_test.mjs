@@ -5789,6 +5789,233 @@ describe("RemoteProcesses", () => {
     });
   });
 
+  // OTP's compiled erlang:process_flag/3 isn't here, so the processes of these tests do what it does.
+  describe("erts_internal:process_flag/3", () => {
+    const badarg = Type.atom("badarg");
+    const badtype = Type.atom("badtype");
+    const saveCalls = Type.atom("save_calls");
+
+    const processFlag = Erlang_Erts_Internal["process_flag/3"];
+
+    // Starts a process on the slot that sets the flag of the process with the PID and then waits for messages.
+    // Returns it with what the port returned.
+    const startSetting = (slot, pid, value, flag = saveCalls) => {
+      let result;
+
+      const process = startOn(slot, () => {
+        result = processFlag(pid, flag, value);
+      });
+
+      assert.strictEqual(process.status, "waiting");
+
+      return {process, result};
+    };
+
+    // Waits for the message with the result, which has the reference that the port returned.
+    const assertResult = async ({process, result: ref}, result) => {
+      assert.isTrue(Type.isReference(ref));
+
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        Type.tuple([ref, result]),
+      ]);
+    };
+
+    const requestBody = (from, ref, pid, value) => ({
+      type: "request",
+      from: from,
+      op: "processFlag",
+      ref: Serializer.serialize(ref, "client"),
+      args: [pid, saveCalls, value].map((term) =>
+        Serializer.serialize(term, "client"),
+      ),
+    });
+
+    it("sets it at once for a process of the slot's own", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+
+        const {process, result} = startSetting(
+          slot,
+          target.pid,
+          Type.integer(5),
+        );
+
+        assert.deepStrictEqual(result, Type.integer(0));
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+        assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(5));
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`has slot ${targetSlot} set it for slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot);
+        const first = startSetting(slot, target.pid, Type.integer(5));
+
+        assert.isUndefined(target.flags?.get("save_calls"));
+
+        await assertResult(first, Type.integer(0));
+        assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(5));
+
+        const second = startSetting(slot, target.pid, Type.integer(6));
+
+        await assertResult(second, Type.integer(5));
+        assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(6));
+      });
+    }
+
+    it("gives badarg for a bad flag or value, with nothing set", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+
+      await assertResult(startSetting(0, target.pid, Type.integer(-1)), badarg);
+
+      await assertResult(
+        startSetting(0, target.pid, Type.atom("high"), Type.atom("priority")),
+        badarg,
+      );
+
+      assert.isUndefined(target.flags?.get("save_calls"));
+      assert.isUndefined(target.flags?.get("priority"));
+    });
+
+    it("gives badtype for a process of another slot that has ended, also with a bad value", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      kill(target);
+
+      await assertResult(startSetting(0, target.pid, Type.integer(5)), badtype);
+
+      await assertResult(
+        startSetting(0, target.pid, Type.integer(-1)),
+        badtype,
+      );
+    });
+
+    it("gives badtype for a process that ends by a signal sent before", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      let result;
+
+      const process = startOn(0, () => {
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+        result = processFlag(target.pid, saveCalls, Type.integer(5));
+      });
+
+      await assertResult({process, result}, badtype);
+    });
+
+    it("gives badtype for a made-up PID of another slot", async () => {
+      adoptSlot(1);
+
+      await assertResult(
+        startSetting(0, remotePid(1, 999), Type.integer(5)),
+        badtype,
+      );
+    });
+
+    it("gives badtype at once for a made-up PID of a slot that can't have a process, and posts nothing", () => {
+      const post = sinon.spy(Threads, "post");
+
+      const {process, result} = startSetting(0, remotePid(5), Type.integer(5));
+
+      assert.deepStrictEqual(result, badtype);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+      sinon.assert.notCalled(post);
+    });
+
+    it("posts the request to a worker and gets its message", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const setting = startSetting(0, pid, Type.integer(5));
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [
+        requestBody(setting.process.id, setting.result, pid, Type.integer(5)),
+      ]);
+
+      postFrom(1, {
+        type: "message",
+        number: setting.process.id,
+        message: Serializer.serialize(
+          Type.tuple([setting.result, Type.integer(3)]),
+          "client",
+        ),
+        isPriority: false,
+      });
+
+      await assertResult(setting, Type.integer(3));
+    });
+
+    it("does what a worker requests and sends it the message", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const ref = referenceOf(1);
+      const target = startOn(0);
+
+      postFrom(1, requestBody(from, ref, target.pid, Type.integer(5)));
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(5));
+
+      assert.deepStrictEqual(body, {
+        type: "message",
+        number: from,
+        message: Serializer.serialize(
+          Type.tuple([ref, Type.integer(0)]),
+          "client",
+        ),
+        isPriority: false,
+      });
+    });
+
+    it("raises when the value can't be written, with nothing posted", () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      startOn(0, () => {
+        assert.throws(() =>
+          processFlag(target.pid, saveCalls, unwritableFun()),
+        );
+      });
+
+      sinon.assert.notCalled(post);
+    });
+
+    it("raises in code that can't wait, with nothing posted, for a process of another slot only", () => {
+      adoptSlot(1);
+
+      const own = startOn(0);
+      const other = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(
+        processFlag(own.pid, saveCalls, Type.integer(5)),
+        Type.integer(0),
+      );
+
+      assert.throws(
+        () => processFlag(other.pid, saveCalls, Type.integer(5)),
+        /wait for a message/,
+      );
+
+      sinon.assert.notCalled(post);
+      assert.isUndefined(other.flags?.get("save_calls"));
+    });
+  });
+
   describe("the page's own processes, from a worker", () => {
     let receivedByPage;
 

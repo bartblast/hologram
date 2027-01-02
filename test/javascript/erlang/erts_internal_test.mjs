@@ -4397,6 +4397,7 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  // For processes of other slots, see test/javascript/erts/remote_processes_test.mjs.
   describe("process_flag/3", () => {
     const processFlag = Erlang_Erts_Internal["process_flag/3"];
     const badarg = Type.atom("badarg");
