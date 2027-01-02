@@ -9662,11 +9662,16 @@ defmodule Hologram.CompilerTest do
         @js_dir
         |> build_file_system_js()
         |> script_bundle_sources(
-          ["/dropped_file_reader.mjs", "/file_system.mjs", "/open_file.mjs"],
+          ["/dropped_file_reader.mjs", "/file_locks.mjs", "/file_system.mjs", "/open_file.mjs"],
           opts
         )
 
-      assert sources == ["dropped_file_reader.mjs", "file_system.mjs", "open_file.mjs"]
+      assert sources == [
+               "dropped_file_reader.mjs",
+               "file_locks.mjs",
+               "file_system.mjs",
+               "open_file.mjs"
+             ]
     end
   end
 

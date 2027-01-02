@@ -29,6 +29,7 @@ Run these for each project a change touches: the library from the repo root, a t
 - JavaScript lint: `mix eslint`, from the repo root. It lints the whole tree, which takes a few seconds.
 - Dialyzer: `mix dialyzer`, when the change touches the project's Elixir code. It always checks the whole project. In a test app, run `mix dialyzer --force-check`, since a plain run keeps the old Hologram in its PLT while `mix.lock` is unchanged.
 - New Elixir test files: `mix holo.check.test_file_names test/elixir` in the library, or `mix holo.check.test_file_names test/conformance` for the suites of OTP and Elixir, `mix holo.check.test_file_names test` in a test app.
+- Consistency tests, in `test/elixir/hologram/ex_js_consistency/` or the `erlang/`, `elixir/` and `ex_js_consistency/` folders of `test/javascript/`: `mix holo.check.consistency_tests <pairs>`, for example `mix holo.check.consistency_tests erlang/zlib`. Each test needs a twin with the same name on the other side. Mark one that can't have a twin with the reason: a `// Client-only: <reason>` comment directly above the JavaScript statement, or `@tag server_only: "<reason>"` in Elixir.
 
 ## Bug fixes
 

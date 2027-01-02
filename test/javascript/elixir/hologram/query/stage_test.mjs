@@ -24,6 +24,9 @@ defineRuntimeGlobals();
 // Mirrors the corresponding describes of test/elixir/hologram/query/stage_test.exs, case for case
 // and with the same raise messages. What differs is the term: these stages build the plain term
 // the client's kernel evaluates, where the Elixir ones build a boxed map keyed by atoms.
+//
+// Client-only: it checks the client's own query term. test/elixir/hologram/query/stage_test.exs covers the
+// server's.
 describe("Elixir_Hologram_Query_Stage", () => {
   let originalStructFromQueryTerm;
   let originalSync;

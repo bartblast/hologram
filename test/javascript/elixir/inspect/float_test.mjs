@@ -2,7 +2,6 @@
 
 import {
   assert,
-  assertBoxedError,
   assertTermRefused,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
@@ -17,8 +16,11 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/float_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_Float", () => {
   describe("inspect/2", () => {
@@ -45,12 +47,23 @@ describe("Elixir_Inspect_Float", () => {
     });
 
     it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
-      const args = [Type.float(1), Type.list()];
+      const args = [Type.bitstring("1.0"), Type.atom("number"), Type.list()];
 
-      assertBoxedError(
-        () => inspect(...args),
-        "FunctionClauseError",
-        buildFunctionClauseErrorMsg("Inspect.Float.inspect/2", args),
+      assertTermRefused(
+        "Inspect.Float",
+        inspect,
+        [Type.float(1), Type.list()],
+        {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            args,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", args],
+            ["my_module", "my_fun", 1],
+          ],
+        },
       );
     });
 

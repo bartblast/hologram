@@ -189,6 +189,7 @@ describe("Erlang_Ets", () => {
 
   // The Elixir tests look only at their own tables, since the VM has others.
   describe("all/0", () => {
+    // Client-only: the BEAM always has tables of its own.
     it("no tables", () => {
       assert.deepStrictEqual(ets_all(), Type.list());
     });
@@ -1053,7 +1054,7 @@ describe("Erlang_Ets", () => {
       assert.deepStrictEqual(info(table, "owner"), atom("undefined"));
     });
 
-    // Client-only, since on the BEAM the device is the test VM's own.
+    // Client-only: on the BEAM the device is the test VM's own.
     it("a standard output device as the new owner or the heir", () => {
       const devicePid = ERTS.standardDevices.userPid;
       const table1 = newTable();
@@ -1149,7 +1150,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // There's no Elixir test for it, since the BEAM always has a scheduler.
+    // Client-only: the BEAM always has a scheduler.
     it("always raises in a build without the scheduler", () => {
       const {process} = runInProcess(() => null);
       ERTS.scheduler = null;
@@ -1620,7 +1621,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // There's no Elixir test for it, because on the BEAM it prints the table to the VM's stdout.
+    // Client-only: on the BEAM it prints the table to the VM's stdout.
     it("data", () => {
       assert.throws(
         () => info(newTable(), "data"),
@@ -2565,7 +2566,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "ets",
@@ -3155,7 +3156,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       for (const args of [
         [tableName, a, integer(1)],
@@ -3402,7 +3403,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       for (const name of ["match", "match_object"]) {
         assertPortOnceInTrace(
@@ -3615,7 +3616,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       for (const name of ["match", "match_object"]) {
         assertPortOnceInTrace(
@@ -3684,7 +3685,7 @@ describe("Erlang_Ets", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the test looks into the client's registry of compiled match specs.
     it("releases the compiled match specs that are no longer in memory", async () => {
       ERTS.matchSpecRegistry.clear();
       const held = ets_match_spec_compile(bodySpec(one));
@@ -3842,7 +3843,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the test wraps the port the way a bundle registers it.
     it("is on top of the trace with its args when it raises", () => {
       // Wrapped the way a bundle registers it, so it pushes a frame of its own.
       const wrappedPort = Interpreter.defineErlangFunction(
@@ -5317,7 +5318,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the test counts what the port reads from the client's table.
     it("reads only the slots it needs", () => {
       const table = newTableWith(
         "set",
@@ -5346,7 +5347,7 @@ describe("Erlang_Ets", () => {
       assert.deepStrictEqual(slotIndexes, [0, 1]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "ets",
@@ -5821,8 +5822,9 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only, because on OTP 29.2 the same calls raise the same error, but they can crash the VM
-    // later. With the limit 0 the results aren't turned around, so that case is tested on both sides.
+    // Client-only: on OTP 29.2 the same calls raise the same error, but they can crash the VM
+    // later. With the limit 0 the results aren't turned around, so that case is tested on both
+    // sides.
     it("raises ArgumentError as reverse/3 if the results it's given are an improper list", () => {
       const table = numberedTable(6);
       const accum = Type.improperList([x, y]);
@@ -6240,7 +6242,7 @@ describe("Erlang_Ets", () => {
       for (const type of HASHED_TYPES) {
         const table = newTableWith(type, objects);
 
-        // Client-only, the BEAM has another number of slots.
+        // The BEAM has another number of slots.
         const slotCount = ERTS.etsTables.find(table, "read").slotCount();
 
         for (const slotIndex of [slotCount, 1_000_000_000, maxSmall]) {
@@ -6280,8 +6282,8 @@ describe("Erlang_Ets", () => {
           [1, nil, 2],
           [1, Type.list([x]), 3],
           [1, improper, 3],
-          // Client-only, because the BEAM allocates memory for that many results before it looks at
-          // them, and that stops the whole VM.
+          // Not in the Elixir test, because the BEAM allocates memory for that many results before it
+          // looks at them, and that stops the whole VM.
           [1, Type.list([x]), maxSmall],
         ]) {
           assertBoxedError(
@@ -6917,7 +6919,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the test counts what the port reads from the client's table.
     it("goes through all objects only when a key isn't bound", () => {
       for (const type of TABLE_TYPES) {
         for (const select of [
@@ -6961,7 +6963,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the test counts what the port reads from the client's table.
     it("reads only the range of a key given in part in an ordered set", () => {
       const groupOf = (name, count) =>
         Array.from({length: count}, (_item, i) =>
@@ -7016,7 +7018,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       for (const name of ["select", "select_count", "select_reverse"]) {
         assertPortOnceInTrace(
@@ -7568,7 +7570,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the test counts what the port reads from the client's table.
     it("reads whole slots until it has enough results", () => {
       const spec = specFor([any]);
 
@@ -7621,7 +7623,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the test counts what the port reads from the client's table.
     it("reads an ordered set only as far as it needs to", () => {
       const groupOf = (name) =>
         Array.from({length: 10}, (_item, i) =>
@@ -7657,7 +7659,7 @@ describe("Erlang_Ets", () => {
       assert.strictEqual(readCount, 11);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "ets",
@@ -8420,7 +8422,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       const badGuard = tuple([integer(1)]);
 
@@ -8787,7 +8789,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the test counts what the port reads from the client's table.
     it("reads an ordered set only as far as it needs to", () => {
       const table = newTableWith(
         "ordered_set",
@@ -8822,7 +8824,7 @@ describe("Erlang_Ets", () => {
       assert.strictEqual(readCount, 11);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "ets",
@@ -9733,7 +9735,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       for (const args of [
         [tableName, a, integer(1)],
@@ -10014,7 +10016,7 @@ describe("Erlang_Ets", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       for (const args of [
         [tableName, a, pair(2, x)],

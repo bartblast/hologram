@@ -14,10 +14,10 @@ defineRuntimeGlobals();
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/string/unicode_test.exs
 // Always update both together. The Elixir tests call String.downcase/2 and String.upcase/2, since
-// String.Unicode is a private module. The tests without a related one say so.
+// String.Unicode is a private module. Only the tests of a given list and of a wrong first arg call it directly.
 
 describe("Elixir_String_Unicode", () => {
-  // No related Elixir test: case_context/1 is a private function, and Elixir has it since 1.20.4.
+  // Client-only: case_context/1 is a private function.
   describe("case_context/1", () => {
     const assertContext = (codePoint, expected) => {
       assert.deepStrictEqual(
@@ -273,7 +273,6 @@ describe("Elixir_String_Unicode", () => {
       });
     });
 
-    // The rest have no related Elixir test: String gives an empty list and a binary.
     it("puts the reversed list in front of the result", () => {
       const acc = Type.list([Type.bitstring("X"), Type.integer(89)]);
       const result = downcase(Type.bitstring("AΣ"), acc, Type.atom("default"));
@@ -410,7 +409,6 @@ describe("Elixir_String_Unicode", () => {
       });
     });
 
-    // The rest have no related Elixir test: String gives an empty list and a binary.
     it("puts the reversed list in front of the result", () => {
       const acc = Type.list([Type.bitstring("X"), Type.integer(89)]);
       const result = upcase(Type.bitstring("ab"), acc, Type.atom("default"));

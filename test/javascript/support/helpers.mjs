@@ -25,6 +25,7 @@ import * as Elixir_Inspect_Tuple from "../../../assets/js/elixir/inspect/tuple.m
 import * as Elixir_Hologram_Query_Stage from "../../../assets/js/elixir/hologram/query/stage.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import FileLocks from "../../../assets/js/file_locks.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import IdentityTracker from "../../../assets/js/identity_tracker.mjs";
@@ -541,6 +542,20 @@ export function buildUndefinedFunctionErrorMsg(
   return `function ${moduleName}.${functionName}/${arity} is undefined (module ${moduleName} is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)`;
 }
 
+// Calls the function as another tab would, and gives its result. Another tab has the same files and the same
+// Web Locks, but knows nothing of the file changes that this one has under way. Only what the function
+// calls before its first await counts as the other tab's.
+export function callFromAnotherTab(callable) {
+  const {pending} = FileLocks;
+  FileLocks.pending = new Set();
+
+  try {
+    return callable();
+  } finally {
+    FileLocks.pending = pending;
+  }
+}
+
 export function callsInOrder(elems) {
   return elems.flatMap((elem) => [
     ["start", elem],
@@ -836,13 +851,15 @@ export function hideFormProperties(form) {
 }
 
 // A pid, a port and a reference of the client.
+// Keep these terms in sync with identifier_fixtures/0 in test/elixir/support/helpers.ex.
 export function identifierFixtures() {
   const {CLIENT_NODE, clientCreation} = NodeTable;
 
   return {
     pid: Type.pid(CLIENT_NODE, [11, 222, clientCreation]),
     port: Type.port(CLIENT_NODE, [11, clientCreation]),
-    reference: Type.reference(CLIENT_NODE, clientCreation, [3, 2, 1]),
+    // The second ID word is the scheduler's number, and the server takes only the numbers it has.
+    reference: Type.reference(CLIENT_NODE, clientCreation, [3, 1, 1]),
   };
 }
 

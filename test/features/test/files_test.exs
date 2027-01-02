@@ -16,6 +16,15 @@ defmodule HologramFeatureTests.FilesTest do
     assert_text(session, css("#result"), inspect(expected))
   end
 
+  # Waits until a tab asked for the lock of docs/new.txt and can't have it yet.
+  defp await_waiting_for_new_file(session, mode) do
+    await_script(session, """
+    return navigator.locks.query().then(({pending}) =>
+      pending.some(({mode, name}) => mode === "#{mode}" && name === "hologram_files/DOCS/NEW.TXT")
+    );
+    """)
+  end
+
   defp click_with_path(session, label, path) do
     session
     |> fill_in(css("#path"), with: path)
@@ -54,6 +63,28 @@ defmodule HologramFeatureTests.FilesTest do
     )
   end
 
+  # Holds the next write of a file in this tab open right before its end, until release_write/1 lets it go.
+  # Only that one write is held.
+  defp hold_next_write(session) do
+    script_result(session, """
+    const hold = {active: false, release: null};
+    const close = FileSystemWritableFileStream.prototype.close;
+    const released = new Promise((resolve) => (hold.release = resolve));
+
+    globalThis.__writeHold = hold;
+
+    FileSystemWritableFileStream.prototype.close = async function () {
+      FileSystemWritableFileStream.prototype.close = close;
+      hold.active = true;
+      await released;
+
+      return close.call(this);
+    };
+    """)
+
+    session
+  end
+
   defp loads_file_system?(session) do
     # Fails for a build without the script, instead of having every page pass.
     [digest] = ChunkRegistry.lookup_type(:file_system)
@@ -63,6 +94,17 @@ defmodule HologramFeatureTests.FilesTest do
       .getEntriesByType("resource")
       .some((entry) => new URL(entry.name).pathname === "#{RouterHelpers.chunk_bundle_path(digest)}");
     """)
+  end
+
+  # Opens the page in a tab that has the folder docs, and starts a write there that stays open.
+  defp open_tab_with_held_write(session, path, content) do
+    session
+    |> visit(WritePage)
+    |> click_with_path("Make folders", "docs")
+    |> assert_result({:make_folders, "docs", :ok})
+    |> hold_next_write()
+    |> click_with_path_and_content("Write file", path, content)
+    |> await_script("return globalThis.__writeHold.active;")
   end
 
   # Puts the files, given by their paths in the app's folder, in the browser's file system.
@@ -87,6 +129,12 @@ defmodule HologramFeatureTests.FilesTest do
       }
     })();
     """)
+
+    session
+  end
+
+  defp release_write(session) do
+    script_result(session, "globalThis.__writeHold.release();")
 
     session
   end
@@ -328,6 +376,73 @@ defmodule HologramFeatureTests.FilesTest do
       |> assert_result({:append_lines, "log.txt", :ok})
       |> click_with_path("Read lines", "log.txt")
       |> assert_result({:read_lines, "log.txt", Enum.sort(lines)})
+    end
+
+    feature "a write doesn't hold up another tab's changes of other files", %{session: session} do
+      first = open_tab_with_held_write(session, "docs/big.txt", "big")
+      first_tab = tab_handle(first)
+
+      first
+      |> open_tab(WritePage)
+      |> click_with_path("Make folders", "docs")
+      |> assert_result({:make_folders, "docs", :ok})
+      |> click_with_path_and_content("Write file", "docs/other.txt", "other")
+      |> assert_result({:write_file, "docs/other.txt", :ok})
+      |> click_with_path("Read file", "docs/other.txt")
+      |> assert_result({:read_file, "docs/other.txt", {:ok, "other"}})
+      |> click_with_path("Delete file", "docs/other.txt")
+      |> assert_result({:delete_file, "docs/other.txt", :ok})
+      |> focus_tab(first_tab)
+      # The write is still held, so all of the above ran during it.
+      |> assert_result({:make_folders, "docs", :ok})
+      |> release_write()
+      |> assert_result({:write_file, "docs/big.txt", :ok})
+      |> click_with_path("Read file", "docs/big.txt")
+      |> assert_result({:read_file, "docs/big.txt", {:ok, "big"}})
+    end
+
+    feature "a write waits for another tab's write of the same file", %{session: session} do
+      first = open_tab_with_held_write(session, "docs/new.txt", "from the first tab")
+      first_tab = tab_handle(first)
+
+      second =
+        first
+        |> open_tab(WritePage)
+        |> click_with_path_and_content("Write file", "docs/new.txt", "from the second tab")
+        |> await_waiting_for_new_file("exclusive")
+        |> assert_result(nil)
+
+      second_tab = tab_handle(second)
+
+      second
+      |> focus_tab(first_tab)
+      |> release_write()
+      |> assert_result({:write_file, "docs/new.txt", :ok})
+      |> focus_tab(second_tab)
+      |> assert_result({:write_file, "docs/new.txt", :ok})
+      |> click_with_path("Read file", "docs/new.txt")
+      |> assert_result({:read_file, "docs/new.txt", {:ok, "from the second tab"}})
+    end
+
+    feature "a read of a new file waits for another tab's write of it", %{session: session} do
+      first = open_tab_with_held_write(session, "docs/new.txt", "from the first tab")
+      first_tab = tab_handle(first)
+
+      second =
+        first
+        |> open_tab(WritePage)
+        |> click_with_path("Read file", "docs/new.txt")
+        |> await_waiting_for_new_file("shared")
+        |> assert_result(nil)
+
+      second_tab = tab_handle(second)
+
+      second
+      |> focus_tab(first_tab)
+      |> release_write()
+      |> assert_result({:write_file, "docs/new.txt", :ok})
+      |> focus_tab(second_tab)
+      |> assert_result({:read_file, "docs/new.txt", {:ok, "from the first tab"}})
     end
   end
 

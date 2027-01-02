@@ -241,7 +241,9 @@ defmodule Hologram.ExJsConsistency.Elixir.StringTest do
         String.contains?("abc", wrap_term(["x", "longer", "y" | :b]))
       end
     end
+  end
 
+  describe "contains?/2" do
     test "error frame carries args" do
       arg = wrap_term(:abc)
 

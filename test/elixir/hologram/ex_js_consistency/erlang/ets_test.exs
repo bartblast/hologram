@@ -723,9 +723,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "give_away/3" do
-    # The client-only test has no counterpart here:
-    # "a standard output device as the new owner or the heir"
-
     # Gives the table to a new process, which returns the message it gets and what the function
     # returns, and stays alive. Returns {pid, message, result}.
     defp give_to_process(table, fun \\ fn -> nil end) do
@@ -2215,9 +2212,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   # Each case runs with 3 and with 4 args, since the functions differ only for a missing key.
   describe "lookup_element/3 and lookup_element/4" do
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-
     test "gives the element, or a list of them in a bag" do
       for {type, objects, expected} <- [
             {:bag, [{:a, 2}, {:a, 1, 3}, {:a, 2}], [2, 1]},
@@ -2333,9 +2327,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "match/1, match/3, match_object/1 and match_object/3" do
-    # The client-only test has no counterpart here:
-    # "is in the trace once, above its caller"
-
     test "goes through the whole table" do
       for type <- @table_types,
           {limit, sizes} <- [{1, [1, 1, 1]}, {2, [2, 1]}, {3, [3]}, {4, [3]}],
@@ -2442,9 +2433,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "match/2 and match_object/2" do
-    # The client-only test has no counterpart here:
-    # "is in the trace once, above its caller"
-
     # Checks the variables match/2 gives and the objects match_object/2 gives in each type of table.
     # They're in key order only in an ordered set.
     defp assert_matched(objects, pattern, expected_vars, expected_objects) do
@@ -2550,9 +2538,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "match_spec_compile/1" do
-    # The client-only test has no counterpart here:
-    # "releases the compiled match specs that are no longer in memory"
-
     test "gives a new reference each time" do
       ref_1 = :ets.match_spec_compile([{:_, [], [1]}])
       ref_2 = :ets.match_spec_compile([{:_, [], [1]}])
@@ -5265,10 +5250,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "select_reverse/1 and select_reverse/3" do
-    # The client-only tests have no counterpart here:
-    # "reads an ordered set only as far as it needs to"
-    # "is in the trace once, above its caller"
-
     test "goes through an ordered set from the last key to the first" do
       table = new_table_with(:ordered_set, [{3}, {1}, {7}, {5}, {2}, {6}, {4}])
 
@@ -5877,9 +5858,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
   # the default.
   describe "update_counter/3 and update_counter/4" do
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-
     @counter_message "the value in the given position, in the object, is not an integer"
     @invalid_op_message "not a valid update operation"
 
@@ -6112,9 +6090,6 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
   # the default.
   describe "update_element/3 and update_element/4" do
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-
     test "updates the object with the key and no others" do
       for type <- [:ordered_set, :set],
           {element_spec, expected} <- [

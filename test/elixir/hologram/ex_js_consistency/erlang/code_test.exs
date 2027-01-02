@@ -7,6 +7,8 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
 
   use Hologram.Test.BasicCase, async: true
 
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+
   @moduletag :consistency
 
   defp format_debug_info_error(args) do
@@ -134,7 +136,8 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
   end
 
   describe "which/1" do
-    test "loaded module" do
+    @tag server_only: "the client has no files, so it gives an empty path"
+    test "loaded module, the path of its file" do
       assert [_char | _rest] = :code.which(String.Chars)
     end
 
@@ -144,6 +147,21 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
 
     test "not loaded, non-existing module" do
       assert :code.which(MyModule) == :non_existing
+    end
+
+    test "module loaded with a file" do
+      file = ~c"/my_dir/code_test_module.beam"
+      module = :code_test_module
+
+      on_exit(fn ->
+        :code.delete(module)
+        :code.purge(module)
+      end)
+
+      binary = compile_erlang("-module(#{module}).\n-export([value/0]).\nvalue() -> 1.\n")
+      {:module, ^module} = :code.load_binary(module, file, binary)
+
+      assert :code.which(module) == file
     end
 
     test "raises FunctionClauseError if the argument is not an atom" do

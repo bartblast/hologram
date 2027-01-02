@@ -19,6 +19,8 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
+// Client-only: it schedules an action in the browser. The checks of the action's arguments are covered by
+// test/elixir/hologram_test.exs.
 describe("Elixir_Hologram", () => {
   // The places it's refused in are also tested with real renders, in renderer_derived_test.mjs.
   describe("schedule_action/1", () => {

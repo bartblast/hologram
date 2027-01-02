@@ -169,9 +169,9 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeUtilTest do
       assert :unicode_util.gc([0, [[?a]]]) == [0, ?a]
     end
 
-    # Known difference: the client leaves the rest as it is, and gives [0, [[-1]]]. The data isn't valid, and both raise
-    # on the next call.
-    test "control character before a nested list that starts with an integer that isn't a character" do
+    # The data isn't valid, and both sides raise on the next call.
+    @tag server_only: "the client leaves the rest as it is"
+    test "control character before a nested list that starts with an integer that isn't a character, flattens the rest" do
       assert :unicode_util.gc([0, [[-1]]]) == [0, -1]
     end
 

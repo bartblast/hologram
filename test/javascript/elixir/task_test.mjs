@@ -26,8 +26,8 @@ describe("Elixir_Task", () => {
       ERTS.promiseRegistry.clear();
     });
 
-    // Code that can pause waits for the task in the scheduler's block instead (see
-    // Scheduler.awaitTask), so this one has no consistency twin.
+    // Client-only: the server waits for the task here. Code that can pause waits for it in the scheduler's
+    // block instead (see Scheduler.awaitTask).
     it("raises for a task, which can still be awaited elsewhere", () => {
       const promise = Promise.resolve(42);
       const taskStruct = ERTS.registerPromise(promise);

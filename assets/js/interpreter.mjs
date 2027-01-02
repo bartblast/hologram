@@ -416,8 +416,8 @@ export default class Interpreter {
   // unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/anonymous_function_test.exs,
   // * feature tests in test/features/test/function_calls/function_capture_test.exs,
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call anonymous function section).
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call function capture section).
+  // * consistency tests in test/javascript/ex_js_consistency/interpreter/calls_test.mjs (call anonymous function section),
+  // * consistency tests in test/javascript/elixir/function_clause_error_test.mjs (call with no matching clause section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Bytecode's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
@@ -542,8 +542,8 @@ export default class Interpreter {
   // interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/local_function_test.exs,
   // * feature tests in test/features/test/function_calls/remote_function_test.exs,
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call local function section).
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call remote function section).
+  // * consistency tests in test/javascript/ex_js_consistency/interpreter/calls_test.mjs (call named function section),
+  // * consistency tests in test/javascript/elixir/function_clause_error_test.mjs (call with no matching clause section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Bytecode's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
@@ -1781,6 +1781,25 @@ export default class Interpreter {
     error.rederive();
 
     throw error;
+  }
+
+  // Raises the reason from the server's function with the given identity, whose frame stands in place of
+  // the port function's own, like in raiseFunctionClauseError(). It's for an error that isn't about the
+  // args of the function, so the frame has only the arity. The reason is given unboxed, as in
+  // raiseBifError().
+  static raiseFromFunction(reason, module, functionName, arity) {
+    const error = HologramBoxedError.underived(
+      Interpreter.#boxErrorReason(reason),
+    );
+
+    Interpreter.#raiseInPlaceOfOwnFrame(error, {
+      module,
+      function: functionName,
+      arityOrArgs: arity,
+      file: null,
+      line: null,
+      errorInfo: null,
+    });
   }
 
   // Raises the error of a call of fun with the args (a JS array of terms) that canCallFun()

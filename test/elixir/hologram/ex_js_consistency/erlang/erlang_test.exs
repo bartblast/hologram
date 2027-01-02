@@ -6,6 +6,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   """
 
   use Hologram.Test.BasicCase, async: true
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2
@@ -13,6 +14,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   alias Hologram.Test.Helpers
 
   @moduletag :consistency
+
+  # A term that takes 71 bytes without the version byte, and fewer when it's compressed.
+  @compressible List.duplicate("hologram", 5)
 
   # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
   @deep_nesting 50_000
@@ -39,12 +43,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   @erts_info [error_info: %{module: :erl_erts_errors}]
 
-  # Loads a version of the module with the given name. The module is deleted and purged when the test
-  # exits.
+  @fun_info_items [
+    :pid,
+    :module,
+    :new_index,
+    :new_uniq,
+    :index,
+    :uniq,
+    :name,
+    :arity,
+    :env,
+    :refc,
+    :type
+  ]
+
+  # What fun_info/2 gives for each of its items.
+  defp fun_info_items(fun) do
+    for item <- @fun_info_items do
+      {^item, value} = :erlang.fun_info(fun, item)
+
+      {item, value}
+    end
+  end
+
+  defp external_fun_items(module, name, arity) do
+    [
+      pid: :undefined,
+      module: module,
+      new_index: :undefined,
+      new_uniq: :undefined,
+      index: :undefined,
+      uniq: :undefined,
+      name: name,
+      arity: arity,
+      env: [],
+      refc: :undefined,
+      type: :external
+    ]
+  end
+
+  # Loads a version of the module with the given name.
   defp load_module(name) do
     {:ok, ^name, binary} =
       :compile.forms([{:attribute, 1, :module, name}, {:eof, 1}], [:deterministic])
 
+    load_module(name, binary)
+  end
+
+  # Loads the module from its BEAM binary. The module is deleted and purged when the test exits.
+  defp load_module(name, binary) do
     on_exit(fn ->
       :code.purge(name)
       :code.delete(name)
@@ -363,6 +410,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.*(2, 3) === 6
     end
 
+    test "integer * integer crossing 2^53" do
+      assert :erlang.*(94_906_267, 94_906_267) === 9_007_199_515_875_289
+    end
+
     test "converts an integer of 2^64 or more the way the BEAM does" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
@@ -521,6 +572,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.+(1, 2) === 3
     end
 
+    test "integer + integer crossing 2^53" do
+      assert :erlang.+(9_007_199_254_740_991, 1) === 9_007_199_254_740_992
+    end
+
     test "converts an integer of 2^64 or more the way the BEAM does (integer on the left)" do
       n = Integer.pow(2, 120) + Integer.pow(2, 67) + 1
 
@@ -636,6 +691,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.++([1, 2], []) == [1, 2]
     end
 
+    test "shares a proper right list as the tail of the result" do
+      right = wrap_term([3, 4])
+      left = wrap_term([1, 2])
+      [1, 2 | tail] = :erlang.++(left, right)
+
+      assert :erts_debug.same(tail, right)
+    end
+
+    test "shares an improper right list as the tail of the result" do
+      right = wrap_term([3 | 4])
+      left = wrap_term([1, 2])
+      [1, 2 | tail] = :erlang.++(left, right)
+
+      assert :erts_debug.same(tail, right)
+    end
+
+    test "returns the left list itself when the right list is empty" do
+      left = wrap_term([1, 2])
+      result = :erlang.++(left, wrap_term([]))
+
+      assert :erts_debug.same(result, left)
+    end
+
     test "raises ArgumentError if the first argument is not a list" do
       assert_error ArgumentError, "argument error", {:erlang, :++, [:abc, []]}
     end
@@ -673,6 +751,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "negative integer" do
       assert :erlang.-(-123) == 123
+    end
+
+    test "integer at -2^53" do
+      assert :erlang.-(-9_007_199_254_740_992) === 9_007_199_254_740_992
     end
 
     test "0.0 (float)" do
@@ -725,6 +807,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "integer - integer" do
       assert :erlang.-(3, 2) === 1
+    end
+
+    test "integer - integer crossing -2^53" do
+      assert :erlang.-(-9_007_199_254_740_991, 1) === -9_007_199_254_740_992
     end
 
     test "converts an integer of 2^64 or more the way the BEAM does" do
@@ -818,6 +904,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "first list is empty" do
       assert :erlang.--([], [1, 2]) == []
+    end
+
+    test "shares the rest of the left list after the last removal when only the right list is short" do
+      left = Enum.to_list(1..20)
+      result = :erlang.--(left, wrap_term([3, 1]))
+
+      assert result == [2 | Enum.to_list(4..20)]
+
+      [2 | result_rest] = result
+      left_rest = Enum.drop(left, 3)
+
+      assert :erts_debug.same(result_rest, left_rest)
+    end
+
+    test "shares the rest of the left list after the last removal when both lists are long" do
+      left = Enum.to_list(1..20)
+      result = :erlang.--(left, wrap_term([3, 1, 5, 6, 7, 8, 9, 10, 11]))
+
+      assert result == [2, 4 | Enum.to_list(12..20)]
+
+      [2, 4 | result_rest] = result
+      left_rest = Enum.drop(left, 11)
+
+      assert :erts_debug.same(result_rest, left_rest)
     end
 
     test "long left list, short right list" do
@@ -1459,6 +1569,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, list, bitstring
   end
 
+  describe "</2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang.<(left, right) == true
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang.<(left, right) == false
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang.<(left, right) == true
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang.<(left, right) == false
+    end
+  end
+
   describe "=/=/2" do
     test "atom == atom" do
       assert :erlang."=/="(:a, :a) == false
@@ -1976,6 +2116,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, bitstring
   end
 
+  describe "=</2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang."=<"(left, right) == false
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang."=<"(left, right) == true
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang."=<"(left, right) == true
+    end
+  end
+
   describe "==/2" do
     test "atom == atom" do
       assert :erlang.==(:a, :a) == true
@@ -2360,6 +2530,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, list, bitstring
   end
 
+  describe ">/2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang.>(left, right) == false
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang.>(left, right) == true
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang.>(left, right) == false
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang.>(left, right) == false
+    end
+  end
+
   describe ">=/2" do
     test "atom == atom" do
       assert :erlang.>=(:a, :a) == true
@@ -2585,6 +2785,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     # TODO: port, bitstring
   end
 
+  describe ">=/2, integers on both sides of 2^53" do
+    test "2^53 - 1 vs 2^53" do
+      left = wrap_term(9_007_199_254_740_991)
+      right = wrap_term(9_007_199_254_740_992)
+
+      assert :erlang.>=(left, right) == false
+    end
+
+    test "2^53 vs 2^53 - 1" do
+      left = wrap_term(9_007_199_254_740_992)
+      right = wrap_term(9_007_199_254_740_991)
+
+      assert :erlang.>=(left, right) == true
+    end
+
+    test "-(2^53) vs -(2^53) + 1" do
+      left = wrap_term(-9_007_199_254_740_992)
+      right = wrap_term(-9_007_199_254_740_991)
+
+      assert :erlang.>=(left, right) == false
+    end
+
+    test "equal integers above 2^53" do
+      left = wrap_term(1_152_921_504_606_846_976)
+      right = wrap_term(1_152_921_504_606_846_976)
+
+      assert :erlang.>=(left, right) == true
+    end
+  end
+
   describe "abs/1" do
     test "positive float" do
       assert :erlang.abs(1.23) == 1.23
@@ -2608,6 +2838,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "zero integer" do
       assert :erlang.abs(0) == 0
+    end
+
+    test "integer at -2^53" do
+      assert :erlang.abs(-9_007_199_254_740_992) === 9_007_199_254_740_992
     end
 
     test "large positive integer" do
@@ -2816,10 +3050,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "alias/1" do
-    # The client-only tests have no counterparts here:
-    # "keeps whether priority was given"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     # Sends two messages to an alias made with the options, and returns how many of them came.
     defp count_delivered(opts) do
       ref = :erlang.alias(opts)
@@ -3422,6 +3652,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       # -1_006_518_773_863_120_376 = 0b1111001000001000001000001000001000001000001000001000001000001000
       assert :erlang.band(-347_706_485_516_350_676, -695_412_971_032_701_351) ==
                -1_006_518_773_863_120_376
+    end
+
+    test "result crossing JS Number.MAX_SAFE_INTEGER" do
+      # (2 ** 60 + 5) band (2 ** 61 + 3) == 1
+      assert :erlang.band(1_152_921_504_606_846_981, 2_305_843_009_213_693_955) == 1
     end
 
     # Subtracted from the operand, so a failure doesn't print a million-digit integer. A result at
@@ -4422,15 +4657,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  describe "binary_to_term/1" do
-    # Tests are organised into the same groups as the JS test file
-    # (test/javascript/erlang/erlang_test.mjs binary_to_term/1 describe block).
-    # ExUnit does not support nested describe blocks, so groups are marked with
-    # comment headers. Within each group: happy-paths, then parameterised tests,
-    # then group-specific errors.
-
-    # === integers ===
-
+  describe "binary_to_term/1, integers" do
     test "decodes small positive integer (SMALL_INTEGER_EXT)" do
       binary = :erlang.term_to_binary(42)
 
@@ -4545,9 +4772,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.binary_to_term(binary) == -42
     end
+  end
 
-    # === atoms ===
-
+  describe "binary_to_term/1, atoms" do
     test "decodes UTF-8 atom (ATOM_UTF8_EXT)" do
       name = "élixir"
       binary = <<131, 118, byte_size(name)::16, name::binary>>
@@ -4709,9 +4936,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
       assert :erlang.binary_to_term(binary) == String.to_atom(name)
     end
+  end
 
-    # === binaries ===
-
+  describe "binary_to_term/1, binaries" do
     test "decodes binary string (BINARY_EXT)" do
       binary = :erlang.term_to_binary("hello")
 
@@ -4752,9 +4979,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === tuples ===
-
+  describe "binary_to_term/1, tuples" do
     test "decodes small tuple (SMALL_TUPLE_EXT)" do
       binary = :erlang.term_to_binary({1, 2, 3})
 
@@ -4816,9 +5043,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === lists ===
-
+  describe "binary_to_term/1, lists" do
     test "decodes empty list (NIL_EXT)" do
       binary = :erlang.term_to_binary([])
 
@@ -4901,9 +5128,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === maps ===
-
+  describe "binary_to_term/1, maps" do
     test "decodes empty map" do
       binary = :erlang.term_to_binary(%{})
 
@@ -4981,8 +5208,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [binary]}
     end
 
-    # === floats ===
+    test "decodes a map holding both 0.0 and -0.0 keys" do
+      # MAP_EXT (116) arity=2, each key is a NEW_FLOAT_EXT (70)
+      binary = <<131, 116, 2::32, 70, -0.0::float, 97, 2, 70, 0.0::float, 97, 1>>
+      result = :erlang.binary_to_term(binary)
 
+      assert map_size(result) == 2
+      assert :erlang.map_get(+0.0, result) == 1
+      assert :erlang.map_get(-0.0, result) == 2
+    end
+
+    test ~S'decodes a map holding both {:a, :b} and {:"a),atom(b"} keys' do
+      binary =
+        <<131, 116, 2::32, 104, 1, 119, 9, "a),atom(b", 97, 2, 104, 2, 119, 1, "a", 119, 1, "b",
+          97, 1>>
+
+      assert :erlang.binary_to_term(binary) == %{{:a, :b} => 1, {:"a),atom(b"} => 2}
+    end
+  end
+
+  describe "binary_to_term/1, floats" do
     test "decodes NEW_FLOAT_EXT (IEEE 754 double)" do
       binary = :erlang.term_to_binary(3.14159)
 
@@ -5009,165 +5254,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = <<131, 99, padded::binary>>
 
       assert :erlang.binary_to_term(binary) == 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1.5" do
-      padded = String.pad_trailing("1.5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1.50000000000000000000e+00" do
-      padded = String.pad_trailing("1.50000000000000000000e+00", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text -0.0" do
-      padded = String.pad_trailing("-0.0", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -0.0
-    end
-
-    test "decodes FLOAT_EXT text 1.0e5" do
-      padded = String.pad_trailing("1.0e5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 100_000.0
-    end
-
-    test "decodes FLOAT_EXT text +1.5" do
-      padded = String.pad_trailing("+1.5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1.5E+00" do
-      padded = String.pad_trailing("1.5E+00", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 01.5" do
-      padded = String.pad_trailing("01.5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text 1,5" do
-      padded = String.pad_trailing("1,5", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
-    end
-
-    test "decodes FLOAT_EXT text -1,5e3" do
-      padded = String.pad_trailing("-1,5e3", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -1500.0
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1\"" do
-      padded = String.pad_trailing("1", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \" 1.5\"" do
-      padded = String.pad_trailing(" 1.5", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.5x\"" do
-      padded = String.pad_trailing("1.5x", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.5e\"" do
-      padded = String.pad_trailing("1.5e", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \".5\"" do
-      padded = String.pad_trailing(".5", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"0x10\"" do
-      padded = String.pad_trailing("0x10", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.5   \"" do
-      padded = String.pad_trailing("1.5   ", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1_0.0\"" do
-      padded = String.pad_trailing("1_0.0", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1e5\"" do
-      padded = String.pad_trailing("1e5", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"inf\"" do
-      padded = String.pad_trailing("inf", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "raises ArgumentError for FLOAT_EXT text \"1.\"" do
-      padded = String.pad_trailing("1.", 31, <<0>>)
-      binary = <<131, 99, padded::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
-    end
-
-    test "decodes FLOAT_EXT text, ignoring what follows the NUL" do
-      padded = String.pad_trailing("1.5\0xyz", 31, <<0>>)
-
-      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
     end
 
     test "raises ArgumentError for FLOAT_EXT with truncated data" do
@@ -5224,9 +5310,190 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === bitstrings ===
+  describe "binary_to_term/1, floats, FLOAT_EXT text" do
+    test "accepts 1.5" do
+      padded = String.pad_trailing("1.5", 31, <<0>>)
 
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 1.50000000000000000000e+00" do
+      padded = String.pad_trailing("1.50000000000000000000e+00", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts -0.0" do
+      padded = String.pad_trailing("-0.0", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -0.0
+    end
+
+    test "accepts 1.0e5" do
+      padded = String.pad_trailing("1.0e5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 100_000.0
+    end
+
+    test "accepts +1.5" do
+      padded = String.pad_trailing("+1.5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 1.5E+00" do
+      padded = String.pad_trailing("1.5E+00", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 01.5" do
+      padded = String.pad_trailing("01.5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts 1,5" do
+      padded = String.pad_trailing("1,5", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts -1,5e3" do
+      padded = String.pad_trailing("-1,5e3", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === -1500.0
+    end
+
+    test "ignores everything after the first NUL" do
+      padded = String.pad_trailing("1.5\0\nabc", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+
+    test "accepts a NUL in the last byte" do
+      zeros = String.duplicate("0", 27)
+
+      assert :erlang.binary_to_term(<<131, 99, "1.5", zeros::binary, 0>>) === 1.5
+    end
+
+    test "refuses text with no NUL" do
+      zeros = String.duplicate("0", 28)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [<<131, 99, "1.5", zeros::binary>>]}
+    end
+
+    test "refuses \"1\"" do
+      padded = String.pad_trailing("1", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \" 1.5\"" do
+      padded = String.pad_trailing(" 1.5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.5x\"" do
+      padded = String.pad_trailing("1.5x", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.5e\"" do
+      padded = String.pad_trailing("1.5e", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \".5\"" do
+      padded = String.pad_trailing(".5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"0x10\"" do
+      padded = String.pad_trailing("0x10", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.5   \"" do
+      padded = String.pad_trailing("1.5   ", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1_0.0\"" do
+      padded = String.pad_trailing("1_0.0", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1e5\"" do
+      padded = String.pad_trailing("1e5", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"inf\"" do
+      padded = String.pad_trailing("inf", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "refuses \"1.\"" do
+      padded = String.pad_trailing("1.", 31, <<0>>)
+      binary = <<131, 99, padded::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
+    test "ignores what follows the NUL" do
+      padded = String.pad_trailing("1.5\0xyz", 31, <<0>>)
+
+      assert :erlang.binary_to_term(<<131, 99, padded::binary>>) === 1.5
+    end
+  end
+
+  describe "binary_to_term/1, bitstrings" do
     test "decodes BIT_BINARY_EXT with partial byte" do
       # Bitstring with 5 bits
       bitstring = <<1::5>>
@@ -5236,10 +5503,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "decodes BIT_BINARY_EXT with full bytes (Bits=8)" do
-      bitstring = <<255, 0>>
-      binary = :erlang.term_to_binary(bitstring)
+      # The server encodes whole bytes as BINARY_EXT, so the bytes are written by hand.
+      # 131 - VERSION_NUMBER
+      # 77 - BIT_BINARY_EXT
+      # 0, 0, 0, 2 - length (2 bytes)
+      # 8 - bits used in the last byte
+      # 255, 0 - the data bytes
+      binary = <<131, 77, 0, 0, 0, 2, 8, 255, 0>>
 
-      assert :erlang.binary_to_term(binary) == bitstring
+      assert :erlang.binary_to_term(binary) == <<255, 0>>
     end
 
     test "raises ArgumentError for malformed BIT_BINARY_EXT with length exceeding data" do
@@ -5269,14 +5541,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === references ===
-
+  describe "binary_to_term/1, references" do
     test "decodes REFERENCE_EXT" do
       binary = <<131, 101, 119, 13, "nonode@nohost", 0, 0, 0, 42, 1>>
       result = :erlang.binary_to_term(binary)
 
+      # Another creation means another node, whose text has no creation.
       assert is_reference(result)
+
+      assert :erlang.term_to_binary(result) ==
+               <<131, 90, 1::16, 119, 13, "nonode@nohost", 1::32, 42::32>>
     end
 
     test "decodes REFERENCE_EXT with SMALL_ATOM_EXT" do
@@ -5291,16 +5567,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = <<131, 101, 115, 13, "nonode@nohost", 0, 0, 1, 200, 3>>
       result = :erlang.binary_to_term(binary)
 
+      # Another creation means another node, whose text has no creation.
       assert is_reference(result)
+
+      assert :erlang.term_to_binary(result) ==
+               <<131, 90, 1::16, 119, 13, "nonode@nohost", 3::32, 456::32>>
     end
 
     test "decodes NEW_REFERENCE_EXT" do
-      # Create a reference and encode/decode it
-      ref = make_ref()
-      binary = :erlang.term_to_binary(ref)
+      # NEW_REFERENCE_EXT of nonode@nohost, Len=3, Creation=0, ID words 1, 2 and 3
+      binary = <<131, 114, 3::16, 119, 13, "nonode@nohost", 0, 1::32, 2::32, 3::32>>
       result = :erlang.binary_to_term(binary)
 
       assert is_reference(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.ref_to_list(result) == ~c"#Ref<0.3.2.1>"
     end
 
     test "decodes NEW_REFERENCE_EXT with ATOM_EXT" do
@@ -5309,7 +5590,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       result = :erlang.binary_to_term(binary)
 
+      # Another creation means another node, whose text has no creation.
       assert is_reference(result)
+
+      assert :erlang.term_to_binary(result) ==
+               <<131, 90, 3::16, 119, 13, "nonode@nohost", 1::32, 1::32, 2::32, 3::32>>
     end
 
     test "decodes NEWER_REFERENCE_EXT with SMALL_ATOM_UTF8_EXT" do
@@ -5321,6 +5606,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_reference(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.ref_to_list(result) == ~c"#Ref<0.3.2.1>"
     end
 
     test "decodes NEWER_REFERENCE_EXT with ATOM_EXT" do
@@ -5332,6 +5619,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_reference(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.ref_to_list(result) == ~c"#Ref<0.3.2.1>"
     end
 
     test "raises ArgumentError for malformed NEW_REFERENCE_EXT with len exceeding data" do
@@ -5390,6 +5679,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
           3>>
 
       assert :erlang.binary_to_term(binary) === :erlang.binary_to_term(binary)
+    end
+
+    test "decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends" do
+      # NEWER_REFERENCE_EXT of nonode@nohost, Len=3, Creation=0, ID words 2, 1 and 3. The second one is
+      # the scheduler's number, and list_to_ref/1 raises for a number over the count of schedulers.
+      binary = <<131, 90, 3::16, 119, 13, "nonode@nohost", 0::32, 2::32, 1::32, 3::32>>
+
+      # The text has the ID words from the last one to the first.
+      assert :erlang.binary_to_term(binary) === :erlang.list_to_ref(~c"#Ref<0.3.1.2>")
     end
 
     test "raises ArgumentError for NEWER_REFERENCE_EXT with a non-atom node" do
@@ -5482,9 +5780,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert to_string(:erlang.ref_to_list(ref)) =~ ~r/^#Ref<\d+\.262144>$/
     end
+  end
 
-    # === PIDs ===
-
+  describe "binary_to_term/1, PIDs" do
     test "decodes PID_EXT" do
       # Manually construct PID_EXT binary
       # 131 - VERSION, 103 - PID_EXT, then node atom, ID, Serial, Creation
@@ -5494,15 +5792,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_pid(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.pid_to_list(result) == ~c"<0.100.50>"
     end
 
     test "decodes NEW_PID_EXT" do
-      # Create a PID and encode/decode it
-      pid = self()
-      binary = :erlang.term_to_binary(pid)
+      # NEW_PID_EXT of nonode@nohost, ID=100, Serial=50, Creation=0
+      binary = <<131, 88, 119, 13, "nonode@nohost", 100::32, 50::32, 0::32>>
       result = :erlang.binary_to_term(binary)
 
       assert is_pid(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.pid_to_list(result) == ~c"<0.100.50>"
     end
 
     test "decodes the same NEW_PID_EXT twice into equal PIDs" do
@@ -5588,9 +5889,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      {:erlang, :binary_to_term, [binary]}
       end
     end
+  end
 
-    # === ports ===
-
+  describe "binary_to_term/1, ports" do
     test "decodes PORT_EXT" do
       # Manually construct PORT_EXT binary
       # 131 - VERSION, 102 - PORT_EXT, then node atom, ID, Creation
@@ -5598,6 +5899,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.port_to_list(result) == ~c"#Port<0.5>"
     end
 
     test "decodes NEW_PORT_EXT" do
@@ -5607,15 +5910,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.port_to_list(result) == ~c"#Port<0.5>"
     end
 
     test "decodes V4_PORT_EXT" do
-      # Create a port and encode/decode it (modern Erlang uses V4_PORT_EXT)
-      port = hd(Port.list())
-      binary = :erlang.term_to_binary(port)
+      # V4_PORT_EXT of nonode@nohost, ID=5, Creation=0
+      binary = <<131, 120, 119, 13, "nonode@nohost", 5::64, 0::32>>
       result = :erlang.binary_to_term(binary)
 
       assert is_port(result)
+      assert node(result) == :nonode@nohost
+      assert :erlang.port_to_list(result) == ~c"#Port<0.5>"
+    end
+
+    test "decodes a V4_PORT_EXT id over 2^53 exactly" do
+      # ID = 2^53 + 1, Creation = 0
+      binary = <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_993::64, 0::32>>
+      result = :erlang.binary_to_term(binary)
+
+      assert :erlang.port_to_list(result) == ~c"#Port<0.9007199254740993>"
+    end
+
+    test "decodes V4_PORT_EXT ids either side of 2^53 into different ports" do
+      # IDs 2^53 and 2^53 + 1, Creation = 0
+      binary_1 = <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_992::64, 0::32>>
+      binary_2 = <<131, 120, 119, 13, "nonode@nohost", 9_007_199_254_740_993::64, 0::32>>
+
+      refute :erlang.binary_to_term(binary_1) === :erlang.binary_to_term(binary_2)
     end
 
     test "decodes the same V4_PORT_EXT twice into equal ports" do
@@ -5667,16 +5989,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert to_string(:erlang.port_to_list(port)) =~ ~r/^#Port<\d+\.1152921504606846976>$/
     end
+  end
 
-    # === exports (function captures) ===
-
+  describe "binary_to_term/1, exports (function captures)" do
     test "decodes EXPORT_EXT (function capture)" do
-      # Create a function capture and encode/decode it
-      fun = &Enum.map/2
-      binary = :erlang.term_to_binary(fun)
+      # EXPORT_EXT of &Enum.map/2
+      binary = <<131, 113, 119, 11, "Elixir.Enum", 119, 3, "map", 97, 2>>
       result = :erlang.binary_to_term(binary)
 
       assert is_function(result, 2)
+      assert Function.info(result, :module) == {:module, Enum}
+      assert Function.info(result, :name) == {:name, :map}
     end
 
     test "decodes a capture of an Elixir function that can be called" do
@@ -5769,9 +6092,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === local funs ===
-
+  describe "binary_to_term/1, local funs" do
     test "decodes NEW_FUN_EXT of a fun with no env" do
       binary = new_fun_binary("erlang_test_fun_no_env", 1)
       fun = :erlang.binary_to_term(binary)
@@ -5930,8 +6253,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [truncated]}
     end
 
-    # === native records ===
+    test "encodes a decoded fun to the same bytes, but for the pid" do
+      pid = <<88, 119, 13, "nonode@nohost", 5::32, 6::32, 0::32>>
+      binary = new_fun_binary("erlang_test_fun_reencoded", 20, env: [1], pid: pid)
+      expected = new_fun_binary("erlang_test_fun_reencoded", 20, env: [1])
 
+      result =
+        binary
+        |> :erlang.binary_to_term()
+        |> :erlang.term_to_binary()
+
+      assert result == expected
+    end
+  end
+
+  describe "binary_to_term/1, native records" do
     # OTP 28 has no native records.
     if String.to_integer(System.otp_release()) >= 29 do
       test "decodes RECORD_EXT of an exported record, fields in declaration order" do
@@ -6034,9 +6370,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      {:erlang, :binary_to_term, [binary]}
       end
     end
+  end
 
-    # === complex nested structures ===
-
+  describe "binary_to_term/1, complex nested structures" do
     test "decodes Code.fetch_docs/1 style tuple" do
       term = {:docs_v1, 1, :elixir, "text/markdown", %{}, %{}, []}
       binary = :erlang.term_to_binary(term)
@@ -6053,9 +6389,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.binary_to_term(binary) == term
     end
+  end
 
-    # === deeply nested terms ===
-
+  describe "binary_to_term/1, deeply nested terms" do
     test "improperList" do
       term = nest_deeply(1, &[&1 | 1])
       binary = :erlang.term_to_binary(term)
@@ -6121,8 +6457,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == nest_deeply(1, &%{&1 => 1, 5 => 6})
     end
 
-    # === compressed terms ===
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "RECORD_EXT" do
+        # my_mod:my_rec with a field x, not exported
+        opening =
+          :binary.copy(
+            <<67, 0, 0, 0, 1, 0, 119, 6, "my_mod", 119, 6, "my_rec", 119, 1, "x">>,
+            @deep_nesting
+          )
 
+        expected =
+          nest_deeply(1, &Hologram.NativeRecord.from_parts(:my_mod, :my_rec, false, x: &1))
+
+        assert :erlang.binary_to_term(<<131, opening::binary, 97, 1>>) == expected
+      end
+    end
+  end
+
+  describe "binary_to_term/1, compressed terms" do
     test "decodes compressed term (COMPRESSED tag 80) with repeated string" do
       # Real Erlang-generated compressed term for String.duplicate("hello", 100)
       # Generated with: :erlang.term_to_binary(String.duplicate("hello", 100), [compressed: 9])
@@ -6216,33 +6569,84 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "invalid external representation of a term"),
                    {:erlang, :binary_to_term, [binary]}
     end
+  end
 
-    # === local form ===
+  describe "binary_to_term/1, local form" do
+    test "gives back what the encoder wrote" do
+      term =
+        {self(), hd(Port.list()), make_ref(), build_pid(:nonode@nohost, 1, 2, 3),
+         build_pid(:n, 1, 2, 3), build_port(:n, 5, 3), build_ref(:n, 3, [1, 2]), %{a: [1, "abc"]}}
 
-    test "local form gives back the term" do
-      term = {self(), hd(Port.list()), make_ref(), %{a: [1, "abc"]}}
       binary = :erlang.term_to_binary(term, [:local])
 
       assert <<131, 121, _hash::32, _rest::binary>> = binary
       assert :erlang.binary_to_term(binary) == term
-      assert :erlang.binary_to_term(binary <> <<1, 2>>) == term
     end
 
-    test "local form leaves out the node of its own PID" do
+    test "reads an omitted node in every identifier format" do
       own_pid = pid("0.5.6")
-      binary = :erlang.term_to_binary(own_pid, [:local])
+      own_port = port("0.5")
+      own_ref = build_ref(:nonode@nohost, 0, [7, 0, 0])
 
-      assert <<131, 121, _hash::32, 88, 106, 5::32, 6::32, 0::32>> = binary
+      for {bytes, expected} <- [
+            {<<103, 106, 5::32, 6::32, 0>>, own_pid},
+            {<<88, 106, 5::32, 6::32, 0::32>>, own_pid},
+            {<<102, 106, 5::32, 0>>, own_port},
+            {<<89, 106, 5::32, 0::32>>, own_port},
+            {<<120, 106, 5::64, 0::32>>, own_port},
+            {<<101, 106, 7::32, 0>>, own_ref},
+            {<<114, 1::16, 106, 0, 7::32>>, own_ref},
+            {<<90, 1::16, 106, 0::32, 7::32>>, own_ref}
+          ] do
+        binary = local_form_binary(bytes)
+
+        assert :erlang.binary_to_term(binary) == {expected, 1}
+      end
     end
 
-    test "local form nested in a tuple, with terms around it" do
+    test "ignores the creation when the node is omitted" do
+      binary = local_form_binary(<<88, 106, 5::32, 6::32, 9::32>>)
+
+      assert :erlang.binary_to_term(binary) == {pid("0.5.6"), 1}
+    end
+
+    test "raises ArgumentError for a creation over 3 in an old format when the node is omitted" do
+      assert_invalid_term(local_form_binary(<<103, 106, 5::32, 6::32, 4>>))
+    end
+
+    test "raises ArgumentError for a too large ID when the node is omitted" do
+      # PID ID=2^28, port ID=2^60
+      assert_invalid_term(local_form_binary(<<88, 106, 268_435_456::32, 6::32, 0::32>>))
+
+      assert_invalid_term(local_form_binary(<<120, 106, 1_152_921_504_606_846_976::64, 0::32>>))
+    end
+
+    test "ignores trailing bytes" do
+      binary = :erlang.term_to_binary(self(), [:local])
+
+      assert :erlang.binary_to_term(binary <> <<1, 2>>) == self()
+    end
+
+    test "nested in a tuple, with terms around it" do
       <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
       binary = <<131, 104, 4, 97, 1, local::binary, local::binary, 97, 2>>
 
       assert :erlang.binary_to_term(binary) == {1, self(), self(), 2}
     end
 
-    test "local form inside compressed data, with bytes after it" do
+    test "as a map key and value and a list's tail" do
+      <<131, key::binary>> = :erlang.term_to_binary(self(), [:local])
+      <<131, value::binary>> = :erlang.term_to_binary(1, [:local])
+      <<131, tail::binary>> = :erlang.term_to_binary([2], [:local])
+
+      assert :erlang.binary_to_term(<<131, 116, 1::32, key::binary, value::binary>>) ==
+               %{self() => 1}
+
+      # LIST_EXT of 1 item, with STRING_EXT [2] as the tail
+      assert :erlang.binary_to_term(<<131, 108, 1::32, 97, 1, tail::binary>>) == [1, 2]
+    end
+
+    test "inside compressed data, with bytes after it" do
       <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
       payload = local <> <<9>>
       binary = <<131, 80, byte_size(payload)::32, :zlib.compress(payload)::binary>>
@@ -6258,24 +6662,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == {self()}
     end
 
-    test "raises ArgumentError for a local form with a wrong hash" do
-      <<prefix::binary-size(2), hash::32, rest::binary>> =
-        :erlang.term_to_binary(self(), [:local])
+    test "deeply nested" do
+      # Only the innermost hash is checked, so the outer ones can be 0
+      opening = :binary.copy(<<121, 0::32>>, @deep_nesting)
+      <<131, local::binary>> = :erlang.term_to_binary(1, [:local])
 
-      binary = <<prefix::binary, hash + 1::32, rest::binary>>
-
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
+      assert :erlang.binary_to_term(<<131, opening::binary, local::binary>>) == 1
     end
 
-    test "raises ArgumentError for a local form with a changed term" do
-      <<prefix::binary-size(6), _tag, _value>> = :erlang.term_to_binary(5, [:local])
-      binary = <<prefix::binary, 97, 6>>
+    test "raises ArgumentError for an omitted node after a nested local form" do
+      <<131, local::binary>> = :erlang.term_to_binary(self(), [:local])
 
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid external representation of a term"),
-                   {:erlang, :binary_to_term, [binary]}
+      # NEW_PID_EXT (88), Node=NIL_EXT, ID=5, Serial=6, Creation=0
+      assert_invalid_term(
+        <<131, 121, 0::32, 104, 2, local::binary, 88, 106, 5::32, 6::32, 0::32>>
+      )
+    end
+
+    test "raises ArgumentError for a wrong hash" do
+      <<131, 121, hash::32, rest::binary>> = :erlang.term_to_binary(self(), [:local])
+      local = <<121, hash + 1::32, rest::binary>>
+
+      assert_invalid_term(<<131, local::binary>>)
+      assert_invalid_term(<<131, 104, 1, local::binary>>)
+    end
+
+    test "raises ArgumentError when any byte of the hash or the term changed" do
+      binary = :erlang.term_to_binary(self(), [:local])
+
+      for index <- 2..(byte_size(binary) - 1) do
+        <<prefix::binary-size(^index), byte, rest::binary>> = binary
+
+        assert_invalid_term(<<prefix::binary, Bitwise.bxor(byte, 1), rest::binary>>)
+      end
     end
 
     test "raises ArgumentError for an omitted node outside a local form" do
@@ -6293,14 +6712,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "raises ArgumentError for a local form where only an atom is accepted" do
+    test "raises ArgumentError where only an atom is accepted" do
       <<131, atom::binary>> = :erlang.term_to_binary(:x, [:local])
 
-      # PID node, then module and function of a capture
+      # PID node, then module and function of a capture, then field name of a native record
       for binary <- [
             <<131, 88, atom::binary, 5::32, 0::32, 1::32>>,
             <<131, 113, atom::binary, 119, 1, ?x, 97, 0>>,
-            <<131, 113, 119, 1, ?x, atom::binary, 97, 0>>
+            <<131, 113, 119, 1, ?x, atom::binary, 97, 0>>,
+            <<131, 67, 1::32, 0, 119, 1, ?x, 119, 1, ?x, atom::binary, 97, 1>>
           ] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid external representation of a term"),
@@ -6316,8 +6736,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # === error handling ===
+    test "raises ArgumentError for compressed data inside a local form" do
+      # <<97, 1>> compressed with :zlib.compress/1
+      stream = <<120, 156, 75, 100, 4, 0, 0, 197, 0, 99>>
 
+      assert_invalid_term(local_form_binary(<<80, 2::32, stream::binary>>))
+    end
+  end
+
+  describe "binary_to_term/1, error handling" do
     test "raises ArgumentError if argument is not a binary" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a binary"),
@@ -6395,135 +6822,127 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "no options" do
       assert :erlang.binary_to_term(<<131, 97, 42, 99>>, []) == 42
     end
+  end
 
-    # === used ===
-
-    test "used, plain term" do
+  describe "binary_to_term/2, used" do
+    test "plain term" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:used]) == {42, 3}
     end
 
-    test "used, nested term" do
+    test "nested term" do
       binary = :erlang.term_to_binary({1, "ab"})
 
       assert :erlang.binary_to_term(binary, [:used]) == {{1, "ab"}, 12}
     end
 
-    test "used doesn't count the bytes after the term" do
+    test "doesn't count the bytes after the term" do
       assert :erlang.binary_to_term(<<131, 97, 42, 99, 99, 99>>, [:used]) == {42, 3}
     end
 
-    test "used, compressed term" do
+    test "compressed term" do
       # <<97, 1>> compressed with :zlib.compress/1
       binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99>>
 
       assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
     end
 
-    test "used doesn't count the bytes after the compressed data" do
+    test "doesn't count the bytes after the compressed data" do
       binary = <<131, 80, 2::32, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99, "zz">>
 
       assert :erlang.binary_to_term(binary, [:used]) == {1, 16}
     end
 
-    test "used counts the whole compressed data when it has bytes after the term" do
+    test "counts the whole compressed data when it has bytes after the term" do
       # <<97, 1, 9, 9, 9>> compressed with :zlib.compress/1
       binary = <<131, 80, 5::32, 120, 156, 75, 100, 228, 228, 228, 4, 0, 2, 36, 0, 126, "zz">>
 
       assert :erlang.binary_to_term(binary, [:used]) == {1, 19}
     end
 
-    test "used, repeated" do
+    test "repeated" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:used, :used]) == {42, 3}
     end
+  end
 
-    # === safe ===
-
-    test "safe, alone" do
+  describe "binary_to_term/2, safe" do
+    test "alone" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe]) == 42
     end
 
-    test "safe, with used" do
+    test "with used" do
       assert :erlang.binary_to_term(<<131, 97, 42>>, [:safe, :used]) == {42, 3}
     end
 
-    test "safe, atoms that exist" do
+    test "atoms that exist" do
       assert :erlang.binary_to_term(<<131, 119, 3, "abc">>, [:safe]) == :abc
       assert :erlang.binary_to_term(<<131, 104, 2, 119, 3, "abc", 97, 1>>, [:safe]) == {:abc, 1}
     end
 
-    test "safe, refuses names that don't exist as atoms, and doesn't make them" do
-      # No atom has the name of a new reference.
+    # No atom has the name of a new reference.
+
+    test "refuses an atom that doesn't exist, and doesn't make it" do
+      name = inspect(make_ref())
+      unknown = <<119, byte_size(name), name::binary>>
+
+      assert_unsafe_term(<<131, unknown::binary>>)
+      assert_unsafe_term(<<131, unknown::binary>>, [:safe, :used])
+      assert_unsafe_term(<<131, 104, 2, 97, 1, unknown::binary>>)
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+    end
+
+    test "refuses an atom that doesn't exist in each atom format" do
       name = inspect(make_ref())
       size = byte_size(name)
-      unknown = <<119, size, name::binary>>
+
+      assert_unsafe_term(<<131, 100, size::16, name::binary>>)
+      assert_unsafe_term(<<131, 115, size, name::binary>>)
+      assert_unsafe_term(<<131, 118, size::16, name::binary>>)
+      assert_unsafe_term(<<131, 119, size, name::binary>>)
+
+      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+    end
+
+    test "makes an atom that doesn't exist without the option" do
+      name_1 = inspect(make_ref())
+      name_2 = inspect(make_ref())
+
+      for name <- [name_1, name_2] do
+        assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+      end
+
+      result_1 = :erlang.binary_to_term(<<131, 119, byte_size(name_1), name_1::binary>>, [])
+      result_2 = :erlang.binary_to_term(<<131, 119, byte_size(name_2), name_2::binary>>)
+
+      assert :erlang.binary_to_existing_atom(name_1, :utf8) == result_1
+      assert :erlang.binary_to_existing_atom(name_2, :utf8) == result_2
+    end
+
+    test "refuses an external fun whose module or function doesn't exist as an atom" do
+      name = inspect(make_ref())
+      unknown = <<119, byte_size(name), name::binary>>
       known = <<119, 5, "lists">>
 
-      binaries = [
-        # each atom format
-        <<131, 100, size::16, name::binary>>,
-        <<131, 115, size, name::binary>>,
-        <<131, 118, size::16, name::binary>>,
-        <<131, unknown::binary>>,
-        # a tuple's item
-        <<131, 104, 2, 97, 1, unknown::binary>>,
-        # an external fun's module and function
-        <<131, 113, unknown::binary, known::binary, 97, 2>>,
-        <<131, 113, known::binary, unknown::binary, 97, 2>>,
-        # a fun's module
-        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, unknown::binary, 97, 0, 97, 0, 103,
-          known::binary, 1::32, 0::32, 0>>,
-        # the node of a PID, a port and a reference
-        <<131, 88, unknown::binary, 1::32, 0::32, 5::32>>,
-        <<131, 120, unknown::binary, 1::64, 5::32>>,
-        <<131, 90, 1::16, unknown::binary, 5::32, 1::32>>
-      ]
-
-      for binary <- binaries do
-        assert_error ArgumentError,
-                     build_argument_error_msg(
-                       1,
-                       "invalid or unsafe external representation of a term"
-                     ),
-                     {:erlang, :binary_to_term, [binary, [:safe]]}
-      end
-
-      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
+      assert_unsafe_term(<<131, 113, unknown::binary, known::binary, 97, 2>>)
+      assert_unsafe_term(<<131, 113, known::binary, unknown::binary, 97, 2>>)
     end
 
-    if String.to_integer(System.otp_release()) >= 29 do
-      test "safe, refuses a native record whose module, name or field doesn't exist as an atom" do
-        name = inspect(make_ref())
-        unknown = <<119, byte_size(name), name::binary>>
-        known = <<119, 5, "lists">>
-
-        binaries = [
-          <<131, 67, 0::32, 0, unknown::binary, known::binary>>,
-          <<131, 67, 0::32, 0, known::binary, unknown::binary>>,
-          <<131, 67, 1::32, 0, known::binary, known::binary, unknown::binary, 97, 1>>
-        ]
-
-        for binary <- binaries do
-          assert_error ArgumentError,
-                       build_argument_error_msg(
-                         1,
-                         "invalid or unsafe external representation of a term"
-                       ),
-                       {:erlang, :binary_to_term, [binary, [:safe]]}
-        end
-      end
+    @tag server_only:
+           "the BEAM refuses a function that no loaded module exports, the client accepts it until #3306 is fixed"
+    test "refuses an external fun of atoms that exist, whose function doesn't exist" do
+      assert_unsafe_term(<<131, 113, 119, 5, "lists", 119, 3, "map", 97, 77>>)
     end
 
-    test "makes an atom that doesn't exist without safe" do
+    test "refuses a PID, port or reference whose node doesn't exist as an atom" do
       name = inspect(make_ref())
+      node = <<119, byte_size(name), name::binary>>
 
-      assert_raise ArgumentError, fn -> :erlang.binary_to_existing_atom(name, :utf8) end
-
-      result = :erlang.binary_to_term(<<131, 119, byte_size(name), name::binary>>, [])
-
-      assert :erlang.binary_to_existing_atom(name, :utf8) == result
+      assert_unsafe_term(<<131, 88, node::binary, 1::32, 0::32, 5::32>>)
+      assert_unsafe_term(<<131, 120, node::binary, 1::64, 5::32>>)
+      assert_unsafe_term(<<131, 90, 1::16, node::binary, 5::32, 1::32>>)
     end
 
-    test "safe, PIDs and references of this node" do
+    test "accepts a PID and a reference of this node" do
       for term <- [self(), make_ref()] do
         binary = :erlang.term_to_binary(term)
 
@@ -6531,21 +6950,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # === errors ===
+    test "refuses a fun whose module doesn't exist as an atom" do
+      name = inspect(make_ref())
+      unknown = <<119, byte_size(name), name::binary>>
+      known = <<119, 5, "lists">>
 
-    test "raises ArgumentError if the options aren't a list" do
+      # NEW_FUN_EXT with no free vars, and a PID_EXT at the end
+      fun_binary = fn module ->
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, module::binary, 97, 0, 97, 0, 103,
+          known::binary, 1::32, 0::32, 0>>
+      end
+
+      known_binary = fun_binary.(known)
+
+      assert is_function(:erlang.binary_to_term(known_binary, [:safe]), 1)
+      assert_unsafe_term(fun_binary.(unknown))
+    end
+
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "refuses a native record whose module, name or field doesn't exist as an atom" do
+        name = inspect(make_ref())
+        unknown = <<119, byte_size(name), name::binary>>
+        known = <<119, 5, "lists">>
+
+        assert_unsafe_term(<<131, 67, 0::32, 0, unknown::binary, known::binary>>)
+        assert_unsafe_term(<<131, 67, 0::32, 0, known::binary, unknown::binary>>)
+
+        assert_unsafe_term(
+          <<131, 67, 1::32, 0, known::binary, known::binary, unknown::binary, 97, 1>>
+        )
+      end
+    end
+  end
+
+  describe "binary_to_term/2, errors" do
+    test "options not a list" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a list"),
                    {:erlang, :binary_to_term, [<<131, 97, 42>>, :used]}
     end
 
-    test "raises ArgumentError if the options aren't a proper list" do
+    test "options not a proper list" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a proper list"),
                    {:erlang, :binary_to_term, [<<131, 97, 42>>, [:used | :a]]}
     end
 
-    test "raises ArgumentError for an invalid option" do
+    test "invalid option" do
       for opt <- [{:used, true}, :unsafe] do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
@@ -6559,13 +7010,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_term, [<<1>>, [:a]]}
     end
 
-    test "raises ArgumentError for an invalid option next to a non-binary" do
+    test "invalid option next to a non-binary" do
       assert_error ArgumentError,
                    "errors were found at the given arguments:\n\n  * 1st argument: not a binary\n  * 2nd argument: invalid option in list\n",
                    {:erlang, :binary_to_term, [:a, [:a]]}
     end
 
-    test "raises ArgumentError if the first argument is not a binary" do
+    test "not a binary" do
       for term <- [:a, <<1::1, 0::1, 1::1>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "not a binary"),
@@ -6573,7 +7024,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "raises ArgumentError for invalid content" do
+    test "invalid content" do
       for binary <- [<<>>, <<1>>, <<131>>, <<131, 80, 2::32, 1>>] do
         assert_error ArgumentError,
                      build_argument_error_msg(1, "invalid external representation of a term"),
@@ -6581,7 +7032,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "raises ArgumentError for invalid content with safe" do
+    test "invalid content with safe" do
       assert_error ArgumentError,
                    build_argument_error_msg(
                      1,
@@ -6718,6 +7169,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bnot(-9_007_199_254_740_992) == 9_007_199_254_740_991
     end
 
+    test "result crossing JS Number.MIN_SAFE_INTEGER" do
+      # bnot Number.MAX_SAFE_INTEGER == -(2 ** 53)
+      assert :erlang.bnot(9_007_199_254_740_991) == -9_007_199_254_740_992
+    end
+
     # Added to the operand, so a failure doesn't print a million-digit integer.
     test "result just below the integer size limit" do
       integer = max_integer() - 1
@@ -6826,6 +7282,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                -36_600_682_685_931_651
     end
 
+    test "arguments crossing JS Number.MAX_SAFE_INTEGER" do
+      # 2 ** 52 bor (2 ** 52 - 1) == Number.MAX_SAFE_INTEGER, 2 ** 53 bor -1 == -1
+      assert :erlang.bor(4_503_599_627_370_496, 4_503_599_627_370_495) == 9_007_199_254_740_991
+      assert :erlang.bor(9_007_199_254_740_992, -1) == -1
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bor(1.0, 2)",
@@ -6895,6 +7357,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       #  -9_007_199_254_740_992 = 0b1111111111100000000000000000000000000000000000000000000000000000
       # -18_014_398_509_481_984 = 0b1111111111000000000000000000000000000000000000000000000000000000
       assert :erlang.bsl(-9_007_199_254_740_992, 1) == -18_014_398_509_481_984
+    end
+
+    test "result crossing JS Number.MAX_SAFE_INTEGER" do
+      # 2 ** 52 + 1 bsl 1 == 2 ** 53 + 2
+      assert :erlang.bsl(4_503_599_627_370_497, 1) == 9_007_199_254_740_994
     end
 
     # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
@@ -7009,6 +7476,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       # -18_014_398_509_481_984 = 0b1111111111000000000000000000000000000000000000000000000000000000
       #  -9_007_199_254_740_992 = 0b1111111111100000000000000000000000000000000000000000000000000000
       assert :erlang.bsr(-18_014_398_509_481_984, 1) == -9_007_199_254_740_992
+    end
+
+    test "result crossing JS Number.MAX_SAFE_INTEGER" do
+      # 2 ** 53 bsr 1 == 2 ** 52
+      assert :erlang.bsr(9_007_199_254_740_992, 1) == 4_503_599_627_370_496
     end
 
     # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
@@ -7185,6 +7657,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                969_918_091_177_188_725
     end
 
+    test "arguments crossing JS Number.MIN_SAFE_INTEGER" do
+      # Number.MAX_SAFE_INTEGER bxor -1 == -(2 ** 53)
+      assert :erlang.bxor(9_007_199_254_740_991, -1) == -9_007_199_254_740_992
+    end
+
     # Added to the operand, so a failure doesn't print a million-digit integer.
     test "result just below the integer size limit" do
       integer = max_integer() - 1
@@ -7260,6 +7737,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.byte_size(bitstring) == 2
     end
 
+    test "part of a binary starting off a byte boundary" do
+      <<_skipped::4, part::bitstring-size(16), _rest::bitstring>> = wrap_term("abc")
+
+      assert :erlang.byte_size(part) == 2
+    end
+
     test "not bitstring" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a bitstring"),
@@ -7283,9 +7766,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "cancel_timer/1" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     test "returns the milliseconds left and stops the timer" do
       ref_1 = :erlang.send_after(60_000, self(), @message)
@@ -7386,9 +7866,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "cancel_timer/2" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     setup do
       [ref: :erlang.send_after(60_000, self(), @message)]
@@ -7628,14 +8105,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       ArgumentError -> false
     end
 
-    test "call_on_load_function/1 returns what the function gives" do
+    test "call_on_load_function/1, returns what the function gives" do
       load_pending(:erlang_test_pending_1)
 
       assert :erlang.call_on_load_function(:erlang_test_pending_1) == :b
       refute :erlang.module_loaded(:erlang_test_pending_1)
     end
 
-    test "call_on_load_function/1 raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom" do
+    test "call_on_load_function/1, raises ArgumentError if the module isn't waiting for its on_load function, or isn't an atom" do
       load_module(:erlang_test_pending_2)
 
       for term <- [:erlang_test_pending_2, :erlang_test_not_loaded, 1] do
@@ -7645,14 +8122,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "finish_after_on_load/2 makes the module current when it's kept" do
+    test "finish_after_on_load/2, makes the module current when it's kept" do
       load_pending(:erlang_test_pending_3)
 
       assert :erts_code_purger.finish_after_on_load(:erlang_test_pending_3, true) == :ok
       assert :erlang.module_loaded(:erlang_test_pending_3)
     end
 
-    test "finish_after_on_load/2 raises ArgumentError if an argument is invalid" do
+    test "finish_after_on_load/2, leaves the module as it is when it isn't kept" do
+      load_pending(:erlang_test_pending_7)
+
+      assert :erts_code_purger.finish_after_on_load(:erlang_test_pending_7, false) == :ok
+      refute :erlang.module_loaded(:erlang_test_pending_7)
+    end
+
+    test "finish_after_on_load/2, raises ArgumentError if an argument is invalid" do
       for args <- [[:erlang_test_not_loaded, true], [1, true]] do
         assert_error ArgumentError,
                      "argument error",
@@ -7660,7 +8144,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "finish_loading/1 loads each module" do
+    test "finish_loading/1, loads each module" do
       names = [:erlang_test_prepared_1, :erlang_test_prepared_2]
 
       assert finish_all(names) == :ok
@@ -7692,7 +8176,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute :erlang.module_loaded(:erlang_test_pending_4)
     end
 
-    test "finish_loading/1 raises ArgumentError if the argument is not a proper list of prepared code" do
+    test "finish_loading/1, raises ArgumentError if the argument is not a proper list of prepared code" do
       loaded = prepare(:erlang_test_prepared_7)
       :erlang.finish_loading([loaded])
 
@@ -7701,7 +8185,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "finish_loading/1 raises SystemLimitError if one of several modules has an on_load function" do
+    test "finish_loading/1, raises SystemLimitError if one of several modules has an on_load function" do
       codes = [prepare(:erlang_test_prepared_8), prepare(:erlang_test_pending_5, true)]
 
       assert_error SystemLimitError,
@@ -7711,7 +8195,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute :erlang.module_loaded(:erlang_test_prepared_8)
     end
 
-    test "has_prepared_code_on_load/1 tells whether the module has an on_load function" do
+    test "has_prepared_code_on_load/1, tells whether the module has an on_load function" do
       code = prepare(:erlang_test_prepared_9)
       refute :erlang.has_prepared_code_on_load(code)
 
@@ -7719,7 +8203,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.has_prepared_code_on_load(code_with_on_load)
     end
 
-    test "has_prepared_code_on_load/1 raises ArgumentError if the argument is not prepared code" do
+    test "has_prepared_code_on_load/1, raises ArgumentError if the argument is not prepared code" do
       for term <- [:a, make_ref()] do
         assert_error ArgumentError,
                      "argument error",
@@ -8186,8 +8670,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # The client-only test has no counterpart here:
-    # "gives an error for a line over packet_size when line_length is not over packet_size"
     test "limits a line with line_length and packet_size" do
       rows = [
         # line_length cuts the line
@@ -8218,8 +8700,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # The checks of otp_9389_line in OTP's decode_packet_SUITE. The last one is client-only, see the
-    # comment above.
+    # The checks of otp_9389_line in OTP's decode_packet_SUITE. The last one has a test of its own, which
+    # is client-only.
     test "reads the lines of OTP's test of packet_size and line_length" do
       line_1 = "0123456789012345678\n"
       line_2 = "0123456789\n"
@@ -8913,9 +9395,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :delete_module, [:erlang_test_delete_module_2]}
     end
 
-    # The client-only test has no counterpart here:
-    # "returns true for a module that came with the page and leaves it"
-
     test "raises ArgumentError if the argument is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -8937,9 +9416,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "demonitor/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes away a monitor that hasn't fired, so it never fires" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
       ref = :erlang.monitor(:process, pid)
@@ -8974,6 +9450,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       spawn(fn ->
         ref = :erlang.monitor(:process, target)
+
+        # Waits until the target has the monitor. Without it, the exit signal of the test process can
+        # get there first.
+        {:monitored_by, [_pid]} = :erlang.process_info(target, :monitored_by)
+
         send(test_pid, {:monitored, ref})
         receive do: (message -> send(test_pid, {:forwarded, message}))
       end)
@@ -9008,9 +9489,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "demonitor/2" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     # Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
     defp fired_monitor do
       pid = spawn(fn -> Process.sleep(:infinity) end)
@@ -9454,6 +9932,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "divides evenly" do
       assert :erlang.div(12, 4) === 3
+    end
+
+    test "divides a big integer into the safe range" do
+      assert :erlang.div(18_014_398_509_481_984, 4) === 4_503_599_627_370_496
+    end
+
+    test "divides the max safe integer exactly" do
+      assert :erlang.div(9_007_199_254_740_991, 2) === 4_503_599_627_370_495
     end
 
     test "truncates toward zero for positive result" do
@@ -10131,11 +10617,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "exit/2" do
-    # The client-only tests have no counterpart here:
-    # "throws a ProcessExit outside the loop when the caller sends itself a reason that ends it"
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     # Spawns a process that sets trap_exit, tells the caller it's ready, then sends the caller each
     # message it gets.
     defp spawn_waiting(trap_exit) do
@@ -10609,10 +11090,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "exit/3" do
     @valid_options [[], [:priority], [:priority, :priority]]
 
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends each reason to the caller and to another process, by PID and alias, with each option" do
       for options <- @valid_options do
         assert_exit_signals(:exit, [options], true)
@@ -10673,10 +11150,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "exit_signal/2" do
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends each reason to the caller and to another process, by PID and alias" do
       assert_exit_signals(:exit_signal, [], false)
     end
@@ -10706,10 +11179,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   if String.to_integer(System.otp_release()) >= 29 do
     describe "exit_signal/3" do
       @valid_options [[], [:priority], [:priority, :priority]]
-
-      # The client-only tests have no counterpart here:
-      # "is in the trace once, above its caller"
-      # "throws when the build doesn't ship the scheduler"
 
       test "sends each reason to the caller and to another process, by PID and alias, with each option" do
         for options <- @valid_options do
@@ -10807,19 +11276,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "local", %{term: term} do
       assert :erlang.external_size(term, [:local]) == 222
     end
+  end
 
-    test "raises ArgumentError on an invalid option" do
-      for opts <- [
-            [:bad],
-            [:deterministic, :local],
-            [minor_version: 3],
-            [compressed: 10],
-            [compressed: -1],
-            [{:minor_version, 1, 2}]
-          ] do
+  describe "external_size/2, error handling" do
+    for {title, opts} <- [
+          {"unknown atom", [:bad]},
+          {"deterministic with local", [:deterministic, :local]},
+          {"minor version above 2", [minor_version: 3]},
+          {"compression level above 9", [compressed: 10]},
+          {"compression level below 0", [compressed: -1]},
+          {"a tuple of another size", [{:minor_version, 1, 2}]}
+        ] do
+      @opts opts
+
+      test "raises ArgumentError on #{title}" do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
-                     {:erlang, :external_size, [1, opts]}
+                     {:erlang, :external_size, [1, @opts]}
       end
     end
 
@@ -11469,54 +11942,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.float_to_binary(@input_above_10, [:compact, :short]) == short_result
     end
 
-    test "multiple opts - last opt is :scientific" do
+    test "multiple opts, last opt is :scientific" do
       assert :erlang.float_to_binary(7.12, [{:decimals, 4}, {:scientific, 3}]) == "7.120e+00"
     end
 
-    test "multiple opts - last opt is :scientific followed by :compact" do
+    test "multiple opts, last opt is :scientific followed by :compact" do
       assert :erlang.float_to_binary(7.12, [{:decimals, 4}, {:scientific, 3}, :compact]) ==
                "7.120e+00"
     end
 
-    test "multiple opts - last opt is :scientific preceded by :compact" do
+    test "multiple opts, last opt is :scientific preceded by :compact" do
       assert :erlang.float_to_binary(7.12, [:compact, {:decimals, 4}, {:scientific, 3}]) ==
                "7.120e+00"
     end
 
-    test "multiple opts - last opt is :scientific with :compact in the middle" do
+    test "multiple opts, last opt is :scientific with :compact in the middle" do
       assert :erlang.float_to_binary(7.12, [{:decimals, 4}, :compact, {:scientific, 3}]) ==
                "7.120e+00"
     end
 
-    test "multiple opts - last opt is :decimals" do
+    test "multiple opts, last opt is :decimals" do
       assert :erlang.float_to_binary(7.12, [:short, {:decimals, 4}]) == "7.1200"
     end
 
-    test "multiple opts - last opt is :decimals followed by :compact" do
+    test "multiple opts, last opt is :decimals followed by :compact" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, {:decimals, 4}, :compact]) == "7.12"
     end
 
-    test "multiple opts - last opt is :decimals preceded by :compact" do
+    test "multiple opts, last opt is :decimals preceded by :compact" do
       assert :erlang.float_to_binary(7.12, [:compact, {:scientific, 3}, {:decimals, 4}]) == "7.12"
     end
 
-    test "multiple opts - last opt is :decimals with :compact in the middle" do
+    test "multiple opts, last opt is :decimals with :compact in the middle" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :compact, {:decimals, 4}]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short" do
+    test "multiple opts, last opt is :short" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :short]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short followed by :compact" do
+    test "multiple opts, last opt is :short followed by :compact" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :short, :compact]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short preceded by :compact" do
+    test "multiple opts, last opt is :short preceded by :compact" do
       assert :erlang.float_to_binary(7.12, [:compact, {:scientific, 3}, :short]) == "7.12"
     end
 
-    test "multiple opts - last opt is :short with :compact in the middle" do
+    test "multiple opts, last opt is :short with :compact in the middle" do
       assert :erlang.float_to_binary(7.12, [{:scientific, 3}, :compact, :short]) == "7.12"
     end
 
@@ -11570,6 +12043,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1.0)
+
+      top_frame =
+        try do
+          :erlang.float_to_binary(arg, [:bad])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :float_to_binary, [1.0, [:bad]],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "float_to_binary/2, args type validation" do
     test "raises ArgumentError if the first argument is not a float" do
       assert_error ArgumentError, build_argument_error_msg(1, "not a float"), fn ->
         :erlang.float_to_binary(123, [:short])
@@ -11592,21 +12082,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError, build_argument_error_msg(2, "invalid option in list"), fn ->
         :erlang.float_to_binary(@input_above_10, [:abc])
       end
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(1.0)
-
-      top_frame =
-        try do
-          :erlang.float_to_binary(arg, [:bad])
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :float_to_binary, [1.0, [:bad]],
-                [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -11755,143 +12230,128 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  describe "fun_info/1" do
+  describe "fun_info/2" do
     test "external function, arity 0" do
-      assert :erlang.fun_info(&Module1.fun_0/0) == [
-               module: Module1,
-               name: :fun_0,
-               arity: 0,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&Module1.fun_0/0) == external_fun_items(Module1, :fun_0, 0)
     end
 
     test "external function, arity 1" do
-      assert :erlang.fun_info(&Module1.fun_1/1) == [
-               module: Module1,
-               name: :fun_1,
-               arity: 1,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&Module1.fun_1/1) == external_fun_items(Module1, :fun_1, 1)
     end
 
     test "external function, arity 2" do
-      assert :erlang.fun_info(&Module1.fun_2/2) == [
-               module: Module1,
-               name: :fun_2,
-               arity: 2,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&Module1.fun_2/2) == external_fun_items(Module1, :fun_2, 2)
     end
 
     test "external function, Erlang module" do
-      assert :erlang.fun_info(&:erlang.abs/1) == [
-               module: :erlang,
-               name: :abs,
-               arity: 1,
-               env: [],
-               type: :external
-             ]
+      assert fun_info_items(&:erlang.abs/1) == external_fun_items(:erlang, :abs, 1)
     end
 
     test "local function, arity 0, empty env" do
       fun = fn -> 123 end
-      result = :erlang.fun_info(fun)
+      items = fun_info_items(fun)
 
-      assert Keyword.keys(result) == [
-               :pid,
-               :module,
-               :new_index,
-               :new_uniq,
-               :index,
-               :uniq,
-               :name,
-               :arity,
-               :env,
-               :type
+      assert Keyword.drop(items, [:new_index, :new_uniq, :index, :uniq]) == [
+               pid: pid("0.0.0"),
+               module: __MODULE__,
+               name: :"-test fun_info/2 local function, arity 0, empty env/1-fun-0-",
+               arity: 0,
+               env: [],
+               refc: 1,
+               type: :local
              ]
 
-      assert {:pid, pid("0.0.0")} in result
-      assert {:module, __MODULE__} in result
-      assert {:name, :"-test fun_info/1 local function, arity 0, empty env/1-fun-0-"} in result
-      assert {:arity, 0} in result
-      assert {:env, []} in result
-      assert {:type, :local} in result
-
-      # Verify types of dynamic fields
-      assert is_integer(Keyword.get(result, :index))
-      assert is_integer(Keyword.get(result, :new_index))
-      assert is_binary(Keyword.get(result, :new_uniq))
-      assert is_integer(Keyword.get(result, :uniq))
+      assert is_integer(items[:index])
+      assert items[:new_index] == items[:index]
+      assert items[:new_uniq] == __MODULE__.module_info(:md5)
+      assert is_integer(items[:uniq])
     end
 
     test "local function, arity 1, closure reference" do
       my_var = wrap_term(123)
       fun = fn x -> x + my_var end
-      result = :erlang.fun_info(fun)
+      items = fun_info_items(fun)
 
-      assert {:arity, 1} in result
-      assert {:env, [123]} in result
-      assert {:type, :local} in result
+      assert Keyword.drop(items, [:new_index, :new_uniq, :index, :uniq]) == [
+               pid: pid("0.0.0"),
+               module: __MODULE__,
+               name: :"-test fun_info/2 local function, arity 1, closure reference/1-fun-0-",
+               arity: 1,
+               env: [123],
+               refc: 1,
+               type: :local
+             ]
+
+      assert is_integer(items[:index])
+      assert items[:new_index] == items[:index]
+      assert items[:new_uniq] == __MODULE__.module_info(:md5)
+      assert is_integer(items[:uniq])
     end
 
     test "local function, arity 2, multiple closure references" do
       var_a = wrap_term(10)
       var_b = wrap_term(20)
       fun = fn x, y -> x + y + var_a + var_b end
-      result = :erlang.fun_info(fun)
+      items = fun_info_items(fun)
 
-      assert {:arity, 2} in result
-      assert {:env, [10, 20]} in result
-      assert {:type, :local} in result
+      assert Keyword.drop(items, [:new_index, :new_uniq, :index, :uniq]) == [
+               pid: pid("0.0.0"),
+               module: __MODULE__,
+               name:
+                 :"-test fun_info/2 local function, arity 2, multiple closure references/1-fun-0-",
+               arity: 2,
+               env: [10, 20],
+               refc: 1,
+               type: :local
+             ]
+
+      assert is_integer(items[:index])
+      assert items[:new_index] == items[:index]
+      assert items[:new_uniq] == __MODULE__.module_info(:md5)
+      assert is_integer(items[:uniq])
     end
 
-    test "raises ArgumentError if the argument is not a fun" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a fun"),
-                   {:erlang, :fun_info, [:abc]}
+    test "compiled fun" do
+      binary =
+        compile_erlang("""
+        -module(fun_info_test_compiled).
+        -export([a/2, b/0]).
+        b() -> {fun() -> 1 end, fun() -> 2 end, fun() -> 3 end}.
+        a(A, B) -> fun(X) -> {X, A, B} end.
+        """)
+
+      module = wrap_term(:fun_info_test_compiled)
+      load_module(module, binary)
+
+      items = fun_info_items(module.a(1, :b))
+
+      assert Keyword.delete(items, :uniq) == [
+               pid: pid("0.0.0"),
+               module: module,
+               new_index: 3,
+               new_uniq: module.module_info(:md5),
+               index: 3,
+               name: :"-a/2-fun-0-",
+               arity: 1,
+               env: [1, :b],
+               refc: 1,
+               type: :local
+             ]
+
+      assert is_integer(items[:uniq])
     end
 
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:abc)
+    test "compiled fun whose code the page doesn't hold, name item" do
+      <<131, pid::binary>> = :erlang.term_to_binary(self())
 
-      top_frame =
-        try do
-          :erlang.fun_info(arg)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
+      # NEW_FUN_EXT of a fun of a module that isn't loaded
+      binary =
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, 119, 21, "fun_info_test_no_code", 97, 0, 97,
+          123, pid::binary>>
 
-      assert top_frame == {:erlang, :fun_info, [:abc], @erts_info}
-    end
-  end
+      fun = :erlang.binary_to_term(binary)
 
-  describe "fun_info/2" do
-    test "external function, item present" do
-      assert :erlang.fun_info(&Module1.fun_1/1, :arity) == {:arity, 1}
-    end
-
-    test "external function, item available only for local functions returns undefined" do
-      assert :erlang.fun_info(&Module1.fun_1/1, :pid) == {:pid, :undefined}
-    end
-
-    test "local function, item present" do
-      fun = fn x -> x + 1 end
-
-      assert :erlang.fun_info(fun, :arity) == {:arity, 1}
-    end
-
-    test "external function, refc item" do
-      assert :erlang.fun_info(&Module1.fun_1/1, :refc) == {:refc, :undefined}
-    end
-
-    test "local function just made, refc item" do
-      my_var = wrap_term(123)
-      fun = fn x -> x + my_var end
-
-      assert :erlang.fun_info(fun, :refc) == {:refc, 1}
+      assert :erlang.fun_info(fun, :name) == {:name, []}
     end
 
     test "raises ArgumentError if the first arg is not a fun" do
@@ -12149,56 +12609,69 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "function_exported/3" do
-    # Erlang module
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
 
-    test "returns true for existing function in Erlang module" do
+      top_frame =
+        try do
+          :erlang.function_exported(arg, :f, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :function_exported, [1, :f, 1], @erts_info}
+    end
+  end
+
+  describe "function_exported/3, Erlang module" do
+    test "returns true for existing function" do
       assert :erlang.function_exported(:erlang, :abs, 1) == true
     end
 
-    test "returns false for non-existing function in Erlang module" do
+    test "returns false for non-existing function" do
       assert :erlang.function_exported(:erlang, :nonexistent_function, 1) == false
     end
 
-    test "returns false for wrong arity in Erlang module" do
+    test "returns false for wrong arity" do
       assert :erlang.function_exported(:erlang, :abs, 2) == false
     end
 
-    test "returns false for non-existing Erlang module" do
+    test "returns false for non-existing module" do
       assert :erlang.function_exported(:nonexistent_module, :foo, 1) == false
     end
+  end
 
-    # Elixir module
-
-    test "returns true for public function in Elixir module" do
+  describe "function_exported/3, Elixir module" do
+    test "returns true for public function" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :public_fun, 1) == true
     end
 
-    test "returns false for private function in Elixir module" do
+    test "returns false for private function" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :private_fun, 1) == false
     end
 
-    test "returns false for non-existing function in Elixir module" do
+    test "returns false for non-existing function" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :nonexistent_function, 1) == false
     end
 
-    test "returns false for wrong arity in Elixir module" do
+    test "returns false for wrong arity" do
       Code.ensure_loaded!(Module2)
 
       assert :erlang.function_exported(Module2, :public_fun, 2) == false
     end
 
-    test "returns false for non-existing Elixir module" do
+    test "returns false for non-existing module" do
       assert :erlang.function_exported(NonExistentModule, :foo, 1) == false
     end
+  end
 
-    # module_info
-
+  describe "function_exported/3, module_info" do
     test "returns true for module_info/0 in Erlang module" do
       assert :erlang.function_exported(:erlang, :module_info, 0) == true
     end
@@ -12228,9 +12701,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "returns false for module_info/0 in non-existing module" do
       assert :erlang.function_exported(NonExistentModule, :module_info, 0) == false
     end
+  end
 
-    # Arity edge cases
-
+  describe "function_exported/3, arity edge cases" do
     test "returns true for arity 0" do
       Code.ensure_loaded!(Module2)
 
@@ -12256,9 +12729,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "returns false for the lowest small integer arity" do
       assert :erlang.function_exported(:erlang, :abs, -Integer.pow(2, 59)) == false
     end
+  end
 
-    # Errors
-
+  describe "function_exported/3, errors" do
     test "raises ArgumentError if module is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -12293,19 +12766,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    "argument error",
                    {:erlang, :function_exported, [:nonexistent_module, :foo, Integer.pow(2, 59)]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(1)
-
-      top_frame =
-        try do
-          :erlang.function_exported(arg, :f, 1)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame == {:erlang, :function_exported, [1, :f, 1], @erts_info}
     end
   end
 
@@ -12564,9 +13024,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "get_module_info/1" do
-    # The client-only test has no counterpart here:
-    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
-
     test "returns the items in the order of the BEAM" do
       Code.ensure_loaded!(Module2)
 
@@ -12606,11 +13063,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "get_module_info/2" do
-    # The client-only tests have no counterpart here:
-    # "answers the items that are the same for every module if the module's info isn't in a loaded bundle"
-    # "raises UndefinedFunctionError if the module's info isn't in a loaded bundle"
-    # "raises ArgumentError for an unknown item if the module's info isn't in a loaded bundle"
-
     setup do
       Code.ensure_loaded!(Module2)
       :ok
@@ -12702,11 +13154,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "group_leader/0" do
-    # The client-only tests have no counterpart here:
-    # "returns the user device by default, with and without the scheduler"
-    # "returns the group leader that was set, with and without the scheduler"
-    # "returns the group leader of the spawned process that calls it"
-
     test "returns the PID of the group leader" do
       assert is_pid(:erlang.group_leader())
     end
@@ -12866,10 +13313,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "hibernate/3" do
-    # The client-only tests have no counterpart here:
-    # "takes 256 arguments"
-    # "throws for valid arguments, also when a message is waiting"
-
     test "raises ArgumentError if the first argument is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -13138,6 +13581,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.integer_to_list(0, 16) == ~c"0"
     end
 
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.integer_to_list(arg, 50)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :integer_to_list, [:a, 50], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "integer_to_list/2, error cases" do
     test "raises ArgumentError when the first argument is not an integer" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an integer"),
@@ -13160,20 +13619,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not an integer in the range 2 through 36"),
                    {:erlang, :integer_to_list, [123, 37]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:a)
-
-      top_frame =
-        try do
-          :erlang.integer_to_list(arg, 50)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :integer_to_list, [:a, 50], [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -13218,6 +13663,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       iodata = wrap_term([0, 255])
 
       assert :erlang.iolist_size(iodata) == 2
+    end
+
+    test "deeply nested list" do
+      iolist = nest_deeply([1], &[&1], 100_000)
+
+      assert :erlang.iolist_size(iolist) == 1
     end
 
     test "raises ArgumentError for an integer improper tail" do
@@ -13737,10 +14188,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "is_process_alive/1" do
-    # The client-only tests have no counterpart here:
-    # - "only the root process is alive when the build doesn't ship the scheduler"
-    # - "raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler"
-
     test "the process itself" do
       assert :erlang.is_process_alive(self()) == true
     end
@@ -14043,11 +14490,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "link/1" do
-    # The client-only tests have no counterpart here:
-    # "throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits"
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "links the caller and the process with the PID" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
       Process.unlink(pid)
@@ -14180,10 +14622,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "link/2" do
     @valid_options [[], [:priority], [:priority, :priority]]
-
-    # The client-only tests have no counterpart here:
-    # "is in the trace once, above its caller"
-    # "throws when the build doesn't ship the scheduler"
 
     test "links the caller and the process with the PID, with each option" do
       for options <- @valid_options do
@@ -15118,12 +15556,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_pid(~c"<0.0.0>") == pid("0.0.0")
     end
 
-    # Not testable in a practical way
-    # test "textual representation of a server node PID"
-
-    # Not testable in a practical way
-    # test "reads back what pid_to_list/1 writes for a server node PID"
-
     test "largest numbers" do
       pid = :erlang.list_to_pid(~c"<0.268435455.4294967295>")
 
@@ -15138,12 +15570,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "local incarnation ID that wraps around at 64 bits" do
       assert :erlang.list_to_pid(~c"<18446744073709551616.11.222>") == pid("0.11.222")
     end
-
-    # Not testable in a practical way
-    # test "largest numbers of a server node PID"
-
-    # Not testable in a practical way
-    # test "numbers of a server node PID that wrap around at 32 bits"
 
     test "64 characters" do
       zeros = String.duplicate("0", 54)
@@ -15236,12 +15662,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.list_to_port(~c"#Port<0.11>") == port
     end
 
-    # Client-only: the BEAM knows the node only while it's connected to it
-    # test "textual representation of a server node port"
-
-    # Client-only: the BEAM knows the node only while it's connected to it
-    # test "reads back what port_to_list/1 writes for a server node port"
-
     test "ID over 2^53" do
       port = :erlang.list_to_port(~c"#Port<0.9007199254740993>")
 
@@ -15281,9 +15701,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_argument_error_msg(1, "not a textual representation of a port"),
                    {:erlang, :list_to_port, [~c"#Port<0.1152921504606846976>"]}
     end
-
-    # Client-only: the BEAM knows the node only while it's connected to it
-    # test "ID over 60 bits of a server node port"
 
     test "non-existent local incarnation ID" do
       assert_error ArgumentError,
@@ -15358,9 +15775,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     test "valid textual representation of reference for local node" do
       assert :erlang.list_to_ref(~c"#Ref<0.2.1.3>") == ref("0.2.1.3")
     end
-
-    # Not testable in a practical way
-    # test "valid textual representation of reference for remote node"
 
     test "largest numbers" do
       ref = :erlang.list_to_ref(~c"#Ref<0.4294967295.4294901761.262143>")
@@ -15451,9 +15865,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_ref, [~c"#Ref<0.2.1.#{zeros}3>"]}
     end
 
-    # Not testable in a practical way
-    # test "reads back what ref_to_list/1 writes for each number of ID words of another node"
-
     test "own reference with 5 ID words keeps the first 3 of them" do
       assert :erlang.list_to_ref(~c"#Ref<0.11.10.9.0.7>") == ref("0.9.0.7")
     end
@@ -15465,9 +15876,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      {:erlang, :list_to_ref, [text]}
       end
     end
-
-    # Not testable in a practical way
-    # test "reference of a server node with 5 ID words"
 
     test "too many numbers" do
       assert_error ArgumentError,
@@ -16017,6 +16425,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    build_bad_map_error_msg(:abc),
                    {:erlang, :map_size, [:abc]}
     end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.map_size(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :map_size, [:abc], @erts_info}
+    end
   end
 
   describe "match_spec_test/3" do
@@ -16358,6 +16779,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.match_spec_test(term, spec, :table) == {:ok, 2, [], []}
     end
 
+    test "raises ArgumentError if the third argument is not a valid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid type for match spec"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :x]}
+    end
+
+    test "raises ArgumentError if the type is trace and the term is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :trace]}
+    end
+  end
+
+  describe "match_spec_test/3, terms in guards and bodies" do
     test "builds the terms of a body" do
       # A map with the keys from 1 to 40, each its own value but for the key 7
       identity_map = Map.new(1..40, &{&1, &1})
@@ -16705,6 +17140,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "builds nested tuples and lists" do
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
+        {nest_deeply(:"$1", &[&1], 500), nest_deeply(1, &[&1], 500)}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [body]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+  end
+
+  describe "match_spec_test/3, terms in guards and bodies, native records" do
     # OTP 28 has no native records.
     if String.to_integer(System.otp_release()) >= 29 do
       test "prints native records in errors" do
@@ -16795,7 +17245,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                  {:ok, {:"$1", :"$25"}, [], []}
       end
     end
+  end
 
+  describe "match_spec_test/3, terms in guards and bodies, function calls" do
     test "calls functions in a body" do
       rows = [
         {{:is_atom, :a}, true},
@@ -16963,7 +17415,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
       end
     end
+  end
 
+  describe "match_spec_test/3, terms in guards and bodies, special forms" do
     test "gives the values of and, or and self in a body" do
       and_false = {:and, true, false}
       or_true = {:or, false, true}
@@ -17255,20 +17709,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert :erlang.match_spec_test(term, spec, :table) == {:ok, expected, [], []}
       end
     end
+  end
 
-    test "builds nested tuples and lists" do
-      rows = [
-        {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
-        {nest_deeply(:"$1", &[&1], 500), nest_deeply(1, &[&1], 500)}
-      ]
-
-      for {body, expected} <- rows do
-        spec = [{{:"$1", :"$2"}, [], [body]}]
-
-        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
-      end
-    end
-
+  describe "match_spec_test/3, terms in guards and bodies, excessive nesting" do
     test "returns the errors for a guard or a body nested too deep, and for what follows it" do
       flat_error = nesting_error("[" <> String.duplicate("a,", 99))
       list_error = nesting_error(String.duplicate("[", 99))
@@ -17363,18 +17806,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, constant, [], []}
       end
-    end
-
-    test "raises ArgumentError if the third argument is not a valid type" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(3, "invalid type for match spec"),
-                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :x]}
-    end
-
-    test "raises ArgumentError if the type is trace and the term is not a list" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a list"),
-                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :trace]}
     end
   end
 
@@ -17862,9 +18293,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "monitor/2" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "monitors a live process, which sends DOWN with its exit reason when it ends" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
 
@@ -17996,6 +18424,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       spawn(fn ->
         ref = :erlang.monitor(:process, target)
+
+        # Waits until the target has the monitor. Without it, the exit signal of the test process can
+        # get there first.
+        {:monitored_by, [_pid]} = :erlang.process_info(target, :monitored_by)
+
         send(test_pid, {:monitored, ref})
 
         receive do
@@ -18082,10 +18515,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "monitor/3" do
-    # The client-only tests have no counterparts here:
-    # "keeps whether priority was given, on the monitor and not on its alias"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     @monitor_alias_modes [:explicit_unalias, :demonitor, :reply_demonitor]
 
     # Sends the messages to the reference, and returns the ones that came through.
@@ -19715,8 +20144,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.pid_to_list(pid) == ~c"<0.11.222>"
     end
 
-    # Not testable in a practical way
-    # test "server node PID"
+    test "server node PID" do
+      # The node number is the server's own.
+      assert to_string(:erlang.pid_to_list(remote_pid())) =~ ~r/^<[1-9]\d*\.1\.0>$/
+    end
 
     test "not a pid" do
       assert_error ArgumentError,
@@ -20353,9 +20784,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # Client-only: the BEAM has open ports of its own
-  # describe "ports/0"
-
   describe "posixtime_to_universaltime/1" do
     test "epoch" do
       assert :erlang.posixtime_to_universaltime(0) == {{1970, 1, 1}, {0, 0, 0}}
@@ -20441,15 +20869,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # The client-only tests of pre_loaded/0 have no counterpart here:
-  # "lists the server's preloaded modules that the client has"
-
   describe "process_flag/2" do
-    # The client-only tests have no counterpart here:
-    # "raises ArgumentError if a heap size is past the largest one", since the BEAM crashes there
-    # "raises ArgumentError if the flag is the name of a monitor_nodes counter"
-    # "throws when the build doesn't ship the scheduler, also for an invalid flag"
-
     test "sets trap_exit and gives its old value" do
       assert :erlang.process_flag(:trap_exit, true) === false
       assert {:trap_exit, true} == Process.info(self(), :trap_exit)
@@ -20777,20 +21197,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "process_info/2" do
-    # The client-only tests have no counterpart here:
-    # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
-    #   another process runs"
-    # "current_stacktrace: a process that hasn't run yet"
-    # "current_stacktrace: a standard output device"
-    # "current_stacktrace: gives at most 8 entries, the innermost ones" (ExUnit raises the limit)
-    # "current_stacktrace: leaves out the frame of process_info/2 itself"
-    # "current_stacktrace: the root process while another process runs"
-    # "dictionary and {dictionary, Key}: the root process while another process runs"
-    # "status: the root process while it's suspended"
-    # "status: the root process while another process runs"
-    # "throws the error of a function that isn't ported for the other valid items"
-    # "when the build doesn't ship the scheduler", with all its tests
-
     @invalid_item_msg build_argument_error_msg(2, "invalid item or item list")
 
     defp assert_info(pid, item, expected) do
@@ -20844,260 +21250,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert is_integer(size)
         assert size >= 0
       end
-    end
-
-    test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
-      test_pid = self()
-
-      # The test process is spawned with a module and function, which give another initial call.
-      spawn_link(fn ->
-        assert_placeholder_shapes(self())
-        send(test_pid, :done)
-      end)
-
-      assert_receive :done
-    end
-
-    test "current_function, heap_size, initial_call, reductions and stack_size: a waiting process" do
-      assert_placeholder_shapes(spawn_waiting_process())
-    end
-
-    test "current_stacktrace: the process itself" do
-      assert {:current_stacktrace, [{__MODULE__, _function, 1, location} | _rest]} =
-               :erlang.process_info(self(), :current_stacktrace)
-
-      assert [file: file, line: line] = location
-      assert List.to_string(file) =~ "erlang_test.exs"
-      assert is_integer(line)
-    end
-
-    test "current_stacktrace: a waiting process" do
-      assert {:current_stacktrace, [{Process, :sleep, 1, _location} | _rest]} =
-               :erlang.process_info(spawn_waiting_process(), :current_stacktrace)
-    end
-
-    test "current_stacktrace: gives one entry for the equal frames in a row of a recursive call" do
-      assert {{{{:current_stacktrace, [_inner, recursive, caller | _rest]}}}} =
-               recursive_stacktrace(3)
-
-      assert {__MODULE__, :recursive_stacktrace, 1, _location} = recursive
-      refute match?({__MODULE__, :recursive_stacktrace, 1, _location}, caller)
-    end
-
-    test "dictionary and {dictionary, Key}: the process itself" do
-      # The test process can have entries of its own.
-      assert_info(self(), {:dictionary, :a}, :undefined)
-
-      Process.put(:a, 1)
-
-      assert {:dictionary, dictionary} = :erlang.process_info(self(), :dictionary)
-      assert {:a, 1} in dictionary
-
-      assert_info(self(), {:dictionary, :a}, 1)
-      assert_info(self(), {:dictionary, :b}, :undefined)
-    end
-
-    test "dictionary and {dictionary, Key}: a waiting process" do
-      empty_pid = spawn_waiting_process()
-      assert_info(empty_pid, :dictionary, [])
-      assert_info(empty_pid, {:dictionary, :a}, :undefined)
-
-      filled_pid =
-        spawn_link(fn ->
-          Process.put(:a, 1)
-          Process.sleep(:infinity)
-        end)
-
-      wait_for_status(filled_pid, :waiting)
-
-      assert_info(filled_pid, :dictionary, a: 1)
-      assert_info(filled_pid, {:dictionary, :a}, 1)
-      assert_info(filled_pid, {:dictionary, :b}, :undefined)
-    end
-
-    test "dictionary and {dictionary, Key}: compares the key exactly" do
-      Process.put(1, :a)
-
-      assert_info(self(), {:dictionary, 1}, :a)
-      assert_info(self(), {:dictionary, 1.0}, :undefined)
-    end
-
-    test "links: the process itself" do
-      # The test process can have links of its own.
-      {:links, links} = :erlang.process_info(self(), :links)
-      pid = spawn_waiting_process()
-
-      {:links, new_links} = :erlang.process_info(self(), :links)
-      assert Enum.sort(new_links) == Enum.sort([pid | links])
-
-      Process.unlink(pid)
-      {:links, last_links} = :erlang.process_info(self(), :links)
-      assert Enum.sort(last_links) == Enum.sort(links)
-
-      Process.exit(pid, :kill)
-    end
-
-    # The order of the links differs, so they're sorted here.
-    test "links: a waiting process with many links" do
-      test_pid = self()
-
-      pid =
-        spawn_link(fn ->
-          pid_2 = spawn_link(fn -> Process.sleep(:infinity) end)
-          send(test_pid, {:linked, pid_2})
-          Process.sleep(:infinity)
-        end)
-
-      assert_receive {:linked, pid_2}
-
-      assert {:links, links} = :erlang.process_info(pid, :links)
-      assert Enum.sort(links) == Enum.sort([test_pid, pid_2])
-    end
-
-    test "messages and message_queue_len: the process itself" do
-      assert_info(self(), :messages, [])
-      assert_info(self(), :message_queue_len, 0)
-
-      send(self(), :a)
-      send(self(), :b)
-
-      assert_info(self(), :messages, [:a, :b])
-      assert_info(self(), :message_queue_len, 2)
-    end
-
-    test "messages and message_queue_len: a waiting process" do
-      pid = spawn_waiting_process()
-      send(pid, :a)
-      send(pid, :b)
-
-      assert_info(pid, :messages, [:a, :b])
-      assert_info(pid, :message_queue_len, 2)
-    end
-
-    test "messages and message_queue_len: leave out a received message" do
-      for message <- [:a, :b, :c], do: send(self(), message)
-
-      assert_received :a
-
-      assert_info(self(), :messages, [:b, :c])
-      assert_info(self(), :message_queue_len, 2)
-    end
-
-    test "messages and message_queue_len: include a message that a receive has skipped" do
-      send(self(), :a)
-
-      receive do
-        :b -> :ok
-      after
-        0 -> :ok
-      end
-
-      assert_info(self(), :messages, [:a])
-      assert_info(self(), :message_queue_len, 1)
-    end
-
-    test "registered_name: the process itself" do
-      Process.register(self(), :my_process_info_name_1)
-
-      assert_info(self(), :registered_name, :my_process_info_name_1)
-    end
-
-    test "registered_name: a waiting process" do
-      pid = spawn_waiting_process()
-      Process.register(pid, :my_process_info_name_2)
-
-      assert_info(pid, :registered_name, :my_process_info_name_2)
-
-      end_process(pid)
-    end
-
-    test "registered_name: gives an empty list alone, and a tuple in a list, for a process with no name" do
-      for pid <- [self(), spawn_waiting_process()] do
-        assert :erlang.process_info(pid, :registered_name) == []
-        assert :erlang.process_info(pid, [:registered_name]) == [registered_name: []]
-      end
-    end
-
-    # The name goes through :erlang.register/2, since Process.register/2 refuses nil.
-    test "registered_name: takes nil as a name" do
-      pid = spawn_waiting_process()
-      :erlang.register(nil, pid)
-
-      assert_info(pid, :registered_name, nil)
-
-      end_process(pid)
-    end
-
-    test "status: the process itself" do
-      assert_info(self(), :status, :running)
-    end
-
-    test "status: a waiting process" do
-      assert_info(spawn_waiting_process(), :status, :waiting)
-    end
-
-    # A suspended process would say suspended, so this one is kept busy. It's running or, while it
-    # waits for its turn, runnable.
-    test "status: a process that is ready to run" do
-      pid =
-        spawn_link(fn ->
-          [1]
-          |> Stream.cycle()
-          |> Stream.run()
-        end)
-
-      assert {:status, status} = :erlang.process_info(pid, :status)
-      assert status in [:garbage_collecting, :runnable, :running]
-
-      Process.unlink(pid)
-      Process.exit(pid, :kill)
-    end
-
-    test "status: a suspended process, waiting or ready to run" do
-      waiting = spawn_waiting_process()
-
-      busy =
-        spawn_link(fn ->
-          [1]
-          |> Stream.cycle()
-          |> Stream.run()
-        end)
-
-      for pid <- [waiting, busy] do
-        :erlang.suspend_process(pid)
-        assert_info(pid, :status, :suspended)
-
-        :erlang.resume_process(pid)
-        assert {:status, status} = :erlang.process_info(pid, :status)
-        assert status != :suspended
-
-        end_process(pid)
-      end
-    end
-
-    test "trap_exit: the process itself" do
-      assert_info(self(), :trap_exit, false)
-
-      Process.flag(:trap_exit, true)
-      assert_info(self(), :trap_exit, true)
-    end
-
-    test "trap_exit: a waiting process" do
-      assert_info(spawn_waiting_process(), :trap_exit, false)
-
-      test_pid = self()
-
-      pid =
-        spawn(fn ->
-          Process.flag(:trap_exit, true)
-          send(test_pid, :trapping)
-          Process.sleep(:infinity)
-        end)
-
-      assert_receive :trapping
-      assert_info(pid, :trap_exit, true)
-
-      Process.exit(pid, :kill)
     end
 
     test "gives the items of a list in its order, repeated ones too" do
@@ -21196,11 +21348,277 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  describe "processes/0" do
-    # The client-only tests have no counterpart here:
-    # "has as many PIDs as the process count" (other tests start and end processes at the same time)
-    # "lists the root process and the standard output devices without a scheduler"
+  describe "process_info/2, current_function, heap_size, initial_call, reductions and stack_size" do
+    test "the process itself" do
+      test_pid = self()
 
+      # The test process is spawned with a module and function, which give another initial call.
+      spawn_link(fn ->
+        assert_placeholder_shapes(self())
+        send(test_pid, :done)
+      end)
+
+      assert_receive :done
+    end
+
+    test "a waiting process" do
+      assert_placeholder_shapes(spawn_waiting_process())
+    end
+  end
+
+  describe "process_info/2, current_stacktrace" do
+    test "the process itself" do
+      assert {:current_stacktrace, [{__MODULE__, _function, 1, location} | _rest]} =
+               :erlang.process_info(self(), :current_stacktrace)
+
+      assert [file: file, line: line] = location
+      assert List.to_string(file) =~ "erlang_test.exs"
+      assert is_integer(line)
+    end
+
+    test "a waiting process" do
+      assert {:current_stacktrace, [{Process, :sleep, 1, _location} | _rest]} =
+               :erlang.process_info(spawn_waiting_process(), :current_stacktrace)
+    end
+
+    test "gives one entry for the equal frames in a row of a recursive call" do
+      assert {{{{:current_stacktrace, [_inner, recursive, caller | _rest]}}}} =
+               recursive_stacktrace(3)
+
+      assert {__MODULE__, :recursive_stacktrace, 1, _location} = recursive
+      refute match?({__MODULE__, :recursive_stacktrace, 1, _location}, caller)
+    end
+  end
+
+  describe "process_info/2, dictionary and {dictionary, Key}" do
+    test "the process itself" do
+      # The test process can have entries of its own.
+      assert_info(self(), {:dictionary, :a}, :undefined)
+
+      Process.put(:a, 1)
+
+      assert {:dictionary, dictionary} = :erlang.process_info(self(), :dictionary)
+      assert {:a, 1} in dictionary
+
+      assert_info(self(), {:dictionary, :a}, 1)
+      assert_info(self(), {:dictionary, :b}, :undefined)
+    end
+
+    test "a waiting process" do
+      empty_pid = spawn_waiting_process()
+      assert_info(empty_pid, :dictionary, [])
+      assert_info(empty_pid, {:dictionary, :a}, :undefined)
+
+      filled_pid =
+        spawn_link(fn ->
+          Process.put(:a, 1)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(filled_pid, :waiting)
+
+      assert_info(filled_pid, :dictionary, a: 1)
+      assert_info(filled_pid, {:dictionary, :a}, 1)
+      assert_info(filled_pid, {:dictionary, :b}, :undefined)
+    end
+
+    test "compares the key exactly" do
+      Process.put(1, :a)
+
+      assert_info(self(), {:dictionary, 1}, :a)
+      assert_info(self(), {:dictionary, 1.0}, :undefined)
+    end
+  end
+
+  describe "process_info/2, links" do
+    test "the process itself" do
+      # The test process can have links of its own.
+      {:links, links} = :erlang.process_info(self(), :links)
+      pid = spawn_waiting_process()
+
+      {:links, new_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(new_links) == Enum.sort([pid | links])
+
+      Process.unlink(pid)
+      {:links, last_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(last_links) == Enum.sort(links)
+
+      Process.exit(pid, :kill)
+    end
+
+    # The order of the links differs, so they're sorted here.
+    test "a waiting process with many links" do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          pid_2 = spawn_link(fn -> Process.sleep(:infinity) end)
+          send(test_pid, {:linked, pid_2})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:linked, pid_2}
+
+      assert {:links, links} = :erlang.process_info(pid, :links)
+      assert Enum.sort(links) == Enum.sort([test_pid, pid_2])
+    end
+  end
+
+  describe "process_info/2, messages and message_queue_len" do
+    test "the process itself" do
+      assert_info(self(), :messages, [])
+      assert_info(self(), :message_queue_len, 0)
+
+      send(self(), :a)
+      send(self(), :b)
+
+      assert_info(self(), :messages, [:a, :b])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "a waiting process" do
+      pid = spawn_waiting_process()
+      send(pid, :a)
+      send(pid, :b)
+
+      assert_info(pid, :messages, [:a, :b])
+      assert_info(pid, :message_queue_len, 2)
+    end
+
+    test "leave out a received message" do
+      for message <- [:a, :b, :c], do: send(self(), message)
+
+      assert_received :a
+
+      assert_info(self(), :messages, [:b, :c])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "include a message that a receive has skipped" do
+      send(self(), :a)
+
+      receive do
+        :b -> :ok
+      after
+        0 -> :ok
+      end
+
+      assert_info(self(), :messages, [:a])
+      assert_info(self(), :message_queue_len, 1)
+    end
+  end
+
+  describe "process_info/2, registered_name" do
+    test "the process itself" do
+      Process.register(self(), :my_process_info_name_1)
+
+      assert_info(self(), :registered_name, :my_process_info_name_1)
+    end
+
+    test "a waiting process" do
+      pid = spawn_waiting_process()
+      Process.register(pid, :my_process_info_name_2)
+
+      assert_info(pid, :registered_name, :my_process_info_name_2)
+
+      end_process(pid)
+    end
+
+    test "gives an empty list alone, and a tuple in a list, for a process with no name" do
+      for pid <- [self(), spawn_waiting_process()] do
+        assert :erlang.process_info(pid, :registered_name) == []
+        assert :erlang.process_info(pid, [:registered_name]) == [registered_name: []]
+      end
+    end
+
+    # The name goes through :erlang.register/2, since Process.register/2 refuses nil.
+    test "takes nil as a name" do
+      pid = spawn_waiting_process()
+      :erlang.register(nil, pid)
+
+      assert_info(pid, :registered_name, nil)
+
+      end_process(pid)
+    end
+  end
+
+  describe "process_info/2, status" do
+    test "the process itself" do
+      assert_info(self(), :status, :running)
+    end
+
+    test "a waiting process" do
+      assert_info(spawn_waiting_process(), :status, :waiting)
+    end
+
+    # A suspended process would say suspended, so this one is kept busy. It's running or, while it
+    # waits for its turn, runnable.
+    test "a process that is ready to run" do
+      pid =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      assert {:status, status} = :erlang.process_info(pid, :status)
+      assert status in [:garbage_collecting, :runnable, :running]
+
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end
+
+    test "a suspended process, waiting or ready to run" do
+      waiting = spawn_waiting_process()
+
+      busy =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      for pid <- [waiting, busy] do
+        :erlang.suspend_process(pid)
+        assert_info(pid, :status, :suspended)
+
+        :erlang.resume_process(pid)
+        assert {:status, status} = :erlang.process_info(pid, :status)
+        assert status != :suspended
+
+        end_process(pid)
+      end
+    end
+  end
+
+  describe "process_info/2, trap_exit" do
+    test "the process itself" do
+      assert_info(self(), :trap_exit, false)
+
+      Process.flag(:trap_exit, true)
+      assert_info(self(), :trap_exit, true)
+    end
+
+    test "a waiting process" do
+      assert_info(spawn_waiting_process(), :trap_exit, false)
+
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.flag(:trap_exit, true)
+          send(test_pid, :trapping)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :trapping
+      assert_info(pid, :trap_exit, true)
+
+      Process.exit(pid, :kill)
+    end
+  end
+
+  describe "processes/0" do
     test "lists the process that asks and another one" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
 
@@ -21309,10 +21727,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "raise/3" do
-    # The client-only tests have no counterpart here (ExUnit raises the limit):
-    # "cuts the given stacktrace to 8 entries, keeping equal ones"
-    # "completes and cuts to 8 entries a stacktrace of entries with no location"
-
     test "raises with the given kind and reason" do
       reason = :my_reason
 
@@ -21346,6 +21760,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert result == stacktrace
+    end
+
+    test "derives an error's struct against the given stacktrace" do
+      map = %{a: 1}
+      stacktrace = [{:maps, :get, [:b, map], []}]
+
+      result =
+        try do
+          :erlang.raise(:error, {:badkey, :b}, stacktrace)
+        rescue
+          error -> error
+        end
+
+      assert %KeyError{term: ^map} = result
     end
 
     test "preserves a stacktrace entry with args in place of arity" do
@@ -21565,9 +21993,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "read_timer/1" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "returns the milliseconds left and keeps the timer running" do
       ref = :erlang.send_after(100, self(), @message)
 
@@ -21599,9 +22024,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "read_timer/2" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
 
     setup do
       [ref: :erlang.send_after(60_000, self(), @message)]
@@ -21689,10 +22111,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "register/2" do
-    # The client-only tests have no counterpart here:
-    # "registers a process under a standard output device's name once it's unregistered"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     @name_in_use_msg build_argument_error_msg(1, "name is in use")
 
     defp ended_pid do
@@ -21908,11 +22326,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "registered/0" do
-    # The client-only tests have no counterpart here:
-    # "leaves out the unregistered name of a standard output device"
-    # "returns only the standard output devices when no process has a name"
-    # "returns only the standard output devices when the build doesn't ship the scheduler"
-
     test "includes the standard output devices" do
       result = :erlang.registered()
 
@@ -21971,6 +22384,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns remainder with negative integers" do
       assert :erlang.rem(-10, -3) === -1
+    end
+
+    test "returns remainder of a big integer" do
+      assert :erlang.rem(1_152_921_504_606_846_981, 8) === 5
     end
 
     test "returns 0 when dividend is evenly divisible" do
@@ -22038,9 +22455,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "resume_process/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, after checking the argument"
-
     @not_suspended_msg "process is not suspended or is not alive"
 
     defp spawn_idle_process, do: spawn_link(fn -> Process.sleep(:infinity) end)
@@ -22241,10 +22655,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "self/0" do
-    # The client-only tests have no counterpart here:
-    # "returns the root process's PID outside a spawned process"
-    # "throws when the build doesn't ship the scheduler"
-
     test "returns the process's own PID inside a spawned process" do
       parent = self()
       pid = spawn(fn -> send(parent, {:self_result, :erlang.self()}) end)
@@ -22255,10 +22665,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "send/2" do
     @message {:my_message, 1}
-
-    # The client-only tests have no counterpart here:
-    # "an error has no frame of the private port"
-    # "throws when the build doesn't ship the scheduler, also for an invalid destination"
 
     test "sends to the process itself" do
       assert :erlang.send(self(), @message) === @message
@@ -22344,8 +22750,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute_received @message
     end
 
-    # Not testable in a practical way
-    # test "drops a message to a PID of another node"
+    test "drops a message to a PID of another node" do
+      pid = remote_pid()
+
+      assert :erlang.send(pid, @message) === @message
+      refute_received @message
+    end
 
     test "drops a message to a reference" do
       assert :erlang.send(make_ref(), @message) === @message
@@ -22466,10 +22876,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       [:priority],
       [:noconnect, :nosuspend, :priority, :noconnect]
     ]
-
-    # The client-only tests have no counterpart here:
-    # "an error has no frame of the private port"
-    # "throws when the build doesn't ship the scheduler"
 
     test "sends to each kind of local destination, with each option" do
       :erlang.register(:my_name_to_send_3_to_1, self())
@@ -22622,9 +23028,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "send_after/3" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "sends the message itself at the given time, not before" do
       start_time = System.monotonic_time()
       ref = :erlang.send_after(100, self(), @message)
@@ -22776,9 +23179,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "send_after/4" do
     @message {:my_message, 1}
-
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     # Sets a timer with the given time and options, and returns the milliseconds it has left.
     defp send_after_time_left(time, options) do
@@ -23094,13 +23494,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn/1" do
-    # The client-only tests have no counterpart here:
-    # "runs the fun after the caller, on a microtask"
-    # "runs the fun after the current process when called from inside a process"
-    # "ends the process with the fun's result"
-    # "fails only the spawned process if the fun waits"
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "returns a new PID each time" do
       pid_1 = :erlang.spawn(fn -> :ok end)
       pid_2 = :erlang.spawn(fn -> :ok end)
@@ -23180,11 +23573,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn/3" do
-    # The client-only tests have no counterpart here:
-    # "runs the function after the caller, on a microtask, and ends with its result"
-    # "fails only the spawned process if the function waits"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "calls the function with the args in a new process" do
       pid = :erlang.spawn(:erlang, :send, [self(), :my_message])
 
@@ -23260,9 +23648,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn_link/3" do
-    # The client-only tests have no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
-
     test "links the new process to the caller before it runs" do
       # It sleeps, so the link is still there when it's read.
       pid = :erlang.spawn_link(:timer, :sleep, [:infinity])
@@ -23359,11 +23744,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {^ref, value}
       value
     end
-
-    # The client-only tests have no counterpart here:
-    # "raises ArgumentError for a min size past the largest heap size"
-    # "raises ArgumentError for a scheduler other than 0 and 1"
-    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     test "with no options spawns the process without a link or a monitor" do
       pid = :erlang.spawn_opt(:erlang, :is_atom, [:a], [])
@@ -23465,101 +23845,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Process.info(self(), :monitors) == {:monitors, []}
     end
 
-    test "the new process's flags are the options" do
-      cases = [
-        {:async_dist, true, true},
-        {:fullsweep_after, 10, 10},
-        {:fullsweep_after, 70_000, 4_464},
-        {:max_heap_size, 5_000, max_heap_size(5_000)},
-        {:max_heap_size, %{size: 233, kill: false, other: 1},
-         %{max_heap_size(233) | kill: false}},
-        {:message_queue_data, :off_heap, :off_heap},
-        {:min_heap_size, 1_000, 1_598},
-        {:priority, :max, :max},
-        {:scheduler, 1, 1}
-      ]
-
-      for {name, value, expected} <- cases do
-        assert child_flag(name, [{name, value}]) == expected
-      end
-    end
-
-    test "the new process's flags keep min_bin_vheap_size only next to some of the other options" do
-      min_bin_vheap_size = {:min_bin_vheap_size, 46_423}
-
-      for others <- [[], [:link], [async_dist: true], [message_queue_data: :off_heap]] do
-        assert child_flag(:min_bin_vheap_size, [min_bin_vheap_size | others]) == 46_422
-      end
-
-      for other <- [
-            fullsweep_after: 65_535,
-            max_heap_size: 0,
-            min_heap_size: 0,
-            priority: :normal,
-            scheduler: 0
-          ],
-          options <- [[min_bin_vheap_size, other], [other, min_bin_vheap_size]] do
-        assert child_flag(:min_bin_vheap_size, options) == 75_113
-      end
-    end
-
-    test "the new process's flags are the last values of repeated options" do
-      options = [
-        max_heap_size: %{size: 5_000, kill: false},
-        priority: :low,
-        max_heap_size: 6_000,
-        priority: :high
-      ]
-
-      assert child_flag(:max_heap_size, options) == max_heap_size(6_000)
-      assert child_flag(:priority, options) == :high
-    end
-
-    @tag timeout: 120_000
-    test "the new process's flags are at least the sizes of the system flags, which also fill the missing max_heap_size options" do
-      no_limit = %{max_heap_size(0) | error_logger: false, kill: false}
-
-      cases = [
-        {:fullsweep_after, [], 7},
-        {:fullsweep_after, [priority: :low], 7},
-        {:fullsweep_after, [fullsweep_after: 3], 3},
-        {:max_heap_size, [], no_limit},
-        {:max_heap_size, [max_heap_size: 5_000_000], %{no_limit | size: 5_000_000}},
-        {:min_heap_size, [], 1_598},
-        {:min_heap_size, [min_heap_size: 300], 1_598},
-        {:min_heap_size, [min_heap_size: 2_000], 2_586},
-        {:min_bin_vheap_size, [min_bin_vheap_size: 90_000], 75_113},
-        {:min_bin_vheap_size, [priority: :low, min_bin_vheap_size: 100], 75_113}
-      ]
-
-      result =
-        eval_on_peer(
-          quote do
-            :erlang.system_flag(:fullsweep_after, 7)
-            :erlang.system_flag(:min_heap_size, 1_000)
-            :erlang.system_flag(:min_bin_vheap_size, 50_000)
-            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
-
-            parent = self()
-
-            for {flag, options, _expected} <- unquote(Macro.escape(cases)) do
-              read = fn -> send(parent, {:value, :erlang.process_flag(flag, 0)}) end
-              :erlang.spawn_opt(:erlang, :apply, [read, []], options)
-
-              receive do
-                {:value, value} -> value
-              end
-            end
-          end
-        )
-
-      assert result == for({_flag, _options, expected} <- cases, do: expected)
-    end
-
-    test "the new process's flags have the defaults without options, whatever the parent's flags are" do
-      assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
-    end
-
     @tag timeout: 120_000
     test "compares the system flags' sizes too" do
       result =
@@ -23617,40 +23902,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert_error ArgumentError,
                      build_argument_error_msg(4, "invalid spawn option"),
                      {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], options]}
-      end
-    end
-
-    test "{monitor, Opts} with options puts the tag in the DOWN message" do
-      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [tag: :my_tag])
-
-      assert_receive {:my_tag, ^ref, :process, ^pid, :normal}
-      refute :erlang.unalias(ref)
-    end
-
-    test "{monitor, Opts} with options makes an alias of the caller with the monitor's reference" do
-      for {mode, kept?} <- [explicit_unalias: true, demonitor: false, reply_demonitor: false] do
-        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [alias: mode])
-
-        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-        assert :erlang.unalias(ref) == kept?
-      end
-    end
-
-    test "{monitor, Opts} with options is replaced whole by a later monitor option" do
-      tag = {:tag, :my_tag}
-      alias_option = {:alias, :explicit_unalias}
-
-      for {options, expected_tag, alias?} <- [
-            {[{:monitor, [tag, alias_option]}, :monitor], :DOWN, false},
-            {[monitor: [tag, alias_option], monitor: []], :DOWN, false},
-            {[monitor: [alias_option], monitor: [tag]], :my_tag, false},
-            {[monitor: [tag], monitor: [alias_option]], :DOWN, true},
-            {[:monitor, {:monitor, [tag, alias_option]}], :my_tag, true}
-          ] do
-        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
-
-        assert_receive {^expected_tag, ^ref, :process, ^pid, :normal}
-        assert :erlang.unalias(ref) == alias?
       end
     end
 
@@ -23799,6 +24050,139 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "spawn_opt/4, the new process's flags" do
+    test "are the options" do
+      cases = [
+        {:async_dist, true, true},
+        {:fullsweep_after, 10, 10},
+        {:fullsweep_after, 70_000, 4_464},
+        {:max_heap_size, 5_000, max_heap_size(5_000)},
+        {:max_heap_size, %{size: 233, kill: false, other: 1},
+         %{max_heap_size(233) | kill: false}},
+        {:message_queue_data, :off_heap, :off_heap},
+        {:min_heap_size, 1_000, 1_598},
+        {:priority, :max, :max},
+        {:scheduler, 1, 1}
+      ]
+
+      for {name, value, expected} <- cases do
+        assert child_flag(name, [{name, value}]) == expected
+      end
+    end
+
+    test "keep min_bin_vheap_size only next to some of the other options" do
+      min_bin_vheap_size = {:min_bin_vheap_size, 46_423}
+
+      for others <- [[], [:link], [async_dist: true], [message_queue_data: :off_heap]] do
+        assert child_flag(:min_bin_vheap_size, [min_bin_vheap_size | others]) == 46_422
+      end
+
+      for other <- [
+            fullsweep_after: 65_535,
+            max_heap_size: 0,
+            min_heap_size: 0,
+            priority: :normal,
+            scheduler: 0
+          ],
+          options <- [[min_bin_vheap_size, other], [other, min_bin_vheap_size]] do
+        assert child_flag(:min_bin_vheap_size, options) == 75_113
+      end
+    end
+
+    test "are the last values of repeated options" do
+      options = [
+        max_heap_size: %{size: 5_000, kill: false},
+        priority: :low,
+        max_heap_size: 6_000,
+        priority: :high
+      ]
+
+      assert child_flag(:max_heap_size, options) == max_heap_size(6_000)
+      assert child_flag(:priority, options) == :high
+    end
+
+    @tag timeout: 120_000
+    test "are at least the sizes of the system flags, which also fill the missing max_heap_size options" do
+      no_limit = %{max_heap_size(0) | error_logger: false, kill: false}
+
+      cases = [
+        {:fullsweep_after, [], 7},
+        {:fullsweep_after, [priority: :low], 7},
+        {:fullsweep_after, [fullsweep_after: 3], 3},
+        {:max_heap_size, [], no_limit},
+        {:max_heap_size, [max_heap_size: 5_000_000], %{no_limit | size: 5_000_000}},
+        {:min_heap_size, [], 1_598},
+        {:min_heap_size, [min_heap_size: 300], 1_598},
+        {:min_heap_size, [min_heap_size: 2_000], 2_586},
+        {:min_bin_vheap_size, [min_bin_vheap_size: 90_000], 75_113},
+        {:min_bin_vheap_size, [priority: :low, min_bin_vheap_size: 100], 75_113}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:fullsweep_after, 7)
+            :erlang.system_flag(:min_heap_size, 1_000)
+            :erlang.system_flag(:min_bin_vheap_size, 50_000)
+            :erlang.system_flag(:max_heap_size, %{size: 0, error_logger: false, kill: false})
+
+            parent = self()
+
+            for {flag, options, _expected} <- unquote(Macro.escape(cases)) do
+              read = fn -> send(parent, {:value, :erlang.process_flag(flag, 0)}) end
+              :erlang.spawn_opt(:erlang, :apply, [read, []], options)
+
+              receive do
+                {:value, value} -> value
+              end
+            end
+          end
+        )
+
+      assert result == for({_flag, _options, expected} <- cases, do: expected)
+    end
+
+    test "have the defaults without options, whatever the parent's flags are" do
+      assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
+    end
+  end
+
+  describe "spawn_opt/4, {monitor, Opts} with options" do
+    test "puts the tag in the DOWN message" do
+      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [tag: :my_tag])
+
+      assert_receive {:my_tag, ^ref, :process, ^pid, :normal}
+      refute :erlang.unalias(ref)
+    end
+
+    test "makes an alias of the caller with the monitor's reference" do
+      for {mode, kept?} <- [explicit_unalias: true, demonitor: false, reply_demonitor: false] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [alias: mode])
+
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == kept?
+      end
+    end
+
+    test "is replaced whole by a later monitor option" do
+      tag = {:tag, :my_tag}
+      alias_option = {:alias, :explicit_unalias}
+
+      for {options, expected_tag, alias?} <- [
+            {[{:monitor, [tag, alias_option]}, :monitor], :DOWN, false},
+            {[monitor: [tag, alias_option], monitor: []], :DOWN, false},
+            {[monitor: [alias_option], monitor: [tag]], :my_tag, false},
+            {[monitor: [tag], monitor: [alias_option]], :DOWN, true},
+            {[:monitor, {:monitor, [tag, alias_option]}], :my_tag, true}
+          ] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
+
+        assert_receive {^expected_tag, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == alias?
+      end
+    end
+  end
+
   describe "spawn_request_abandon/1" do
     test "returns false for a spawn request, which is answered already" do
       ref = :erts_internal.spawn_request(:erlang, :node, [], [])
@@ -23917,9 +24301,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "start_timer/3" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends a {timeout, ref, message} tuple at the given time, not before" do
       start_time = System.monotonic_time()
       ref = :erlang.start_timer(100, self(), @message)
@@ -23967,9 +24348,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "start_timer/4" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler"
-
     test "sends a {timeout, ref, message} tuple after a relative time if there are no options" do
       ref = :erlang.start_timer(100, self(), @message, [])
 
@@ -24015,9 +24393,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "system_flag/2" do
-    # The client-only tests have no counterpart here, like "raises ArgumentError on a heap size that
-    # doesn't fit in a signed 32-bit integer", since the BEAM keeps a wrapped number there.
-
     # The tests that change a flag boot a node, which on a busy machine can take most of the default 60
     # seconds a test has.
     @tag timeout: 120_000
@@ -24040,7 +24415,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert set_backtrace_depths_on_peer([0, 8]) == [8, 0]
     end
 
-    # Note: JS test is named "returns 1 for a schedulers_online of 1"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the previous schedulers_online" do
       count = :erlang.system_info(:schedulers_online)
@@ -24195,7 +24569,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == for({_flag, default, value} <- cases, do: [default, value])
     end
 
-    # Note: JS test is named "returns 1 for a dirty_cpu_schedulers_online of 1"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the previous dirty_cpu_schedulers_online" do
       count = :erlang.system_info(:dirty_cpu_schedulers_online)
@@ -24280,107 +24653,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
           ] do
         assert :erlang.system_flag(:erts_alloc, {allocator, :abc, value}) == :notsup
       end
-    end
-
-    # The first old value isn't checked, since the BEAM detects the topology on some platforms.
-    @tag timeout: 120_000
-    test "returns the previous internal_cpu_topology and sets the given one" do
-      topology_1 = [{:cpu, -1, 0, -1, 0, 0, 0}]
-      topology_2 = [{:cpu, -1, 0, -1, 0, 0, 65_535}]
-
-      assert [_detected, ^topology_1, ^topology_2] =
-               set_flags_on_peer([
-                 {:internal_cpu_topology, topology_1},
-                 {:internal_cpu_topology, topology_2},
-                 {:internal_cpu_topology, :undefined}
-               ])
-    end
-
-    @tag timeout: 120_000
-    test "keeps an internal_cpu_topology sorted" do
-      cases = [
-        # By processor, core and thread
-        {[
-           {:cpu, -1, 1, -1, 0, 0, 0},
-           {:cpu, -1, 0, -1, 1, 0, 1},
-           {:cpu, -1, 0, -1, 0, 1, 2},
-           {:cpu, -1, 0, -1, 0, 0, 3}
-         ], [3, 2, 1, 0]},
-        # By processor before node
-        {[{:cpu, 0, 1, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}], [1, 0]},
-        # By the node in the processor
-        {[{:cpu, -1, 0, 1, 0, 0, 0}, {:cpu, -1, 0, 0, 0, 0, 1}], [1, 0]},
-        # A processor in a node, and one with a node in it
-        {[{:cpu, -1, 1, 1, 0, 0, 0}, {:cpu, 0, 0, -1, 0, 0, 1}], [1, 0]},
-        {[{:cpu, 1, 0, 1, 0, 0, 0}], [0]},
-        {[{:cpu, -1, 0, -1, 0, 0, -1}], [-1]}
-      ]
-
-      result =
-        eval_on_peer(
-          quote do
-            for {topology, _expected} <- unquote(Macro.escape(cases)) do
-              :erlang.system_flag(:internal_cpu_topology, topology)
-
-              :internal_cpu_topology
-              |> :erlang.system_flag(:undefined)
-              |> Enum.map(&elem(&1, 6))
-            end
-          end
-        )
-
-      assert result == Enum.map(cases, &elem(&1, 1))
-    end
-
-    @tag timeout: 120_000
-    test "raises ArgumentError on an invalid internal_cpu_topology" do
-      cpu = {:cpu, -1, 0, -1, 0, 0, 0}
-      kept = [{:cpu, -1, 0, -1, 0, 0, 9}]
-
-      values = [
-        :a,
-        [],
-        [1],
-        [{:cpu, 1}],
-        [{:a, -1, 0, -1, 0, 0, 0}],
-        [cpu | :a],
-        [{:cpu, -2, 0, -1, 0, 0, 0}],
-        [{:cpu, -1, 0, -1, 0, 0, 65_536}],
-        # The same logical id
-        [cpu, {:cpu, -1, 0, -1, 1, 0, 0}],
-        # The same place
-        [cpu, {:cpu, -1, 0, -1, 0, 0, 1}],
-        # A node only for some processors
-        [cpu, {:cpu, 0, 1, -1, 0, 0, 1}],
-        [cpu, {:cpu, -1, 1, 0, 0, 0, 1}],
-        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, -1, 0, 0, 1}],
-        # A processor in two nodes
-        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}],
-        # A processor in a node, with a node in it
-        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, 1, 0, 0, 1}]
-      ]
-
-      result =
-        eval_on_peer(
-          quote do
-            :erlang.system_flag(:internal_cpu_topology, unquote(Macro.escape(kept)))
-
-            messages =
-              for value <- unquote(Macro.escape(values)) do
-                try do
-                  :erlang.system_flag(:internal_cpu_topology, value)
-                rescue
-                  error in ArgumentError -> error.message
-                end
-              end
-
-            {messages, :erlang.system_flag(:internal_cpu_topology, :undefined)}
-          end
-        )
-
-      message = build_argument_error_msg(2, "invalid value for this system flag")
-
-      assert result == {List.duplicate(message, length(values)), kept}
     end
 
     test "raises ArgumentError on an invalid plain value" do
@@ -24499,6 +24771,126 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :system_flag, [:time_offset, :abc]}
     end
 
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.system_flag(arg, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :system_flag, [:abc, 1],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "system_flag/2, CPU topology" do
+    # The first old value isn't checked, since the BEAM detects the topology on some platforms.
+    @tag timeout: 120_000
+    test "returns the previous internal_cpu_topology and sets the given one" do
+      topology_1 = [{:cpu, -1, 0, -1, 0, 0, 0}]
+      topology_2 = [{:cpu, -1, 0, -1, 0, 0, 65_535}]
+
+      assert [_detected, ^topology_1, ^topology_2] =
+               set_flags_on_peer([
+                 {:internal_cpu_topology, topology_1},
+                 {:internal_cpu_topology, topology_2},
+                 {:internal_cpu_topology, :undefined}
+               ])
+    end
+
+    @tag timeout: 120_000
+    test "keeps an internal_cpu_topology sorted" do
+      cases = [
+        # By processor, core and thread
+        {[
+           {:cpu, -1, 1, -1, 0, 0, 0},
+           {:cpu, -1, 0, -1, 1, 0, 1},
+           {:cpu, -1, 0, -1, 0, 1, 2},
+           {:cpu, -1, 0, -1, 0, 0, 3}
+         ], [3, 2, 1, 0]},
+        # By processor before node
+        {[{:cpu, 0, 1, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}], [1, 0]},
+        # By the node in the processor
+        {[{:cpu, -1, 0, 1, 0, 0, 0}, {:cpu, -1, 0, 0, 0, 0, 1}], [1, 0]},
+        # A processor in a node, and one with a node in it
+        {[{:cpu, -1, 1, 1, 0, 0, 0}, {:cpu, 0, 0, -1, 0, 0, 1}], [1, 0]},
+        {[{:cpu, 1, 0, 1, 0, 0, 0}], [0]},
+        {[{:cpu, -1, 0, -1, 0, 0, -1}], [-1]}
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            for {topology, _expected} <- unquote(Macro.escape(cases)) do
+              :erlang.system_flag(:internal_cpu_topology, topology)
+
+              :internal_cpu_topology
+              |> :erlang.system_flag(:undefined)
+              |> Enum.map(&elem(&1, 6))
+            end
+          end
+        )
+
+      assert result == Enum.map(cases, &elem(&1, 1))
+    end
+
+    @tag timeout: 120_000
+    test "raises ArgumentError on an invalid internal_cpu_topology" do
+      cpu = {:cpu, -1, 0, -1, 0, 0, 0}
+      kept = [{:cpu, -1, 0, -1, 0, 0, 9}]
+
+      values = [
+        :a,
+        [],
+        [1],
+        [{:cpu, 1}],
+        [{:a, -1, 0, -1, 0, 0, 0}],
+        [cpu | :a],
+        [{:cpu, -2, 0, -1, 0, 0, 0}],
+        [{:cpu, -1, 0, -1, 0, 0, 65_536}],
+        # The same logical id
+        [cpu, {:cpu, -1, 0, -1, 1, 0, 0}],
+        # The same place
+        [cpu, {:cpu, -1, 0, -1, 0, 0, 1}],
+        # A node only for some processors
+        [cpu, {:cpu, 0, 1, -1, 0, 0, 1}],
+        [cpu, {:cpu, -1, 1, 0, 0, 0, 1}],
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, -1, 1, -1, 0, 0, 1}],
+        # A processor in two nodes
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 0, -1, 0, 0, 1}],
+        # A processor in a node, with a node in it
+        [{:cpu, 0, 0, -1, 0, 0, 0}, {:cpu, 1, 1, 1, 0, 0, 1}]
+      ]
+
+      result =
+        eval_on_peer(
+          quote do
+            :erlang.system_flag(:internal_cpu_topology, unquote(Macro.escape(kept)))
+
+            messages =
+              for value <- unquote(Macro.escape(values)) do
+                try do
+                  :erlang.system_flag(:internal_cpu_topology, value)
+                rescue
+                  error in ArgumentError -> error.message
+                end
+              end
+
+            {messages, :erlang.system_flag(:internal_cpu_topology, :undefined)}
+          end
+        )
+
+      message = build_argument_error_msg(2, "invalid value for this system flag")
+
+      assert result == {List.duplicate(message, length(values)), kept}
+    end
+  end
+
+  describe "system_flag/2, flags tied to processes" do
     @tag timeout: 120_000
     test "counts the multi_scheduling blocks of a process" do
       cases = [
@@ -24710,8 +25102,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == {:logger, true}
     end
 
-    # Note: JS test is named "raises ArgumentError on an invalid value", in the group of these flags
-    test "raises ArgumentError on an invalid value of a flag tied to processes" do
+    test "raises ArgumentError on an invalid value" do
       ended_pid = spawn(fn -> :ok end)
       ref = Process.monitor(ended_pid)
       assert_receive {:DOWN, ^ref, :process, ^ended_pid, _reason}
@@ -24744,21 +25135,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                      build_argument_error_msg(2, "invalid value for this system flag"),
                      {:erlang, :system_flag, [flag, value]}
       end
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:abc)
-
-      top_frame =
-        try do
-          :erlang.system_flag(arg, 1)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :system_flag, [:abc, 1],
-                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
     end
   end
 
@@ -24861,7 +25237,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:context_reductions) == 4000
     end
 
-    # Note: JS test is named "returns no CPU topology when none was set"
     # The BEAM detects the topology on some platforms, while the client can't.
     test "returns the CPU topology" do
       for item <- [:cpu_topology, {:cpu_topology, :detected}, {:cpu_topology, :used}] do
@@ -24873,7 +25248,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info({:cpu_topology, :defined}) == :undefined
     end
 
-    # Note: JS test is named "returns the creation of the client's own identifiers"
     # The BEAM gives 0 while it has no distribution, and the client a creation of its page load.
     test "returns the creation" do
       result = :erlang.system_info(:creation)
@@ -24882,7 +25256,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 0
     end
 
-    # Note: JS test is named "returns one online dirty CPU scheduler"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the number of online dirty CPU schedulers" do
       result = :erlang.system_info(:dirty_cpu_schedulers_online)
@@ -24926,8 +25299,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       wait_until(fn -> :erlang.system_info(:ets_count) < count_2 - 500 end)
     end
 
-    # Note: JS test is named "returns no details of a thread library"
-    # The BEAM describes its thread library, which the client doesn't have.
+    @tag server_only: "the client has no thread library"
     test "returns the details of the thread library" do
       assert [_detail | _rest] = :erlang.system_info(:ethread_info)
     end
@@ -25017,7 +25389,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:min_heap_size) == {:min_heap_size, 233}
     end
 
-    # Note: JS test is named "returns the emulated OTP release"
     # The client port hardcodes the newest emulated OTP release, so this test
     # fails when the server runtime gets ahead of it - bump the release in the
     # :erlang.system_info/1 port together with this assertion.
@@ -25033,7 +25404,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.system_info(:multi_scheduling) == :enabled
     end
 
-    # Note: JS test is named "returns no multi-scheduling blockers, also while blocked"
     # A BEAM with more schedulers lists the processes that block, while one with one scheduler, like the
     # client, never does.
     test "returns the multi-scheduling blockers" do
@@ -25075,7 +25445,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert abs(:os.system_time() - result[:time]) < 60_000_000_000
     end
 
-    # Note: JS test is named "returns no ports"
     # The BEAM has some ports of its own, while the client has none.
     test "returns the port count" do
       result = :erlang.system_info(:port_count)
@@ -25111,7 +25480,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert bindings == Tuple.duplicate(:unbound, tuple_size(bindings))
     end
 
-    # Note: JS test is named "returns one scheduler"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the number of schedulers" do
       result = :erlang.system_info(:schedulers)
@@ -25120,7 +25488,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result >= 1
     end
 
-    # Note: JS test is named "returns one online scheduler"
     # The BEAM's number depends on the machine, while the client has one.
     test "returns the number of online schedulers" do
       result = :erlang.system_info(:schedulers_online)
@@ -25145,7 +25512,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result <= :erlang.monotonic_time()
     end
 
-    # Note: JS test is named "returns the default system logger"
     # The kernel application sets it to a process at the start of the node, which the client doesn't have.
     test "returns the system logger" do
       result = :erlang.system_info(:system_logger)
@@ -25280,179 +25646,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    # The client's node has another name, which needs no quotes.
-    test "returns the distribution report" do
-      assert :erlang.system_info(:dist) =~ ~r/\A=node:\S+\n=no_distribution\n/
-    end
-
-    # The BEAM has more tables.
-    test "returns the sizes of the tables" do
-      report = :erlang.system_info(:info)
-
-      for {table, limit} <- [{"atom_tab", 1_048_576}, {"module_code", 65_536}] do
-        assert report =~
-                 ~r/=hash_table:#{table}\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
-
-        assert report =~ ~r/=index_table:#{table}\nsize: \d+\nlimit: #{limit}\nentries: \d+\n/
-      end
-
-      assert report =~
-               ~r/=hash_table:process_reg\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
-    end
-
-    # The client can't measure any code.
-    test "returns the loaded modules" do
-      report = :erlang.system_info(:loaded)
-
-      assert report =~ ~r/\ACurrent code: \d+\nOld code: \d+\n/
-      assert report =~ ~r/^erlang \d+$/m
-      assert report =~ ~r/^'Elixir\.Enum' \d+$/m
-    end
-
-    test "marks the modules with old code" do
-      load_module(:erlang_test_report)
-      load_module(:erlang_test_report)
-
-      assert :erlang.system_info(:loaded) =~ ~r/^erlang_test_report \d+ \(\d+ old\)$/m
-    end
-
-    # The BEAM gives more lines for each process.
-    @tag timeout: 120_000
-    test "returns the processes" do
-      {own_entry, pid_entry, own_pid_text, pid_text, ref_text} =
-        eval_on_process_report_peer(
-          quote do
-            pid =
-              spawn_link(fn ->
-                receive do
-                  :stop -> :ok
-                end
-              end)
-
-            Process.register(pid, :"system info report")
-            ref = Process.monitor(pid)
-            send(pid, :unknown)
-
-            Helpers.wait_until(fn ->
-              Process.info(pid, :status) == {:status, :waiting}
-            end)
-
-            {
-              process_entry.(self()),
-              process_entry.(pid),
-              :erlang.pid_to_list(self()),
-              :erlang.pid_to_list(pid),
-              :erlang.ref_to_list(ref)
-            }
-          end
-        )
-
-      assert "State: Running" in own_entry
-      assert "State: Waiting" in pid_entry
-      assert "Name: 'system info report'" in pid_entry
-      assert "Message queue length: 1" in pid_entry
-      assert Enum.any?(pid_entry, &(&1 =~ ~r/^Reductions: \d+$/))
-
-      links = Enum.find(own_entry, &String.starts_with?(&1, "Link list: ["))
-      assert links =~ "#{pid_text}"
-      assert links =~ "{to,#{pid_text},#{ref_text}}"
-
-      pid_links = Enum.find(pid_entry, &String.starts_with?(&1, "Link list: ["))
-      assert pid_links =~ "{from,#{own_pid_text},#{ref_text}}"
-    end
-
-    @tag timeout: 120_000
-    test "returns an empty link list for a process with only an alias" do
-      {aliased_entry, unaliased_entry} =
-        eval_on_process_report_peer(
-          quote do
-            parent = self()
-
-            pid =
-              spawn(fn ->
-                alias_ref = :erlang.alias()
-                send(parent, :aliased)
-
-                receive do
-                  :unalias -> :erlang.unalias(alias_ref)
-                end
-
-                send(parent, :unaliased)
-
-                receive do
-                  :stop -> :ok
-                end
-              end)
-
-            receive do
-              :aliased -> :ok
-            end
-
-            aliased_entry = process_entry.(pid)
-
-            send(pid, :unalias)
-
-            receive do
-              :unaliased -> :ok
-            end
-
-            {aliased_entry, process_entry.(pid)}
-          end
-        )
-
-      assert "Link list: []" in aliased_entry
-      refute "Link list: []" in unaliased_entry
-    end
-
-    @tag timeout: 120_000
-    test "returns an empty link list for a process with only the monitor_nodes flag" do
-      entries =
-        eval_on_process_report_peer(
-          quote do
-            parent = self()
-
-            for flag <- [:monitor_nodes, {:monitor_nodes, %{nodedown_reason: true}}] do
-              pid =
-                spawn(fn ->
-                  :erlang.process_flag(flag, true)
-                  send(parent, :flag_on)
-
-                  receive do
-                    :turn_off -> :erlang.process_flag(flag, false)
-                  end
-
-                  send(parent, :flag_off)
-
-                  receive do
-                    :stop -> :ok
-                  end
-                end)
-
-              receive do
-                :flag_on -> :ok
-              end
-
-              flag_on_entry = process_entry.(pid)
-
-              send(pid, :turn_off)
-
-              receive do
-                :flag_off -> :ok
-              end
-
-              {flag_on_entry, process_entry.(pid)}
-            end
-          end
-        )
-
-      assert length(entries) == 2
-
-      for {flag_on_entry, flag_off_entry} <- entries do
-        assert "Link list: []" in flag_on_entry
-        refute "Link list: []" in flag_off_entry
-      end
-    end
-
     # The error is about the item with a new reference that the BEAM asks itself for, so only the message is
     # compared.
     test "raises ArgumentError on invalid allocators" do
@@ -25553,28 +25746,243 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "system_info/1, text reports" do
+    # The client's node has another name, which needs no quotes.
+    test "returns the distribution report" do
+      assert :erlang.system_info(:dist) =~ ~r/\A=node:\S+\n=no_distribution\n/
+    end
+
+    # The BEAM has more tables.
+    test "returns the sizes of the tables" do
+      report = :erlang.system_info(:info)
+
+      for {table, limit} <- [{"atom_tab", 1_048_576}, {"module_code", 65_536}] do
+        assert report =~
+                 ~r/=hash_table:#{table}\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
+
+        assert report =~ ~r/=index_table:#{table}\nsize: \d+\nlimit: #{limit}\nentries: \d+\n/
+      end
+
+      assert report =~
+               ~r/=hash_table:process_reg\nsize: \d+\nused: \d+\nobjs: \d+\ndepth: \d+\n/
+    end
+
+    # The client can't measure any code.
+    test "returns the loaded modules" do
+      report = :erlang.system_info(:loaded)
+
+      assert report =~ ~r/\ACurrent code: \d+\nOld code: \d+\n/
+      assert report =~ ~r/^erlang \d+$/m
+      assert report =~ ~r/^'Elixir\.Enum' \d+$/m
+    end
+
+    test "marks the modules with old code" do
+      load_module(:erlang_test_report)
+      load_module(:erlang_test_report)
+
+      assert :erlang.system_info(:loaded) =~ ~r/^erlang_test_report \d+ \(\d+ old\)$/m
+    end
+
+    # The BEAM gives more lines for each process.
+    @tag timeout: 120_000
+    test "returns the processes, with their states, names and messages" do
+      {own_entry, pid_entry} =
+        eval_on_process_report_peer(
+          quote do
+            pid =
+              spawn_link(fn ->
+                receive do
+                  :stop -> :ok
+                end
+              end)
+
+            Process.register(pid, :"system info report")
+            send(pid, :unknown)
+
+            Helpers.wait_until(fn ->
+              Process.info(pid, :status) == {:status, :waiting}
+            end)
+
+            {process_entry.(self()), process_entry.(pid)}
+          end
+        )
+
+      assert "State: Running" in own_entry
+      assert "State: Waiting" in pid_entry
+      assert "Name: 'system info report'" in pid_entry
+      assert "Message queue length: 1" in pid_entry
+      assert Enum.any?(pid_entry, &(&1 =~ ~r/^Reductions: \d+$/))
+    end
+
+    @tag timeout: 120_000
+    test "returns the links and the monitors of the processes" do
+      {own_entry, pid_entry, own_pid_text, pid_text, ref_texts, node} =
+        eval_on_process_report_peer(
+          quote do
+            pid =
+              spawn_link(fn ->
+                receive do
+                  :stop -> :ok
+                end
+              end)
+
+            Process.register(pid, :"system info links")
+
+            ref_1 = Process.monitor(pid)
+            ref_2 = Process.monitor(:"system info links")
+            ref_3 = :erlang.monitor(:time_offset, :clock_service)
+
+            # A monitor gets to the other process as a signal, so it can take a moment.
+            Helpers.wait_until(fn ->
+              Process.info(pid, :monitored_by) == {:monitored_by, [self(), self()]}
+            end)
+
+            {
+              process_entry.(self()),
+              process_entry.(pid),
+              :erlang.pid_to_list(self()),
+              :erlang.pid_to_list(pid),
+              Enum.map([ref_1, ref_2, ref_3], &:erlang.ref_to_list/1),
+              node()
+            }
+          end
+        )
+
+      [ref_text_1, ref_text_2, ref_text_3] = ref_texts
+
+      own_links = Enum.find(own_entry, &String.starts_with?(&1, "Link list: ["))
+      assert own_links =~ ~r/[\[ ]#{Regex.escape("#{pid_text}")}[,\]]/
+      assert own_links =~ "{to,#{pid_text},#{ref_text_1}}"
+      assert own_links =~ "{to,{'system info links','#{node}'},#{ref_text_2}}"
+      assert own_links =~ "{to,clock_service,#{ref_text_3}}"
+
+      links = Enum.find(pid_entry, &String.starts_with?(&1, "Link list: ["))
+      assert links =~ ~r/[\[ ]#{Regex.escape("#{own_pid_text}")}[,\]]/
+      assert links =~ "{from,#{own_pid_text},#{ref_text_1}}"
+      assert links =~ "{from,#{own_pid_text},#{ref_text_2}}"
+    end
+
+    @tag timeout: 120_000
+    test "returns an empty link list for a process with only an alias" do
+      {aliased_entry, unaliased_entry} =
+        eval_on_process_report_peer(
+          quote do
+            parent = self()
+
+            pid =
+              spawn(fn ->
+                alias_ref = :erlang.alias()
+                send(parent, :aliased)
+
+                receive do
+                  :unalias -> :erlang.unalias(alias_ref)
+                end
+
+                send(parent, :unaliased)
+
+                receive do
+                  :stop -> :ok
+                end
+              end)
+
+            receive do
+              :aliased -> :ok
+            end
+
+            aliased_entry = process_entry.(pid)
+
+            send(pid, :unalias)
+
+            receive do
+              :unaliased -> :ok
+            end
+
+            {aliased_entry, process_entry.(pid)}
+          end
+        )
+
+      assert "Link list: []" in aliased_entry
+      refute "Link list: []" in unaliased_entry
+    end
+
+    @tag timeout: 120_000
+    test "returns an empty link list for a process with only the monitor_nodes flag" do
+      entries =
+        eval_on_process_report_peer(
+          quote do
+            parent = self()
+
+            for flag <- [:monitor_nodes, {:monitor_nodes, %{nodedown_reason: true}}] do
+              pid =
+                spawn(fn ->
+                  :erlang.process_flag(flag, true)
+                  send(parent, :flag_on)
+
+                  receive do
+                    :turn_off -> :erlang.process_flag(flag, false)
+                  end
+
+                  send(parent, :flag_off)
+
+                  receive do
+                    :stop -> :ok
+                  end
+                end)
+
+              receive do
+                :flag_on -> :ok
+              end
+
+              flag_on_entry = process_entry.(pid)
+
+              send(pid, :turn_off)
+
+              receive do
+                :flag_off -> :ok
+              end
+
+              {flag_on_entry, process_entry.(pid)}
+            end
+          end
+        )
+
+      assert length(entries) == 2
+
+      for {flag_on_entry, flag_off_entry} <- entries do
+        assert "Link list: []" in flag_on_entry
+        refute "Link list: []" in flag_off_entry
+      end
+    end
+  end
+
   # Simplified tests since JS port delegates to :os.system_time/0
   describe "system_time/0" do
-    # Note: JS test is named "delegates to :os.system_time/0"
     test "returns current system time in native time unit (nanoseconds)" do
+      before = :os.system_time()
       result = :erlang.system_time()
-      expected = :os.system_time()
+      after_call = :os.system_time()
 
       assert is_integer(result)
-      assert abs(result - expected) < 10_000_000
+
+      # Erlang's clock is a bit off the OS clock, and further after the OS clock is adjusted, so there's
+      # 1 s of slack.
+      assert result in (before - 1_000_000_000)..(after_call + 1_000_000_000)
     end
   end
 
   # Simplified tests since JS port delegates to :os.system_time/1
   describe "system_time/1" do
-    # Note: JS test is named "delegates to :os.system_time/1"
     test "returns current system time in the given time unit" do
       unit = :microsecond
+      before = :os.system_time(unit)
       result = :erlang.system_time(unit)
-      expected = :os.system_time(unit)
+      after_call = :os.system_time(unit)
 
       assert is_integer(result)
-      assert abs(result - expected) < 10_000
+
+      # Erlang's clock is a bit off the OS clock, and further after the OS clock is adjusted, so there's
+      # 1 s of slack.
+      assert result in (before - 1_000_000)..(after_call + 1_000_000)
     end
   end
 
@@ -25691,58 +26099,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  # What the BEAM compresses to depends on the zlib it's linked to, so compressed bytes aren't
-  # compared here.
   describe "term_to_binary/2" do
-    @compressible List.duplicate("hologram", 5)
-
     test "no options" do
       assert :erlang.term_to_binary(1, []) == <<131, 97, 1>>
-    end
-
-    test "compressed" do
-      result = :erlang.term_to_binary(@compressible, [:compressed])
-
-      assert <<131, 80, 71::32, _stream::binary>> = result
-      assert :erlang.binary_to_term(result) == @compressible
-    end
-
-    test "compressed with a level" do
-      for level <- 1..9 do
-        result = :erlang.term_to_binary(@compressible, compressed: level)
-
-        assert <<131, 80, 71::32, _stream::binary>> = result
-        assert :erlang.binary_to_term(result) == @compressible
-      end
-    end
-
-    test "compressed with level 0 doesn't compress" do
-      assert :erlang.term_to_binary(@compressible, compressed: 0) ==
-               :erlang.term_to_binary(@compressible)
-    end
-
-    test "compressed keeps the uncompressed form when the compressed one would be larger" do
-      assert :erlang.term_to_binary("abcdefghijklmn", [:compressed]) ==
-               <<131, 109, 14::32, "abcdefghijklmn">>
-    end
-
-    test "compressed keeps a term of a few bytes uncompressed" do
-      assert :erlang.term_to_binary([], [:compressed]) == <<131, 106>>
-    end
-
-    test "minor_version 0" do
-      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 0) ==
-               <<131, 104, 2, 100, 1::16, 233, 99, "1.50000000000000000000e+00", 0::40>>
-    end
-
-    test "minor_version 1" do
-      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 1) ==
-               <<131, 104, 2, 100, 1::16, 233, 70, 1.5::float>>
-    end
-
-    test "minor_version 2" do
-      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 2) ==
-               <<131, 104, 2, 119, 2, "é", 70, 1.5::float>>
     end
 
     test "deterministic" do
@@ -25751,8 +26110,61 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.term_to_binary(map, [:deterministic]) == <<131, 116, 40::32, pairs::binary>>
     end
+  end
 
-    test "local" do
+  # What the BEAM compresses to depends on the zlib it's linked to, so compressed bytes aren't
+  # compared here.
+  describe "term_to_binary/2, compressed" do
+    test "gives a term that decodes back" do
+      result = :erlang.term_to_binary(@compressible, [:compressed])
+
+      assert <<131, 80, 71::32, _stream::binary>> = result
+      assert :erlang.binary_to_term(result) == @compressible
+    end
+
+    test "gives a term that decodes back at each level" do
+      for level <- 1..9 do
+        result = :erlang.term_to_binary(@compressible, compressed: level)
+
+        assert <<131, 80, 71::32, _stream::binary>> = result
+        assert :erlang.binary_to_term(result) == @compressible
+      end
+    end
+
+    test "level 0 doesn't compress" do
+      assert :erlang.term_to_binary(@compressible, compressed: 0) ==
+               :erlang.term_to_binary(@compressible)
+    end
+
+    test "keeps the uncompressed form when the compressed one would be larger" do
+      assert :erlang.term_to_binary("abcdefghijklmn", [:compressed]) ==
+               <<131, 109, 14::32, "abcdefghijklmn">>
+    end
+
+    test "keeps a term of a few bytes uncompressed" do
+      assert :erlang.term_to_binary([], [:compressed]) == <<131, 106>>
+    end
+  end
+
+  describe "term_to_binary/2, minor_version" do
+    test "0" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 0) ==
+               <<131, 104, 2, 100, 1::16, 233, 99, "1.50000000000000000000e+00", 0::40>>
+    end
+
+    test "1" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 1) ==
+               <<131, 104, 2, 100, 1::16, 233, 70, 1.5::float>>
+    end
+
+    test "2" do
+      assert :erlang.term_to_binary({:é, 1.5}, minor_version: 2) ==
+               <<131, 104, 2, 119, 2, "é", 70, 1.5::float>>
+    end
+  end
+
+  describe "term_to_binary/2, local" do
+    test "gives the local form, which decodes back" do
       term = {self(), 1}
       result = :erlang.term_to_binary(term, [:local])
 
@@ -25760,50 +26172,67 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(result) == term
     end
 
-    test "local with compressed" do
+    # The node that runs the tests has no name, so its creation is 0 anyway. A named OTP 29.2 node,
+    # whose creation isn't 0, writes 0 here too.
+    test "leaves out the node of its own PID" do
+      own_pid = pid("0.5.6")
+      binary = :erlang.term_to_binary(own_pid, [:local])
+
+      assert <<131, 121, _hash::32, 88, 106, 5::32, 6::32, 0::32>> = binary
+    end
+
+    test "together with compressed, decodes back" do
       term = [self(), @compressible]
       result = :erlang.term_to_binary(term, [:local, :compressed])
 
       assert <<131, 80, _rest::binary>> = result
       assert :erlang.binary_to_term(result) == term
     end
+  end
 
-    test "repeated compressed, the last one wins" do
-      uncompressed = :erlang.term_to_binary(@compressible)
-
+  describe "term_to_binary/2, repeated options" do
+    test "level 0 after compressed" do
       assert :erlang.term_to_binary(@compressible, [:compressed, {:compressed, 0}]) ==
-               uncompressed
-
-      assert <<131, 80, _rest::binary>> =
-               :erlang.term_to_binary(@compressible, [{:compressed, 0}, :compressed])
+               :erlang.term_to_binary(@compressible)
     end
 
-    test "repeated minor_version, the last one wins" do
+    test "compressed after level 0" do
+      result = :erlang.term_to_binary(@compressible, [{:compressed, 0}, :compressed])
+
+      assert <<131, 80, 71::32, _stream::binary>> = result
+      assert :erlang.binary_to_term(result) == @compressible
+    end
+
+    test "the last minor version wins" do
       assert :erlang.term_to_binary(:é, minor_version: 2, minor_version: 1) ==
                <<131, 100, 1::16, 233>>
     end
+  end
 
-    test "raises ArgumentError on an invalid option" do
-      for opts <- [
-            [:bad],
-            [bad: 1],
-            [1],
-            [{:compressed}],
-            [local: true],
-            [compressed: -1],
-            [compressed: 10],
-            [compressed: 18_446_744_073_709_551_617],
-            [compressed: 1.0],
-            [minor_version: -1],
-            [minor_version: 3],
-            [minor_version: 1.0],
-            [{:compressed, 10}, :compressed],
-            [:deterministic, :local],
-            [:local, :deterministic]
-          ] do
+  describe "term_to_binary/2, error handling" do
+    for {title, opts} <- [
+          {"unknown atom", [:bad]},
+          {"unknown option in a tuple", [bad: 1]},
+          {"an option that isn't an atom or a tuple", [1]},
+          {"a tuple of another size", [{:compressed}]},
+          {"a flag given as a tuple", [local: true]},
+          {"compression level below 0", [compressed: -1]},
+          {"compression level above 9", [compressed: 10]},
+          {"compression level over 64 bits", [compressed: 18_446_744_073_709_551_617]},
+          {"float compression level", [compressed: 1.0]},
+          {"minor version below 0", [minor_version: -1]},
+          {"minor version above 2", [minor_version: 3]},
+          {"float minor version", [minor_version: 1.0]},
+          {"bad option before a valid one", [{:compressed, 10}, :compressed]},
+          {"deterministic with local", [:deterministic, :local]},
+          {"local with deterministic", [:local, :deterministic]}
+        ] do
+      @opts opts
+
+      test "raises ArgumentError on #{title}" do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
-                     {:erlang, :term_to_binary, [1, opts]}
+                     {:erlang, :term_to_binary, [1, @opts]}
       end
     end
 
@@ -25817,6 +26246,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "not a proper list"),
                    {:erlang, :term_to_binary, [1, [:compressed | :local]]}
+    end
+
+    test "error frame carries args and error_info" do
+      opts = wrap_term([:bad])
+
+      top_frame =
+        try do
+          :erlang.term_to_binary(1, opts)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :term_to_binary, [1, [:bad]], @erts_info}
     end
   end
 
@@ -25870,19 +26312,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert result == :erlang.term_to_binary(term, [:local])
     end
+  end
 
-    test "raises ArgumentError on an invalid option" do
-      for opts <- [
-            [:bad],
-            [:deterministic, :local],
-            [minor_version: 3],
-            [compressed: 10],
-            [compressed: -1],
-            [{:minor_version, 1, 2}]
-          ] do
+  describe "term_to_iovec/2, error handling" do
+    for {title, opts} <- [
+          {"unknown atom", [:bad]},
+          {"deterministic with local", [:deterministic, :local]},
+          {"minor version above 2", [minor_version: 3]},
+          {"compression level above 9", [compressed: 10]},
+          {"compression level below 0", [compressed: -1]},
+          {"a tuple of another size", [{:minor_version, 1, 2}]}
+        ] do
+      @opts opts
+
+      test "raises ArgumentError on #{title}" do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid option in list"),
-                     {:erlang, :term_to_iovec, [1, opts]}
+                     {:erlang, :term_to_iovec, [1, @opts]}
       end
     end
 
@@ -25953,15 +26399,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "returns difference between system time and monotonic time" do
-      system_time = :os.system_time()
-      monotonic_time = :erlang.monotonic_time()
+      # The system time is read first and last, so time lost between the calls only widens the range.
+      system_time_before = :os.system_time()
+      monotonic_time_before = :erlang.monotonic_time()
       offset = :erlang.time_offset()
+      monotonic_time_after = :erlang.monotonic_time()
+      system_time_after = :os.system_time()
 
-      # The offset should be close to system_time - monotonic_time
-      # Allow small timing drift between calls (10 ms = 10_000_000 ns)
-      expected = system_time - monotonic_time
+      min = system_time_before - monotonic_time_before
+      max = system_time_after - monotonic_time_after
 
-      assert abs(offset - expected) < 10_000_000
+      # Erlang's clock is a bit off the OS clock, and further after the OS clock is adjusted, so there's
+      # 1 s of slack.
+      assert offset in (min - 1_000_000_000)..(max + 1_000_000_000)
     end
 
     test "returns the same value each time it is called" do
@@ -26046,7 +26496,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       {mega_secs, secs, _micro_secs} = :erlang.timestamp()
       after_call = :os.system_time(:second)
 
-      assert (mega_secs * 1_000_000 + secs) in before..after_call
+      # Erlang's clock is a bit off the OS clock, so the second can change in one before the other.
+      assert (mega_secs * 1_000_000 + secs) in (before - 1)..(after_call + 1)
     end
   end
 
@@ -26069,6 +26520,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "improper list, 3 items" do
       assert :erlang.tl([1, 2 | 3]) == [2 | 3]
+    end
+
+    test "raises ArgumentError if the argument is an empty list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a nonempty list"),
+                   {:erlang, :tl, [[]]}
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a nonempty list"),
+                   {:erlang, :tl, [123]}
     end
 
     test "error frame carries args and error_info" do
@@ -26198,9 +26661,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unalias/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes the alias away, so messages to it are dropped" do
       ref = :erlang.alias([])
       send(ref, 1)
@@ -26374,7 +26834,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = :erlang.universaltime()
       after_call = :os.system_time(:second)
 
-      assert :erlang.universaltime_to_posixtime(result) in before..after_call
+      # Erlang's clock is a bit off the OS clock, so the second can change in one before the other.
+      assert :erlang.universaltime_to_posixtime(result) in (before - 1)..(after_call + 1)
     end
   end
 
@@ -26554,9 +27015,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unlink/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "takes the link away from both ends" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
       on_exit(fn -> Process.exit(pid, :kill) end)
@@ -26617,9 +27075,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "unregister/1" do
-    # The client-only test has no counterpart here:
-    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
-
     test "returns true and frees the name" do
       :erlang.register(:my_name_to_unregister_1, self())
 
@@ -26705,10 +27160,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "whereis/1" do
-    # The client-only tests have no counterpart here:
-    # "finds only the standard output devices when the build doesn't ship the scheduler"
-    # "raises ArgumentError for a non-atom also when the build doesn't ship the scheduler"
-
     test "returns the PID of the process itself" do
       :erlang.register(:my_name_to_find_1, self())
 
@@ -26825,6 +27276,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # Asserts that binary_to_term/1 refuses the binary.
+  defp assert_invalid_term(binary) do
+    assert_error ArgumentError,
+                 build_argument_error_msg(1, "invalid external representation of a term"),
+                 {:erlang, :binary_to_term, [binary]}
+  end
+
   defp assert_term_to_binary_round_trip(term) do
     result =
       term
@@ -26832,6 +27290,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       |> :erlang.binary_to_term()
 
     assert result === term
+  end
+
+  # Asserts that binary_to_term/2 refuses the binary with the safe option.
+  defp assert_unsafe_term(binary, opts \\ [:safe]) do
+    assert_error ArgumentError,
+                 build_argument_error_msg(
+                   1,
+                   "invalid or unsafe external representation of a term"
+                 ),
+                 {:erlang, :binary_to_term, [binary, opts]}
   end
 
   # Builds a PID of another node from its NEW_PID_EXT fields, so no cluster is needed.
@@ -26861,6 +27329,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       <<131, 90, length(id_words)::16, 119, byte_size(node_name), node_name::binary, creation::32,
         words::binary>>
     )
+  end
+
+  # Gives the binary of {term, 1} in the local form, with the bytes of the term written by hand. Only
+  # the BEAM can hash them, but it doesn't check the hash of a local form that holds another one, so
+  # the 1 is in a local form of its own.
+  defp local_form_binary(term_bytes) do
+    <<131, local::binary>> = :erlang.term_to_binary(1, [:local])
+
+    <<131, 121, 0::32, 104, 2, term_bytes::binary, local::binary>>
   end
 
   # Builds the NEW_FUN_EXT bytes of a fun of the module, which isn't loaded, with each of the 16 new
