@@ -48,9 +48,9 @@ defmodule :hologram_logger do
   @doc """
   Prints the message to the browser console, with the text the config's formatter gives. Catches the
   Elixir and Erlang errors of every class: a formatter that fails gets its message printed in Erlang
-  syntax, with the text OTP's handlers give, and its error logged at the debug level from another
-  process. The runtime's own errors, like the one for a function that isn't ported yet, pass through, as
-  in all compiled code.
+  syntax, and one whose text can't be used gets a message that says so, with the texts OTP's handlers
+  give. What went wrong is logged at the debug level from another process. The runtime's own errors, like
+  the one for a function that isn't ported yet, pass through, as in all compiled code.
   """
   @impl :logger_handler
   @spec log(:logger.log_event(), :logger_handler.config()) :: :ok
@@ -90,48 +90,54 @@ defmodule :hologram_logger do
   defp format_binary(event, formatter, config) do
     text = try_format(event, formatter, config)
 
-    case :unicode.characters_to_binary(text, :utf8) do
-      binary when is_binary(binary) -> binary
-      _error -> bad_return_value_text()
+    try do
+      text_to_binary(text)
+    catch
+      kind, reason ->
+        log_failure(event,
+          formatter_error: formatter,
+          config: config,
+          log_event: event,
+          bad_return_value: text,
+          caught: {kind, reason, __STACKTRACE__}
+        )
+
+        "FORMATTER ERROR: bad return value"
     end
-  catch
-    _kind, _reason -> bad_return_value_text()
   end
 
-  defp bad_return_value_text, do: "FORMATTER ERROR: bad return value"
+  defp text_to_binary(text) do
+    case :unicode.characters_to_binary(text, :utf8) do
+      binary when is_binary(binary) -> binary
+      error -> throw(error)
+    end
+  end
 
   defp try_format(%{level: level, msg: msg} = event, formatter, config) do
     formatter.format(event, config)
   catch
     kind, reason ->
-      log_crash(
-        event,
-        formatter,
-        config,
-        {kind, reason, :logger.filter_stacktrace(__MODULE__, __STACKTRACE__)}
+      log_failure(event,
+        formatter_crashed: formatter,
+        config: config,
+        log_event: event,
+        reason: {kind, reason, :logger.filter_stacktrace(__MODULE__, __STACKTRACE__)}
       )
 
       # The 0 keeps the text on one line, as OTP's formatter does.
       with_level(level, :io_lib.format(~c"FORMATTER CRASH: ~0tp", [msg]))
   end
 
-  # Logs the formatter's error the way OTP's handlers do (see logger_h_common:try_format/3). When the
-  # event is itself such a message, OTP's function prints the new one without the log handlers, so a
-  # formatter that fails on every message can't loop.
-  defp log_crash(event, formatter, config, reason) do
+  # Logs what went wrong in the formatter the way OTP's handlers do (see logger_h_common:try_format/3 and
+  # do_log_to_binary/2 there). When the event is itself such a message, OTP's function prints the new one
+  # without the log handlers, so a formatter that fails on every message can't loop.
+  defp log_failure(event, report) do
     if :logger.allow(:debug, __MODULE__) and can_spawn() do
       location = %{
         file: ~c"lib/hologram/logger.ex",
         line: __ENV__.line,
-        mfa: {__MODULE__, :log_crash, 4}
+        mfa: {__MODULE__, :log_failure, 2}
       }
-
-      report = [
-        formatter_crashed: formatter,
-        config: config,
-        log_event: event,
-        reason: reason
-      ]
 
       :logger_server.do_internal_log(:debug, location, event, [report])
     end

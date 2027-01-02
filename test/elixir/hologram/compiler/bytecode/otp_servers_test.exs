@@ -667,6 +667,101 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       assert raw_text =~ "internal_log_event => true"
     end
 
+    # The message about the text is logged by another process, so the calls wait for it.
+    @bad_text_source ~S"""
+    -module(otp_servers_test_logger_bad_texts).
+    -export([bad_report/0, bad_string/0, format/2, other_formatter/0, printed/0, returns_invalid/2, sync_bad_string/0]).
+    printed() -> bytecode_runner_js:printed().
+    bad_report() ->
+      wait(logger:error(#{a => 1}, #{report_cb => fun otp_servers_test_logger_bad_texts:returns_invalid/2})).
+    bad_string() -> wait(logger:error(<<255>>)).
+    format(_Event, _Config) -> my_atom.
+    other_formatter() ->
+      ok = logger:set_handler_config(default, formatter, {otp_servers_test_logger_bad_texts, #{my_key => 1}}),
+      wait(logger:error("my message")).
+    returns_invalid(_Report, _Config) -> [my_atom].
+    sync_bad_string() -> logger:error(<<255>>).
+    wait(Result) -> receive after 50 -> Result end.
+    """
+
+    @bad_text "FORMATTER ERROR: bad return value"
+
+    test "logs why a formatter's text couldn't be used at the debug level", %{tmp_dir: tmp_dir} do
+      {results, printed} =
+        @bad_text_source
+        |> compile_erlang()
+        |> run_js_with_console([bad_string: [], bad_report: []], tmp_dir,
+          setup_js: log_level_js("debug")
+        )
+
+      assert results == [ok: :ok, ok: :ok]
+
+      assert [error: @bad_text, debug: string_text, error: @bad_text, debug: report_text] =
+               printed
+
+      for text <- [string_text, report_text] do
+        assert String.starts_with?(
+                 text,
+                 "[debug] [formatter_error: :hologram_logger, config: %{}, log_event: %{"
+               )
+      end
+
+      assert string_text =~ "msg: {:string, <<255>>}"
+      assert string_text =~ ~s'bad_return_value: ["[", "error", "] ", <<255>>]'
+      assert string_text =~ ~s'caught: {:throw, {:error, "[error] ", [<<255>>]}, ['
+
+      assert report_text =~ "msg: {:report, %{a: 1}}"
+      assert report_text =~ ~s'bad_return_value: ["[", "error", "] ", [:my_atom]]'
+      assert report_text =~ "caught: {:error, :badarg, ["
+    end
+
+    test "doesn't log why a formatter's text couldn't be used at a level above debug", %{
+      tmp_dir: tmp_dir
+    } do
+      {results, printed} =
+        @bad_text_source
+        |> compile_erlang()
+        |> run_js_with_console([bad_string: [], bad_report: []], tmp_dir,
+          setup_js: log_level_js("info")
+        )
+
+      assert results == [ok: :ok, ok: :ok]
+      assert printed == [error: @bad_text, error: @bad_text]
+    end
+
+    test "a formatter whose text can never be used doesn't loop", %{tmp_dir: tmp_dir} do
+      {results, printed} =
+        @bad_text_source
+        |> compile_erlang()
+        |> run_js_with_console([other_formatter: []], tmp_dir,
+          otp_modules: [:hologram_kernel, :queue],
+          setup_js: log_level_js("debug") <> @terminal_js
+        )
+
+      assert results == [ok: :ok]
+      assert [error: @bad_text, debug: @bad_text, user: raw_text] = printed
+
+      # The event itself, in Erlang syntax.
+      assert raw_text =~ "{formatter_error,otp_servers_test_logger_bad_texts}"
+      assert raw_text =~ "{bad_return_value,my_atom}"
+      assert raw_text =~ "internal_log_event => true"
+    end
+
+    test "prints only that a formatter's text couldn't be used with pausable execution off", %{
+      tmp_dir: tmp_dir
+    } do
+      {results, printed} =
+        @bad_text_source
+        |> compile_erlang()
+        |> run_js_with_console([sync_bad_string: []], tmp_dir,
+          pausable: nil,
+          setup_js: log_level_js("debug") <> "ERTS.scheduler = null;\n"
+        )
+
+      assert results == [ok: :ok]
+      assert printed == [error: @bad_text]
+    end
+
     test "prints a broken message without its error with pausable execution off", %{
       tmp_dir: tmp_dir
     } do
