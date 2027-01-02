@@ -5,7 +5,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.MapSetTest do
   @moduletag :tmp_dir
 
   setup_all do
-    [prepared_other_modules: prepare_other_modules(elixir_modules(MapSet))]
+    [prepared_other_modules: prepare_other_modules(elixir_modules(MapSet), main: MapSet)]
   end
 
   test "MapSet", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do

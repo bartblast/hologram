@@ -38,7 +38,6 @@ describe("Elixir_IO", () => {
     const putChars = sinon.stub();
 
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
     globalThis.Erlang_Io["put_chars/2"] = putChars;
 
     try {
@@ -46,7 +45,6 @@ describe("Elixir_IO", () => {
     } finally {
       delete globalThis.Erlang_Io["put_chars/2"];
       Scheduler.reset();
-      ERTS.scheduler = null;
     }
   };
 
@@ -183,7 +181,7 @@ describe("Elixir_IO", () => {
         inspect(Type.integer(1));
       } finally {
         delete globalThis.Erlang_Io["put_chars/2"];
-        StandardDevices.reset();
+        Scheduler.reset();
       }
 
       const line = Type.list([Type.list(), Type.bitstring("1")]);
@@ -634,7 +632,6 @@ describe("Elixir_IO", () => {
       const putChars = sinon.stub();
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       globalThis.Erlang_Io["put_chars/2"] = putChars;
 
       try {
@@ -654,7 +651,6 @@ describe("Elixir_IO", () => {
       } finally {
         delete globalThis.Erlang_Io["put_chars/2"];
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -663,10 +659,9 @@ describe("Elixir_IO", () => {
       const consoleErrorStub = sinon.stub(console, "error");
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
-        ERTS.groupLeader = StandardDevices.standardErrorPid;
+        Scheduler.current().groupLeader = StandardDevices.standardErrorPid;
         inspect(Type.atom("stdio"), Type.integer(1), Type.keywordList());
 
         sinon.assert.calledOnceWithExactly(consoleErrorStub, "1");
@@ -674,7 +669,6 @@ describe("Elixir_IO", () => {
       } finally {
         consoleErrorStub.restore();
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -682,14 +676,15 @@ describe("Elixir_IO", () => {
     it("passes :standard_io to :io.put_chars/2 when the group leader isn't the browser's own device", () => {
       const putChars = sinon.stub();
 
-      ERTS.groupLeader = ERTS.INIT_PID;
+      Scheduler.reset();
+      Scheduler.current().groupLeader = ERTS.INIT_PID;
       globalThis.Erlang_Io["put_chars/2"] = putChars;
 
       try {
         inspect(Type.atom("stdio"), Type.integer(1), Type.keywordList());
       } finally {
         delete globalThis.Erlang_Io["put_chars/2"];
-        StandardDevices.reset();
+        Scheduler.reset();
       }
 
       const line = Type.list([Type.list(), Type.bitstring("1")]);

@@ -142,7 +142,7 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
     functions = MapSet.new("$handle_undefined_function": 2, applied: 3)
     calls = [applied: [module, :f, [1]], applied: [module, :missing, [1]]]
 
-    for pausable <- [nil, :all] do
+    for pausable <- [:listed, :all] do
       assert run_js(binary, calls, tmp_dir, functions: functions, pausable: pausable) ==
                [{:error, :error, :undef}, {:ok, {:handled, :missing, [1]}}]
     end
@@ -496,9 +496,9 @@ defmodule Hologram.Compiler.Bytecode.UndefinedFunctionsTest do
     @waiting :undefined_functions_test_waiting
     @not_loaded :undefined_functions_test_not_loaded
 
-    # Runs the calls in plain and in pausable code, or only with the given pausable functions, and
-    # returns their results on the BEAM.
-    defp assert_flag_like_beam(calls, tmp_dir, pausables \\ [nil, :all, :listed]) do
+    # Runs the calls with the pausable functions of a build and with all of them, or only with the given
+    # pausable functions, and returns their results on the BEAM.
+    defp assert_flag_like_beam(calls, tmp_dir, pausables \\ [:listed, :all]) do
       binary = compile_erlang(@flag_source)
 
       sources = [

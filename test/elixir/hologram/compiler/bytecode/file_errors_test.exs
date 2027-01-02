@@ -56,7 +56,7 @@ defmodule Hologram.Compiler.Bytecode.FileErrorsTest do
              {:error, :error, :badarg}
            ] = expected
 
-    for pausable <- [nil, :all] do
+    for pausable <- [:listed, :all] do
       assert run_js(binary, calls, tmp_dir, [{:pausable, pausable} | opts]) == expected
     end
   end

@@ -187,7 +187,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
 
     [
       prepared_other_modules:
-        prepare_other_modules(@other_modules ++ elixir_modules(ErlangError), ported: ported)
+        prepare_other_modules(@other_modules ++ elixir_modules(ErlangError),
+          main: ErlangError,
+          ported: ported
+        )
     ]
   end
 

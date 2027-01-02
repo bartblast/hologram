@@ -9,7 +9,9 @@ defmodule Hologram.Test.Differential do
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
   alias Hologram.Test.MissingModuleHandler
@@ -153,17 +155,19 @@ defmodule Hologram.Test.Differential do
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
 
-  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports left out because they can't
-  # compile.
+  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports of the other modules left out
+  # because they can't compile.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
+          main: BeamFile.t() | nil,
           names: MapSet.t(),
-          pausable: :all | [mfa] | nil,
-          pausable_mfas: MapSet.t(mfa),
+          pausable: BytecodeRunner.pausable(),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           ported: [mfa],
           removed_exports: [mfa],
+          skip: MapSet.t({atom, arity}),
           struct_fields_js: String.t()
         }
 
@@ -461,14 +465,15 @@ defmodule Hologram.Test.Differential do
       functions stay hand-written, and a call that reaches another skipped one counts as missing
     * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
       run's `:families`, in place of `:other_modules`, for several runs with the same modules. The
-      ported functions it was given count as given in `:ported`. Raises together with
-      `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
+      ported and pausable functions it was given count as given in `:ported` and `:pausable`. Raises
+      together with `:other_modules`, `:pausable`, `:ported` or `:stacktraces?`, and when they were
+      prepared for another main module (default: none)
     * `:ported` - `{module, function, arity}` functions of the module and the other modules to leave
       out of their compiled JS, so the runtime's hand ports of them run, as in a build. The module's
       own ones get calls and are compared like the compiled ones. With `:prepared_other_modules`,
       give them to `prepare_other_modules/2` instead (default: none)
     * `:pausable` - the functions to compile as pausable, as in
-      `Hologram.Test.BytecodeRunner.run_js/4` (default: none)
+      `Hologram.Test.BytecodeRunner.run_js/4` (default: `:listed`)
     * `:stacktraces?` - whether to compile client stacktraces in, as in
       `Hologram.Test.BytecodeRunner.run_js/4` (default: `true`)
   """
@@ -490,7 +495,7 @@ defmodule Hologram.Test.Differential do
       |> Keyword.validate!(
         calls: @default_calls,
         seed: @default_seed,
-        families: BytecodeRunner.families(),
+        families: Bytecode.families(),
         only: nil,
         args: %{},
         known: %{},
@@ -501,7 +506,7 @@ defmodule Hologram.Test.Differential do
         prepared_other_modules: nil,
         # Taken out by the callers, and here only so that the error for an unknown option lists
         # them.
-        pausable: nil,
+        pausable: :listed,
         stacktraces?: true
       )
       |> Keyword.update!(:other_modules, &Enum.map(&1, fn other -> object_code!(other) end))
@@ -634,7 +639,7 @@ defmodule Hologram.Test.Differential do
   @spec assert_module_runs_like_beam_in_modes(
           module | binary,
           Path.t(),
-          [[pausable: nil | :all | :listed | [mfa], stacktraces?: boolean]],
+          [[pausable: BytecodeRunner.pausable(), stacktraces?: boolean]],
           keyword
         ) :: [run]
   def assert_module_runs_like_beam_in_modes(module_or_binary, tmp_dir, modes, opts \\ []) do
@@ -660,7 +665,12 @@ defmodule Hologram.Test.Differential do
 
   defp check_run(run, mode, opts) do
     only = only_filter(Keyword.get(opts, :only))
-    pausable = if mode[:pausable] == nil, do: "", else: " as pausable code"
+
+    pausable =
+      mode
+      |> Keyword.get(:pausable, :listed)
+      |> BytecodeRunner.pausable_label()
+
     stacktraces = if mode[:stacktraces?] == false, do: " without stacktraces", else: ""
 
     header =
@@ -707,27 +717,41 @@ defmodule Hologram.Test.Differential do
   @doc """
   Loads the modules, or BEAM binaries with debug info, on the BEAM and compiles them, apart from the
   functions `compilable/2` skips, for the `:prepared_other_modules` option of several `run_module/3`
-  runs. The result holds no BEAM files, so it's cheap to pass through the test context.
+  runs of one module. The result holds no BEAM file but the one of that module, so it's cheap to pass
+  through the test context.
 
   Call it in `setup_all`, which has no timeout: a test that prepares the modules itself can run past
   ExUnit's timeout on a slow machine.
 
   ## Options
 
+    * `:main` - the module the runs run, or its BEAM binary. Required, since which functions can pause
+      depends on it too
     * `:families` - the instruction families to compile with, the same as the runs' (default: the
       real ones)
     * `:ported` - the ported functions of the runs, as in the `:ported` option of `run_module/3`, the
-      ones of the modules they run included (default: none)
+      ones of the module they run included (default: none)
   """
   @spec prepare_other_modules([module | binary], keyword) :: prepared_other_modules
-  def prepare_other_modules(modules, opts \\ []) do
-    opts = Keyword.validate!(opts, families: BytecodeRunner.families(), ported: [])
+  def prepare_other_modules(modules, opts) do
+    opts = Keyword.validate!(opts, [:main, families: Bytecode.families(), ported: []])
+    families = opts[:families]
+    ported = opts[:ported]
+
+    # A run's main module is what's kept of it, as in prepare_run/2.
+    {main, _skipped} =
+      opts
+      |> Keyword.fetch!(:main)
+      |> object_code!()
+      |> BeamFile.read()
+      |> compilable(families, ported)
+
     binaries = Enum.map(modules, &object_code!/1)
     Enum.each(binaries, &BytecodeRunner.load_beam/1)
-    {beam_files, removed_exports} = compilable_others(binaries, opts[:families], opts[:ported])
+    {beam_files, removed_exports} = compilable_others(binaries, families, ported)
 
     beam_files
-    |> BytecodeRunner.prepare_other_modules(families: opts[:families], ported: opts[:ported])
+    |> BytecodeRunner.prepare_other_modules(families: families, main: main, ported: ported)
     |> Map.put(:removed_exports, removed_exports)
   end
 
@@ -952,9 +976,19 @@ defmodule Hologram.Test.Differential do
   end
 
   # The returned message when compiling the functions raises UnsupportedError, else nil. A local call
-  # to an absent function goes through the module global, so a function compiles alone.
-  defp compile_error(beam_file, functions, families) do
-    Bytecode.compile(%{beam_file | functions: functions}, families)
+  # to an absent function goes through the module global, so a function compiles alone. Every function
+  # of the module counts as pausable, since an instruction that can pause compiles only in those,
+  # except the table lookups, which can't be.
+  defp compile_error(%BeamFile{module: module} = beam_file, functions, families) do
+    lookups = UnicodeTables.lookups(beam_file)
+
+    pausable_mfas =
+      for %{name: name, arity: arity} <- beam_file.functions,
+          not MapSet.member?(lookups, {name, arity}),
+          into: MapSet.new(),
+          do: {module, name, arity}
+
+    Bytecode.compile(%{beam_file | functions: functions}, families, pausable_mfas: pausable_mfas)
     nil
   rescue
     error in UnsupportedError -> {:cant_compile, Exception.message(error)}

@@ -108,8 +108,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   `Hologram.Compiler.OtpChildren.server_only_arities/2`). One with such an arity whose args list isn't
   written out counts for its other arities only up to the highest one of a start function.
 
-  A child spec passes the args only once a supervisor starts the child, which counts only with pausable
-  execution on, so these are apart from the calls the clause itself makes.
+  A child spec passes the args only once a supervisor starts the child, so these are apart from the
+  calls the clause itself makes.
   """
   @spec child_start_args(IR.FunctionClause.t(), mfa) :: [[{arg_kind, IR.t()}]]
   def child_start_args(clause, callee), do: child_start_args(clause, callee, :named)
@@ -213,8 +213,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   on a module the code doesn't name is listed with each other arity it can have, and one on a named module
   isn't listed, since the call graph has an edge for each of these.
 
-  A child spec passes the args only once a supervisor starts the child, which counts only with pausable
-  execution on, so these are apart from the calls the clause itself makes.
+  A child spec passes the args only once a supervisor starts the child, so these are apart from the
+  calls the clause itself makes.
   """
   @spec list_indirect_child_starts(IR.FunctionClause.t()) :: [indirect_call]
   def list_indirect_child_starts(%IR.FunctionClause{params: params} = clause) do

@@ -1,6 +1,7 @@
 "use strict";
 
 import ActionScheduler from "../action_scheduler.mjs";
+import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -8,7 +9,7 @@ import Type from "../type.mjs";
 // process works for (see the origin in erts/process.mjs). A process of a server the whole app shares
 // has none, and neither has the code outside the processes, unless JavaScript calls it back.
 const scheduleAction = (action) => {
-  const {origin} = Interpreter.scheduler().current();
+  const {origin} = ERTS.scheduler.current();
 
   // Only the root process has it undefined, which runs the code outside the processes.
   if (origin === undefined) {

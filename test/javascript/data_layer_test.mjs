@@ -3614,16 +3614,14 @@ describe("DataLayer", () => {
       const epoch = 1;
       const module = Type.alias("MyApp.Page");
 
-      let originalDataLayer, originalScheduler, process;
+      let originalDataLayer, process;
 
       beforeEach(() => {
         originalDataLayer = Hologram.dataLayer;
-        originalScheduler = ERTS.scheduler;
 
         Hologram.dataLayer = DataLayer;
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = Scheduler;
 
         process = ComponentProcesses.take(epoch, cid, module);
       });
@@ -3631,7 +3629,6 @@ describe("DataLayer", () => {
       afterEach(() => {
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = originalScheduler;
         Hologram.dataLayer = originalDataLayer;
         ComponentRegistry.clear();
       });

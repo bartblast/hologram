@@ -41,10 +41,16 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
 
   @moduletag :tmp_dir
 
-  defp otp_opts, do: [{:setup_js, @printed_js} | otp_module_opts(@otp_modules)]
+  defp otp_opts do
+    @otp_modules
+    |> otp_module_opts()
+    |> Keyword.update!(:ported, &[{:standard_output_test_js, :printed, 0} | &1])
+    |> Keyword.put(:setup_js, @printed_js)
+  end
 
-  # Each call has to give the same result and print the same text as on the BEAM, as plain and as
-  # pausable code. On the BEAM the calls print to the group leader that capture_io/1 sets.
+  # Each call has to give the same result and print the same text as on the BEAM, with the
+  # pausable functions of a build and with all of them. On the BEAM the calls print to the group leader
+  # that capture_io/1 sets.
   defp assert_prints_like_beam(source, calls, tmp_dir) do
     binary =
       source
@@ -60,7 +66,7 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
 
     js_calls = Enum.flat_map(calls, &[&1, {:printed, []}])
 
-    for pausable <- [nil, :all] do
+    for pausable <- [:listed, :all] do
       opts = [{:pausable, pausable} | otp_opts()]
 
       assert run_js(binary, js_calls, tmp_dir, opts) == expected

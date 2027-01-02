@@ -89,8 +89,8 @@ import WaitingCall from "./waiting_call.mjs";
 //    then either pushes and returns the entry, or, with null, makes the plain call.
 // 10. erlang:yield/0 and erlang:hibernate/0,3 can pause the process. Their entry blocks are
 //    Scheduler.yield, Scheduler.hibernateInPlace and Scheduler.hibernate, which compiled code returns
-//    like the entry block of a compiled function. Plain code calls the ports of yield/0 and hibernate/3
-//    instead, and their entry blocks call them where blocks run but can't pause.
+//    like the entry block of a compiled function. Where blocks run but can't pause, the entry blocks of
+//    yield/0 and hibernate/3 call the ports.
 //    hibernate/3 is implemented in C on the BEAM. As there, a tail call of it leaves the caller's frame:
 //    the function doesn't call dropFrame(). In code that can pause, Scheduler.hibernate never returns
 //    to its caller: it empties the stack down to the exit block.
@@ -251,8 +251,7 @@ import WaitingCall from "./waiting_call.mjs";
 // has the slot in its number, and an alias in its reference.
 //
 // Each process has a group leader, the PID its output goes to. A spawned process takes the one its
-// parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
-// is the user device unless it was set, and doesn't look there again. The devices have user.
+// parent has at that time. The root process starts with the user device, and the devices have it too.
 //
 // Each process has an origin, the page and the user it works for (see erts/process.mjs), or null when it
 // works for none. start() and runIn() are given it, and a spawned process takes the one its parent has
@@ -1273,8 +1272,7 @@ function getRootProcess() {
     rootProcess.frames = null;
     rootProcess.initialCall = ERTS.initCall();
 
-    // Not ERTS.groupLeader, which would ask for the root process again.
-    rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
+    rootProcess.groupLeader = ERTS.standardDevices.userPid;
 
     // Not null, which says that what it spawns has no origin either (see Scheduler.originForSpawn()).
     rootProcess.origin = undefined;
@@ -2870,8 +2868,10 @@ export default class Scheduler {
     );
   }
 
-  // For blocks: the callFun() of a tail call. A bad call keeps the caller's frame, as in
-  // Interpreter.callFunLast().
+  // For blocks: the callFun() of a tail call, which the BEAM drops the caller's frame on, so the fun
+  // runs with that frame hidden. When the fun can't take the args, the BEAM instead keeps that
+  // frame, at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
+  // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
   static callFunLast(fun, args) {
     if (!Interpreter.canCallFun(fun, args)) {
       Interpreter.raiseFunCallError(fun, args);

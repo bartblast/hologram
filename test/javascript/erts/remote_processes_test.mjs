@@ -28,7 +28,6 @@ defineRuntimeGlobals();
 
 describe("RemoteProcesses", () => {
   const originalHandlers = Threads.handlers;
-  const originalScheduler = ERTS.scheduler;
   const originalWorkerPool = ERTS.workerPool;
 
   const erlang = Type.atom("erlang");
@@ -316,7 +315,6 @@ describe("RemoteProcesses", () => {
     Threads.reset();
 
     Threads.handlers = {...originalHandlers};
-    ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
   });
 
@@ -333,7 +331,6 @@ describe("RemoteProcesses", () => {
     ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
     ERTS.pageOrigin = null;
-    ERTS.scheduler = originalScheduler;
     ERTS.systemFlags.reset();
     ERTS.threads = null;
     ERTS.workerPool = originalWorkerPool;
