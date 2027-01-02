@@ -1892,13 +1892,18 @@ function postAsk(slot, op, args, take) {
 }
 
 // The number that the PID is made from (see erts/process_number.mjs), or null when it belongs to another
-// node or creation, or its id is one that no process here gets.
+// node or creation, or no process here gets its id or serial. A number past the safe integers would be
+// rounded to the one of another process.
 function processNumber(pid) {
   const [id, serial] = pid.segments;
 
-  return Scheduler.isLocalPid(pid) && id < ProcessNumber.ID_LIMIT
-    ? serial * ProcessNumber.ID_LIMIT + id
-    : null;
+  if (!Scheduler.isLocalPid(pid) || id >= ProcessNumber.ID_LIMIT) {
+    return null;
+  }
+
+  const number = serial * ProcessNumber.ID_LIMIT + id;
+
+  return Number.isSafeInteger(number) ? number : null;
 }
 
 // The reason the BEAM gives for a throw nobody caught.

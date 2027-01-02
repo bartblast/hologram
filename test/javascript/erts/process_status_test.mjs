@@ -665,6 +665,16 @@ describe("ProcessStatus", () => {
       assert.isFalse(isAlive(pidOf(1, 1, 0)));
     });
 
+    it("a made-up PID with a number past the safe integers isn't alive", () => {
+      adoptSlot(1);
+
+      const pid = Erlang["list_to_pid/1"](
+        Type.charlist("<0.268435455.4294967295>"),
+      );
+
+      assert.isFalse(actingFor(1, () => isAlive(pid)));
+    });
+
     it("the other threads get the reports of its processes", async () => {
       const peer = connectPeer(2);
       adoptSlot(1);
