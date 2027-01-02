@@ -283,13 +283,14 @@ import WaitingCall from "./waiting_call.mjs";
 // Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
 // for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
 // page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
-// of them starts it. When it ends, the next ask starts a new one. For kernel_sup, erl_signal_server
-// and global_name_server that's because the BEAM stops the whole node then, which a page can't do. For
-// elixir_config it's because its supervisor on the BEAM starts a new one. While a server lives without
-// its name, nothing starts another. Its group leader is user, whoever asked for it, since on the BEAM
-// its output doesn't go to the asker's group leader either. All of them but elixir_config trap exits
-// from the start, not only once their code sets the flag, since on the BEAM they have set it before any
-// code of the app runs. So an exit signal sent before the first run becomes a message too.
+// of them starts it. When it ends, the next ask starts a new one. For elixir_sup, kernel_sup,
+// erl_signal_server and global_name_server that's because the BEAM stops the whole node then, which a
+// page can't do. For elixir_config it's because its supervisor on the BEAM starts a new one. While a
+// server lives without its name, nothing starts another. Its group leader is user, whoever asked for
+// it, since on the BEAM its output doesn't go to the asker's group leader either. All of them but
+// elixir_config trap exits from the start, not only once their code sets the flag, since on the BEAM
+// they have set it before any code of the app runs. So an exit signal sent before the first run becomes
+// a message too.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -431,6 +432,7 @@ import WaitingCall from "./waiting_call.mjs";
 // key of the function in the hologram_kernel module that starts each, and whether it traps exits.
 const ON_DEMAND_SERVERS = new Map([
   ["elixir_config", {startKey: "start_elixir_config/0", trapExit: false}],
+  ["elixir_sup", {startKey: "start_elixir_sup/0", trapExit: true}],
   [
     "erl_signal_server",
     {startKey: "start_erl_signal_server/0", trapExit: true},
