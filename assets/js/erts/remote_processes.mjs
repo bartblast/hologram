@@ -5,6 +5,7 @@
 import Deserializer from "../deserializer.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
+import HologramRuntimeError from "../errors/runtime_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
 import ProcessNumber from "./process_number.mjs";
@@ -13,6 +14,14 @@ import Type from "../type.mjs";
 
 // What goes in place of a term that can be neither written nor inspected.
 const UNINSPECTABLE_TEXT = "a term that can't be inspected";
+
+// What goes in place of the text of a thrown value that can't be read.
+const UNREADABLE_ERROR_TEXT = "an error that can't be read";
+
+// The result of erlang:cancel_timer/1 and erlang:read_timer/1 for what Scheduler.cancelTimer() and
+// Scheduler.readTimer() return.
+const timerResult = (timeLeft) =>
+  timeLeft === null ? Type.boolean(false) : Type.integer(timeLeft);
 
 const serialize = (term) => Serializer.serialize(term, "client");
 
@@ -43,12 +52,18 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "unwatchTimer": that timer has expired or was cancelled. An expired one's "message" comes after it.
 // - "timerEvent": what has happened to the process that the timers with the keys send to, as event: "ended",
 //   "paused" when it was suspended, or "resumed".
+// - "timerRequest": the process from cancels or reads the receiving slot's timer ref, as isCancel, and doesn't
+//   wait. The slot sends it the result as a message, unless hasInfo is false.
+// - "request": the process from wants something done to a process of the receiving slot, and waits for the
+//   message about it in a receive of its own. op names one of the requestHandlers, which gets the args. The
+//   ref, which the process has made for the request, is in the message. Every request gets one.
 //
 // These are about links, monitors and exit signals (see the header of Scheduler). number is the process
 // they're for, and from the number of the one that they come from:
 //
 // - "link": the process from has linked itself to the other. When that has ended, its slot answers with a
-//   "linkExit" with the reason noproc.
+//   "linkExit" with the reason noproc. A process that waits to hear of that sends an "ask" with the op link
+//   instead.
 // - "unlink": the process from has taken the link away, and waits for the "unlinkAnswer" with the same id.
 // - "unlinkAnswer": the slot of the process from has taken its side of the link away, or had none.
 // - "linkExit": the process from has ended for the reason, and was linked to the other.
@@ -58,7 +73,60 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "down": the process from has ended for the reason, and the other had the monitor with the key on it.
 // - "exit": an exit signal sent to a PID, as reason and kind (see Scheduler.exitSignal()).
 // - "aliasExit": an exit signal sent to an alias, as ref, reason and isPriority, with no number.
+//
+// These are about suspends, with number and from as above. A suspend itself is an "ask":
+//
+// - "resume": the process from has taken its last suspend of the other away, or has ended.
+// - "suspendEnd": the process from has ended, and the other suspended it.
+//
+// These let a process wait for something that only another slot can tell or do (see Scheduler.ask()), or get it
+// in a message later (see Scheduler.askForMessage() and Scheduler.suspendRemote()):
+//
+// - "ask": a question, as the op, which names one of the askHandlers, its args, and the id that the asking
+//   thread has given it. It comes after everything that its slot has sent before, like an exit signal.
+// - "answer": what came of the ask with the id, as status and content. For "ok" the content is the term that
+//   the handler returned. For "error" it's {Kind, Reason} of the Erlang error that the handler threw, or that
+//   writing its term did, and the asker raises the same one. For "failure" it's the text of anything else
+//   that was thrown, and the asker fails with it. Every ask gets an answer. An asker that gets a message gets
+//   false in it for an "error" and a "failure", or badarg for a suspend.
 export default class RemoteProcesses {
+  // The functions that answer the asks, by their op. Each takes the args as an array of terms, the slot that
+  // asks and the one that is asked, and returns a term or throws an Erlang error. It can't wait, so two
+  // threads that ask each other both get their answers. Like the handlers below, it runs as code of the root
+  // process, and has to name its slot in what it posts.
+  static askHandlers = {
+    cancelTimer: ([ref]) => timerResult(ERTS.scheduler.cancelTimer(ref)),
+
+    // The code table of this thread, since each thread loads modules for itself. Without its script no module
+    // has old code.
+    checkProcessCode: ([pid, module]) =>
+      Type.boolean(
+        ERTS.codeTable?.isInOldCode(
+          ERTS.scheduler.lookup(pid),
+          Type.atomToString(module),
+        ) ?? false,
+      ),
+
+    isAlive: ([pid]) => Type.boolean(ERTS.scheduler.lookup(pid) !== null),
+
+    // Does what a "link" body does, but tells the asker whether the process is there, in place of a "linkExit".
+    link: ([pid, fromPid]) =>
+      Type.boolean(ERTS.scheduler.acceptLink(pid, fromPid)),
+
+    // Not the public port, which would ask again for a process of an adopted slot. The asker has checked the
+    // items. The thread may have loaded no page that has this function, so the runtime of a build with the
+    // pool has it (see @optional_runtime_subsystems in lib/hologram/compiler.ex).
+    //
+    // Deps: [:erlang._process_info/3]
+    processInfo: ([pid, itemOrItems]) =>
+      Erlang["_process_info/3"](pid, itemOrItems, true),
+
+    readTimer: ([ref]) => timerResult(ERTS.scheduler.readTimer(ref)),
+
+    suspend: ([pid, fromPid]) =>
+      Type.boolean(ERTS.scheduler.acceptSuspend(pid, fromPid)),
+  };
+
   // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
   // its process, since a handler acts for its thread's own slot, and Scheduler.send() would post a message
   // for a process of an adopted slot back to that slot.
@@ -78,6 +146,11 @@ export default class RemoteProcesses {
       const [refTerm, messageTerm] = $.#read(ref, message);
       ERTS.scheduler.deliverToAlias(refTerm, messageTerm, isPriority);
     },
+
+    answer: ({content, id, status}) =>
+      ERTS.scheduler.handleAnswer(id, () => $.#takeAnswer(status, content)),
+
+    ask: RemoteProcesses.handleAsk,
 
     demonitor: ({key, number}) => ERTS.scheduler.handleDemonitor(number, key),
 
@@ -100,9 +173,18 @@ export default class RemoteProcesses {
     monitor: ({from, key, number}) =>
       ERTS.scheduler.handleMonitor(number, from, key),
 
+    request: RemoteProcesses.handleRequest,
+
+    resume: ({from, number}) => ERTS.scheduler.handleResume(number, from),
+
     spawn: RemoteProcesses.handleSpawn,
 
+    suspendEnd: ({from, number}) =>
+      ERTS.scheduler.handleSuspendEnd(number, from),
+
     timerEvent: ({event, keys}) => ERTS.scheduler.handleTimerEvent(keys, event),
+
+    timerRequest: RemoteProcesses.handleTimerRequest,
 
     unlink: ({from, id, number}) =>
       ERTS.scheduler.handleUnlink(number, from, id),
@@ -116,15 +198,74 @@ export default class RemoteProcesses {
       ERTS.scheduler.watchTimer(number, key, peerSlot),
   };
 
+  // The functions that handle the requests, by their op. Each takes the args as an array of terms and returns
+  // the result for the message. Like the askHandlers, it can't wait.
+  static requestHandlers = {
+    groupLeader: ([pid, groupLeader]) =>
+      ERTS.scheduler.setGroupLeader(pid, groupLeader)
+        ? Type.boolean(true)
+        : Type.atom("badarg"),
+
+    processFlag: ([pid, flag, value]) =>
+      ERTS.scheduler.setProcessFlag(pid, flag, value),
+  };
+
   // Answers the unlink with the id, which the process with the number made, for the process from.
   static answerUnlink(number, from, id) {
     $.#postPairBody({type: "unlinkAnswer", number: number, from: from, id: id});
+  }
+
+  // Asks another slot, which must be one that can have a process, from the given one. The answer goes to
+  // Scheduler.handleAnswer() with the id. Raises, with nothing posted, when an arg can't be written.
+  static ask(peerSlot, {args, id, op}, slot) {
+    $.#post(
+      peerSlot,
+      {type: "ask", id: id, op: op, args: args.map((arg) => serialize(arg))},
+      slot,
+    );
   }
 
   // Takes away the monitor with the key, which the process with the number from made on the process with the
   // number.
   static demonitor({from, key, number}) {
     $.#postPairBody({type: "demonitor", number: number, from: from, key: key});
+  }
+
+  // Handles an "ask" body. What the handler throws goes on to Threads, which reports it, unless it's an
+  // Erlang error. The asker gets its answer first.
+  static handleAsk({args, id, op}, peerSlot, slot) {
+    const answer = (fields) =>
+      $.#post(peerSlot, {type: "answer", id: id, ...fields}, slot);
+
+    // An Erlang error is for the asker, so its report isn't built here.
+    const previousDeferring = HologramBoxedError.deferring;
+    HologramBoxedError.deferring = true;
+
+    try {
+      const term = $.askHandlers[op]($.#read(...args), peerSlot, slot);
+      answer($.#answerFields(term));
+    } catch (error) {
+      answer($.#errorFields(error));
+
+      if (!HologramBoxedError.is(error)) {
+        throw error;
+      }
+    } finally {
+      HologramBoxedError.deferring = previousDeferring;
+    }
+  }
+
+  // Handles a "request" body. The process waits for the message with no timeout, so it also gets one when the
+  // args can't be read, which goes on to Threads, which reports it.
+  static handleRequest({args, from, op, ref}, _peerSlot, slot) {
+    const [refTerm] = $.#read(ref);
+    let result = Type.atom("badarg");
+
+    try {
+      result = $.requestHandlers[op]($.#read(...args));
+    } finally {
+      $.send(from, Type.tuple([refTerm, result]), false, slot);
+    }
   }
 
   // Handles a "spawn" body.
@@ -169,6 +310,18 @@ export default class RemoteProcesses {
     });
   }
 
+  // Handles a "timerRequest" body.
+  static handleTimerRequest({from, hasInfo, isCancel, ref}, _peerSlot, slot) {
+    const [refTerm] = $.#read(ref);
+    const op = isCancel ? "cancelTimer" : "readTimer";
+    const result = $.askHandlers[op]([refTerm]);
+
+    if (hasInfo) {
+      const tag = Type.atom(isCancel ? "cancel_timer" : "read_timer");
+      $.send(from, Type.tuple([tag, refTerm, result]), false, slot);
+    }
+  }
+
   // Links the process with the number to the process from, which lives on another slot.
   static link(number, from) {
     $.#postPairBody({type: "link", number: number, from: from});
@@ -188,6 +341,43 @@ export default class RemoteProcesses {
 
     return () =>
       $.#postMessage(homeSlot, number, serializedMessage, false, slot);
+  }
+
+  // Requests something of another slot, which must be one that can have a process. The given slot is the one
+  // of the process from. See Scheduler.request().
+  static request(peerSlot, {args, from, op, ref}, slot) {
+    $.#post(
+      peerSlot,
+      {
+        type: "request",
+        from: from,
+        op: op,
+        ref: serialize(ref),
+        args: args.map((arg) => serialize(arg)),
+      },
+      slot,
+    );
+  }
+
+  // Has another slot, which must be one that can have a process, cancel or read its timer ref. The given slot is
+  // the one of the process from. See Scheduler.requestTimer().
+  static requestTimer(peerSlot, ref, {from, hasInfo, isCancel}, slot) {
+    $.#post(
+      peerSlot,
+      {
+        type: "timerRequest",
+        from: from,
+        hasInfo: hasInfo,
+        isCancel: isCancel,
+        ref: serialize(ref),
+      },
+      slot,
+    );
+  }
+
+  // Takes the suspends by the process with the number from of the process with the number away.
+  static resume({from, number}) {
+    $.#postPairBody({type: "resume", number: number, from: from});
   }
 
   // Sends the message from the given slot to the process with the number, which lives on another one. Drops
@@ -274,6 +464,11 @@ export default class RemoteProcesses {
     });
   }
 
+  // Tells the process with the number, which suspends the process with the number from, that this has ended.
+  static sendSuspendEnd({from, number}) {
+    $.#postPairBody({type: "suspendEnd", number: number, from: from});
+  }
+
   // Sends the message from the given slot to the alias ref, which the other given slot made. Drops and
   // raises like send().
   static sendToAlias(homeSlot, ref, message, isPriority, slot) {
@@ -311,8 +506,16 @@ export default class RemoteProcesses {
       return null;
     }
 
+    const serializedFlags =
+      flags && Array.from(flags, ([name, value]) => [name, serialize(value)]);
+
+    const serializedGroupLeader = serialize(groupLeader);
+
     const threads = ERTS.threads;
     const spawnerSlot = threads.actingSlot;
+
+    // Nothing that can raise or spawn comes between this and the post, since the numbers must arrive in order
+    // and without gaps (see ProcessStatus).
     const number = ProcessNumber.next(spawnerSlot, homeSlot);
 
     // First, since the page has no channel to an unstarted slot.
@@ -325,10 +528,8 @@ export default class RemoteProcesses {
         number: number,
         entryType: entry.type,
         entry: serializedEntry,
-        flags:
-          flags &&
-          Array.from(flags, ([name, value]) => [name, serialize(value)]),
-        groupLeader: serialize(groupLeader),
+        flags: serializedFlags,
+        groupLeader: serializedGroupLeader,
         origin: origin,
         parentNumber: parentNumber,
         isLinked: isLinked,
@@ -382,6 +583,38 @@ export default class RemoteProcesses {
       $.#postMessage(homeSlot, number, serializedMessage, false, slot);
   }
 
+  // The status and the content of an answer with the term. When that can't be written, the asker gets the error.
+  static #answerFields(term) {
+    try {
+      return {status: "ok", content: serialize(term)};
+    } catch (error) {
+      return $.#errorFields(error);
+    }
+  }
+
+  // The status and the content of an answer for what was thrown, see "answer" in the header. Never raises.
+  static #errorFields(error) {
+    if (HologramBoxedError.is(error)) {
+      return {
+        status: "error",
+        content: $.#serializeAnyway(error.value, (reason) =>
+          Type.tuple([error.kind, reason]),
+        ),
+      };
+    }
+
+    return {status: "failure", content: $.#errorText(error)};
+  }
+
+  // The text of a thrown value that isn't a boxed error. JS code can throw anything.
+  static #errorText(error) {
+    try {
+      return String(error?.message ?? error);
+    } catch {
+      return UNREADABLE_ERROR_TEXT;
+    }
+  }
+
   // Returns the inspected text of the term. For a struct, it comes from the app's own code. When that fails,
   // its error is reported and a fixed text is returned. A block of a process can end another process, so the
   // deferring flag can be on here. The error goes straight to the browser, so it must have its report.
@@ -410,7 +643,7 @@ export default class RemoteProcesses {
     ERTS.threads.post(peerSlot, body, slot);
   }
 
-  // Posts the body, which is about a link or a monitor, from the slot of the process from to the one of the
+  // Posts the body, which is about a link, a monitor or a suspend, from the slot of the process from to the one of the
   // process with the number.
   static #postPairBody(body) {
     $.#post(
@@ -516,6 +749,22 @@ export default class RemoteProcesses {
 
       return null;
     }
+  }
+
+  // Returns the term of an answer, or throws its error, as code of the process that asked.
+  static #takeAnswer(status, content) {
+    if (status === "failure") {
+      throw new HologramRuntimeError(content);
+    }
+
+    const [term] = $.#read(content);
+
+    if (status === "ok") {
+      return term;
+    }
+
+    const [kind, reason] = Type.tupleToArray(term);
+    throw new HologramBoxedError(reason, kind);
   }
 }
 

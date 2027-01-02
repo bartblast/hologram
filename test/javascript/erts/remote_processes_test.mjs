@@ -4,7 +4,10 @@
 
 import {
   assert,
+  assertBoxedError,
+  buildArgumentErrorMsg,
   defineRuntimeGlobals,
+  drainMailbox,
   sinon,
   waitForEventLoop,
 } from "../support/helpers.mjs";
@@ -14,6 +17,8 @@ import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
@@ -27,6 +32,7 @@ import Type from "../../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("RemoteProcesses", () => {
+  const originalAskHandlers = RemoteProcesses.askHandlers;
   const originalHandlers = Threads.handlers;
   const originalWorkerPool = ERTS.workerPool;
 
@@ -73,11 +79,23 @@ describe("RemoteProcesses", () => {
     Threads.ownSlot = slot;
   };
 
-  // Connects a slot of this thread with a started worker, and returns the envelopes the worker gets.
+  // Connects a slot of this thread with a started worker, and returns the envelopes the worker gets, without
+  // the reports of ProcessStatus, which come between the others at any time.
   const connectWorker = (peerSlot, slot = 0) => {
+    // The page always has a channel of its own to the worker too, and posts its entries there.
+    if (slot !== Threads.ownSlot && !peerPorts.has(peerSlot)) {
+      connectWorker(peerSlot, Threads.ownSlot);
+    }
+
     const [port1, port2] = openChannel();
     const received = [];
-    port2.onmessage = ({data}) => received.push(data);
+
+    port2.onmessage = ({data}) => {
+      if (data.body.kind !== "status") {
+        received.push(data);
+      }
+    };
+
     peerPorts.set(peerSlot, port2);
 
     Threads.slotStates.set(peerSlot, "ready");
@@ -175,6 +193,13 @@ describe("RemoteProcesses", () => {
   // A reference that the slot has made.
   const referenceOf = (slot) => actingFor(slot, () => ERTS.uniqueReference());
 
+  // The scheduler catches what the code of a process throws, so a failed assertion in it would be lost.
+  const rethrowFailedAssertion = ({error}) => {
+    if (error?.name === "AssertionError") {
+      throw error;
+    }
+  };
+
   // Starts a process of this thread that lives on the slot and waits after its first turn, in which it
   // calls fun.
   const startOn = (slot, fun = () => {}) => {
@@ -186,6 +211,7 @@ describe("RemoteProcesses", () => {
     );
 
     Scheduler.run();
+    rethrowFailedAssertion(process);
 
     return process;
   };
@@ -214,6 +240,7 @@ describe("RemoteProcesses", () => {
 
     Scheduler.resume(process);
     Scheduler.run();
+    rethrowFailedAssertion(process);
 
     return result;
   };
@@ -327,6 +354,7 @@ describe("RemoteProcesses", () => {
     Scheduler.reset();
     Threads.reset();
 
+    RemoteProcesses.askHandlers = originalAskHandlers;
     Threads.handlers = originalHandlers;
     ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
@@ -457,6 +485,19 @@ describe("RemoteProcesses", () => {
         assert.lengthOf(received, 1);
       });
     }
+
+    it("uses up no number when a flag can't be written", () => {
+      connectWorker(1);
+
+      assert.throws(() =>
+        spawnOn(1, entry, {flags: new Map([["my_flag", unwritableFun()]])}),
+      );
+
+      assert.deepStrictEqual(
+        spawnOn(1, entry),
+        Scheduler.pidFor(ProcessNumber.encode(0, 1, 3)),
+      );
+    });
 
     it("starts nothing when writing the entry ends the running process", async () => {
       const received = connectWorker(1);
@@ -652,7 +693,11 @@ describe("RemoteProcesses", () => {
       const infoOf = async (pid, item) => {
         await waitUntil(() => Scheduler.lookup(pid) !== null);
 
-        return Type.tupleGet(Erlang["process_info/2"](pid, Type.atom(item)), 1);
+        // As the slot of the process answers another one that asks.
+        return Type.tupleGet(
+          Erlang["_process_info/3"](pid, Type.atom(item), true),
+          1,
+        );
       };
 
       it("parent, for a spawner that isn't a root process", async () => {
@@ -1953,6 +1998,1235 @@ describe("RemoteProcesses", () => {
     }
   });
 
+  describe("asks", () => {
+    const label = 7;
+
+    let originalReportError, reportErrorStub;
+
+    beforeEach(() => {
+      RemoteProcesses.askHandlers = {};
+
+      originalReportError = globalThis.reportError;
+      reportErrorStub = sinon.stub();
+      globalThis.reportError = reportErrorStub;
+    });
+
+    afterEach(() => {
+      globalThis.reportError = originalReportError;
+    });
+
+    // Starts a process that lives on the slot and asks the other one. Its result is {returned} with the
+    // answer's term, or {caught} with the error that its continuation caught.
+    const startAsking = (slot, askedSlot, op, ...args) => {
+      const catcher = (stack, calledLabel, thrown) => {
+        assert.strictEqual(calledLabel, label);
+
+        const {x} = Scheduler.state;
+        x[0] = thrown === undefined ? {returned: x[0]} : {caught: thrown};
+
+        return stack.pop();
+      };
+
+      catcher.catches = true;
+
+      const process = actingFor(slot, () =>
+        Scheduler.spawn((stack) => {
+          stack.push(catcher, label);
+          return Scheduler.ask(askedSlot, op, args, stack.pop());
+        }, []),
+      );
+
+      Scheduler.run();
+
+      return process;
+    };
+
+    const ended = async (process) => {
+      await waitUntil(() => process.exitReason !== null);
+      return process;
+    };
+
+    const assertCaught = ({result}, kind, reason) => {
+      assert.isTrue(HologramBoxedError.is(result.caught));
+      assert.deepStrictEqual(result.caught.kind, Type.atom(kind));
+      assert.deepStrictEqual(result.caught.value, reason);
+    };
+
+    const assertFailed = ({error, status}, message) => {
+      assert.strictEqual(status, "failed");
+      assert.instanceOf(error, HologramRuntimeError);
+      assert.strictEqual(error.message, message);
+    };
+
+    describe("to an adopted slot", () => {
+      beforeEach(() => {
+        sinon.stub(console, "error");
+        adoptSlot(1);
+      });
+
+      it("give the term that the handler returns", async () => {
+        const handler = sinon.spy((args) => Type.tuple(args));
+        RemoteProcesses.askHandlers.my_op = handler;
+
+        const process = startAsking(0, 1, "my_op", a, Type.integer(1));
+        assert.strictEqual(process.status, "waiting");
+
+        await ended(process);
+
+        assert.deepStrictEqual(process.result, {
+          returned: Type.tuple([a, Type.integer(1)]),
+        });
+
+        sinon.assert.calledOnceWithExactly(handler, [a, Type.integer(1)], 0, 1);
+      });
+
+      it("raise the Erlang error that the handler throws, which isn't reported", async () => {
+        const reason = Type.tuple([a, b]);
+        let error;
+
+        RemoteProcesses.askHandlers.my_op = () => {
+          error = new HologramBoxedError(reason, Type.atom("exit"));
+          throw error;
+        };
+
+        assertCaught(await ended(startAsking(0, 1, "my_op")), "exit", reason);
+
+        sinon.assert.notCalled(reportErrorStub);
+        assert.isFalse(Object.hasOwn(error, "message"));
+        assert.isFalse(HologramBoxedError.deferring);
+      });
+
+      it("raise an Erlang error whose reason can't be written with its text", async () => {
+        sinon.stub(Interpreter, "inspect").returns("my text");
+
+        RemoteProcesses.askHandlers.my_op = () => {
+          throw new HologramBoxedError(unwritableFun());
+        };
+
+        assertCaught(
+          await ended(startAsking(0, 1, "my_op")),
+          "error",
+          Type.bitstring("my text"),
+        );
+      });
+
+      it("fail the asker when the handler throws a JS error, which is reported", async () => {
+        const error = new TypeError("my message");
+
+        RemoteProcesses.askHandlers.my_op = () => {
+          throw error;
+        };
+
+        assertFailed(await ended(startAsking(0, 1, "my_op")), "my message");
+        sinon.assert.calledOnceWithExactly(reportErrorStub, error);
+      });
+
+      it("fail the asker when the handler throws a value that can't be read", async () => {
+        RemoteProcesses.askHandlers.my_op = () => {
+          throw Object.create(null);
+        };
+
+        assertFailed(
+          await ended(startAsking(0, 1, "my_op")),
+          "an error that can't be read",
+        );
+      });
+
+      it("fail the asker when there's no handler for the op", async () => {
+        const process = await ended(startAsking(0, 1, "my_op"));
+
+        assert.strictEqual(process.status, "failed");
+        sinon.assert.calledOnce(reportErrorStub);
+      });
+
+      it("fail the asker when the answer can't be written", async () => {
+        const fun = unwritableFun();
+        let message;
+
+        try {
+          Serializer.serialize(fun, "client");
+        } catch (error) {
+          message = error.message;
+        }
+
+        RemoteProcesses.askHandlers.my_op = () => fun;
+
+        assertFailed(await ended(startAsking(0, 1, "my_op")), message);
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      it("raise the Erlang error that writing the answer raises", async () => {
+        RemoteProcesses.askHandlers.my_op = () =>
+          termRunning(() => {
+            throw new HologramBoxedError(a);
+          });
+
+        assertCaught(await ended(startAsking(0, 1, "my_op")), "error", a);
+      });
+
+      it("fail the asker when an arg or the answer can't be read", async () => {
+        // The serializer's delimiter is in the name of the node.
+        const unreadable = Type.pid("a\x7Fb@host", [1, 2, 3]);
+        RemoteProcesses.askHandlers.my_op = () => unreadable;
+
+        const process1 = await ended(startAsking(0, 1, "my_op", unreadable));
+        sinon.assert.calledOnce(reportErrorStub);
+
+        const process2 = await ended(startAsking(0, 1, "my_op"));
+        sinon.assert.calledOnce(reportErrorStub);
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "failed");
+      });
+
+      it("are answered after what was sent before them", async () => {
+        const target = startOn(1);
+
+        RemoteProcesses.askHandlers.my_op = () =>
+          Type.boolean(target.exitReason === null);
+
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+        assert.isNull(target.exitReason);
+
+        const process = await ended(startAsking(0, 1, "my_op"));
+
+        assert.deepStrictEqual(process.result, {
+          returned: Type.boolean(false),
+        });
+      });
+
+      it("are answered when both slots ask each other", async () => {
+        RemoteProcesses.askHandlers.my_op = ([term], peerSlot, slot) =>
+          Type.tuple([term, Type.integer(peerSlot), Type.integer(slot)]);
+
+        const process1 = startAsking(0, 1, "my_op", a);
+        const process2 = startAsking(1, 0, "my_op", b);
+
+        assert.strictEqual(process1.status, "waiting");
+        assert.strictEqual(process2.status, "waiting");
+
+        await ended(process1);
+        await ended(process2);
+
+        assert.deepStrictEqual(process1.result, {
+          returned: Type.tuple([a, Type.integer(0), Type.integer(1)]),
+        });
+
+        assert.deepStrictEqual(process2.result, {
+          returned: Type.tuple([b, Type.integer(1), Type.integer(0)]),
+        });
+      });
+    });
+
+    describe("to a worker", () => {
+      let received;
+
+      beforeEach(() => {
+        received = connectWorker(1);
+      });
+
+      const answerFields = (id, term) => ({
+        type: "answer",
+        id: id,
+        status: "ok",
+        content: Serializer.serialize(term, "client"),
+      });
+
+      it("post the op and the args, with an id of their own", async () => {
+        startAsking(0, 1, "my_op", a, b);
+        startAsking(0, 1, "my_op");
+
+        const [body1, body2] = await bodiesSoFar(received);
+
+        assert.deepStrictEqual(body1, {
+          type: "ask",
+          id: body1.id,
+          op: "my_op",
+          args: [a, b].map((term) => Serializer.serialize(term, "client")),
+        });
+
+        assert.deepStrictEqual(body2.args, []);
+        assert.notStrictEqual(body1.id, body2.id);
+      });
+
+      it("give each asker its own answer, in whatever order they come", async () => {
+        const process1 = startAsking(0, 1, "my_op");
+        const process2 = startAsking(0, 1, "my_op");
+        const [body1, body2] = await bodiesSoFar(received);
+
+        postFrom(1, answerFields(body2.id, b));
+        await ended(process2);
+        assert.strictEqual(process1.status, "waiting");
+
+        postFrom(1, answerFields(body1.id, a));
+        await ended(process1);
+
+        assert.deepStrictEqual(process1.result, {returned: a});
+        assert.deepStrictEqual(process2.result, {returned: b});
+      });
+
+      it("raise when an arg can't be written, with nothing sent", async () => {
+        const boxedError = new HologramBoxedError(a);
+
+        const process1 = startAsking(
+          0,
+          1,
+          "my_op",
+          termRunning(() => {
+            throw boxedError;
+          }),
+        );
+
+        assert.strictEqual(process1.result.caught, boxedError);
+
+        sinon.stub(console, "error");
+        const process2 = startAsking(0, 1, "my_op", unwritableFun());
+
+        assert.instanceOf(process2.error, HologramRuntimeError);
+        assert.lengthOf(await bodiesSoFar(received), 0);
+      });
+
+      it("aren't ended by a message that arrives meanwhile", async () => {
+        const process = startAsking(0, 1, "my_op");
+        const [{id}] = await bodiesSoFar(received);
+
+        Scheduler.send(process.pid, b);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(process.mailbox.toArray(), [b]);
+
+        postFrom(1, answerFields(id, a));
+        await ended(process);
+
+        assert.deepStrictEqual(process.result, {returned: a});
+      });
+
+      it("drop the answer for a process that was killed while it waited", async () => {
+        const process = startAsking(0, 1, "my_op");
+        const [{id}] = await bodiesSoFar(received);
+
+        kill(process);
+        postFrom(1, answerFields(id, a));
+        await settleFrom(1);
+
+        assert.strictEqual(process.status, "exited");
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      it("drop an answer with an unknown id, and a second one", async () => {
+        const process = startAsking(0, 1, "my_op");
+        const [{id}] = await bodiesSoFar(received);
+
+        postFrom(1, answerFields(id + 1, b));
+        await settleFrom(1);
+        assert.strictEqual(process.status, "waiting");
+
+        postFrom(1, answerFields(id, a));
+        postFrom(1, answerFields(id, b));
+        await ended(process);
+        await settleFrom(1);
+
+        assert.deepStrictEqual(process.result, {returned: a});
+        sinon.assert.notCalled(reportErrorStub);
+      });
+    });
+  });
+
+  describe("erlang:is_process_alive/1", () => {
+    const module = "erlang";
+    const originalPort = Erlang["is_process_alive/1"];
+
+    let isAlive;
+
+    beforeEach(() => {
+      // The page's bundle defines the port like this.
+      isAlive = Interpreter.defineAskingPort(
+        module,
+        "is_process_alive",
+        1,
+        originalPort,
+      );
+    });
+
+    afterEach(() => {
+      Erlang["is_process_alive/1"] = originalPort;
+    });
+
+    // Starts a process that lives on the slot and asks for the process with the PID. Before that it calls
+    // fun.
+    const startAsking = (slot, pid, fun = () => {}) => {
+      const process = actingFor(slot, () =>
+        Scheduler.spawn(() => {
+          fun();
+          return isAlive.entry;
+        }, [pid]),
+      );
+
+      Scheduler.run();
+
+      return process;
+    };
+
+    const resultOf = async (process) => {
+      await waitUntil(() => process.exitReason !== null);
+      assert.strictEqual(process.status, "done");
+
+      return process.result;
+    };
+
+    it("answers for a process of the slot's own without a pause", () => {
+      const {pid} = startOn(0);
+      const process = startAsking(0, pid);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(true));
+    });
+
+    it("answers for a process of the slot's own without a pause in an adopted slot", () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1);
+      const process = startAsking(1, pid);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(true));
+    });
+
+    it("answers for an ended process of the slot's own without a pause", () => {
+      const target = startOn(0);
+      kill(target);
+
+      const process = startAsking(0, target.pid);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(false));
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+      [1, 2],
+    ]) {
+      it(`asks slot ${targetSlot} from slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+        adoptSlot(2);
+
+        if (slot === 1 && targetSlot === 2) {
+          const [port1, port2] = openChannel();
+          Threads.connect(1, 2, port1);
+          Threads.connect(2, 1, port2);
+        }
+
+        const target = startOn(targetSlot);
+        const process = startAsking(slot, target.pid);
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(await resultOf(process), Type.boolean(true));
+
+        kill(target);
+
+        assert.deepStrictEqual(
+          await resultOf(startAsking(slot, target.pid)),
+          Type.boolean(false),
+        );
+      });
+    }
+
+    it("comes after the exit signal that the asker has sent", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+
+      const process = startAsking(0, target.pid, () =>
+        Erlang["exit/2"](target.pid, Type.atom("kill")),
+      );
+
+      assert.isNull(target.exitReason);
+      assert.deepStrictEqual(await resultOf(process), Type.boolean(false));
+    });
+
+    it("asks a worker and gives its answer", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const process = startAsking(0, pid);
+
+      const [{body}] = await receive(received, 1);
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(body.type, "ask");
+      assert.strictEqual(body.op, "isAlive");
+
+      postFrom(1, {
+        type: "answer",
+        id: body.id,
+        status: "ok",
+        content: Serializer.serialize(Type.boolean(true), "client"),
+      });
+
+      assert.deepStrictEqual(await resultOf(process), Type.boolean(true));
+    });
+
+    it("counts a made-up PID of a slot that can't have a process as ended, and asks nobody", () => {
+      const ask = sinon.spy(RemoteProcesses, "ask");
+      const process = startAsking(0, remotePid(5));
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.boolean(false));
+      sinon.assert.notCalled(ask);
+    });
+
+    it("gives false for a PID of a started slot that no process has", async () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, remotePid(1, 999))),
+        Type.boolean(false),
+      );
+    });
+
+    it("answers from what this thread knows in code that can't wait", () => {
+      const ask = sinon.spy(Scheduler, "ask");
+      adoptSlot(1);
+
+      const local = startOn(0);
+      const remote = startOn(1);
+
+      assert.deepStrictEqual(isAlive(local.pid), Type.boolean(true));
+      assert.deepStrictEqual(isAlive(remote.pid), Type.boolean(true));
+      assert.deepStrictEqual(isAlive(remotePid(1, 999)), Type.boolean(false));
+      assert.deepStrictEqual(isAlive(remotePid(5)), Type.boolean(false));
+
+      // The process waits, so the kill is pending until the run.
+      kill(remote);
+      Scheduler.run();
+      ERTS.threads.processStatus.report();
+
+      assert.deepStrictEqual(isAlive(remote.pid), Type.boolean(false));
+      sinon.assert.notCalled(ask);
+    });
+  });
+
+  // Defines the port of the erlang module as the page's bundle does, until the test ends. Returns what starts a
+  // process that lives on the slot and calls the port with the args. Before that it calls fun.
+  const askingPort = (name, arity) => {
+    const key = `${name}/${arity}`;
+    const originalPort = Erlang[key];
+
+    const port = Interpreter.defineAskingPort(
+      "erlang",
+      name,
+      arity,
+      originalPort,
+    );
+
+    Erlang[key] = originalPort;
+
+    return (slot, args, fun = () => {}) => {
+      const process = actingFor(slot, () =>
+        Scheduler.spawn(() => {
+          fun();
+          return port.entry;
+        }, args),
+      );
+
+      Scheduler.run();
+
+      return process;
+    };
+  };
+
+  const resultOf = async (process) => {
+    await waitUntil(() => process.exitReason !== null);
+    assert.strictEqual(process.status, "done");
+
+    return process.result;
+  };
+
+  const failureOf = async (process) => {
+    await waitUntil(() => process.exitReason !== null);
+    assert.strictEqual(process.status, "failed");
+
+    return process.error;
+  };
+
+  describe("erlang:process_info/2", () => {
+    const undefinedAtom = Type.atom("undefined");
+    const links = Type.atom("links");
+    const status = Type.atom("status");
+    const waiting = Type.tuple([status, Type.atom("waiting")]);
+
+    let startAsking;
+
+    beforeEach(() => {
+      startAsking = askingPort("process_info", 2);
+    });
+
+    it("answers for a process of the slot's own without a pause", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+        const process = startAsking(slot, [target.pid, status]);
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, waiting);
+
+        kill(target);
+
+        assert.deepStrictEqual(
+          startAsking(slot, [target.pid, status]).result,
+          undefinedAtom,
+        );
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`asks slot ${targetSlot} from slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot, () =>
+          ERTS.processDictionary.put(a, b),
+        );
+
+        const process = startAsking(slot, [target.pid, status]);
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(await resultOf(process), waiting);
+
+        const items = Type.list([
+          Type.atom("dictionary"),
+          Type.tuple([Type.atom("dictionary"), a]),
+          links,
+        ]);
+
+        assert.deepStrictEqual(
+          await resultOf(startAsking(slot, [target.pid, items])),
+          Type.list([
+            Type.tuple([
+              Type.atom("dictionary"),
+              Type.list([Type.tuple([a, b])]),
+            ]),
+            Type.tuple([Type.tuple([Type.atom("dictionary"), a]), b]),
+            Type.tuple([links, Type.list()]),
+          ]),
+        );
+
+        kill(target);
+
+        assert.deepStrictEqual(
+          await resultOf(startAsking(slot, [target.pid, status])),
+          undefinedAtom,
+        );
+      });
+    }
+
+    it("has every ported item answered by another slot", async () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1);
+
+      const names = [
+        "async_dist",
+        "backtrace",
+        "binary",
+        "catchlevel",
+        "current_function",
+        "current_location",
+        "current_stacktrace",
+        "dictionary",
+        "error_handler",
+        "fullsweep_after",
+        "garbage_collection",
+        "group_leader",
+        "heap_size",
+        "initial_call",
+        "label",
+        "last_calls",
+        "links",
+        "magic_ref",
+        "max_heap_size",
+        "message_queue_data",
+        "message_queue_len",
+        "messages",
+        "min_bin_vheap_size",
+        "min_heap_size",
+        "monitored_by",
+        "monitors",
+        "parent",
+        "priority",
+        "priority_messages",
+        "reductions",
+        "registered_name",
+        "sequential_trace_token",
+        "stack_size",
+        "status",
+        "suspending",
+        "trace",
+        "trap_exit",
+      ];
+
+      const infos = await resultOf(
+        startAsking(0, [pid, Type.list(names.map((name) => Type.atom(name)))]),
+      );
+
+      assert.deepStrictEqual(
+        Type.listToArray(infos).map((info) =>
+          Type.atomToString(Type.tupleGet(info, 0)),
+        ),
+        names,
+      );
+    });
+
+    it("gives a suspend of a process on another slot as pending until that slot confirms it", async () => {
+      adoptSlot(1);
+
+      const suspender = startOn(0);
+      const target = startOn(1);
+      const suspending = Type.atom("suspending");
+
+      const suspendInfo = (count, pendingCount) =>
+        Type.tuple([
+          suspending,
+          Type.list([
+            Type.tuple([
+              target.pid,
+              Type.integer(count),
+              Type.integer(pendingCount),
+            ]),
+          ]),
+        ]);
+
+      const ownInfo = () =>
+        runIn(suspender, () =>
+          Erlang["process_info/2"](suspender.pid, suspending),
+        );
+
+      const options = Type.list([Type.atom("asynchronous")]);
+
+      for (let i = 0; i < 2; ++i) {
+        runIn(suspender, () =>
+          Erlang_Erts_Internal["suspend_process/2"](target.pid, options),
+        );
+      }
+
+      assert.deepStrictEqual(ownInfo(), suspendInfo(0, 2));
+
+      await settle(0, 1);
+      await settle(1, 0);
+
+      assert.deepStrictEqual(ownInfo(), suspendInfo(2, 0));
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(1, [suspender.pid, suspending])),
+        suspendInfo(2, 0),
+      );
+    });
+
+    it("gives an empty list for the name of a process without one", async () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        await resultOf(
+          startAsking(0, [startOn(1).pid, Type.atom("registered_name")]),
+        ),
+        Type.list(),
+      );
+    });
+
+    it("comes after the message that the asker has sent", async () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1);
+
+      const process = startAsking(
+        0,
+        [pid, Type.atom("message_queue_len")],
+        () => Scheduler.send(pid, a),
+      );
+
+      assert.deepStrictEqual(
+        await resultOf(process),
+        Type.tuple([Type.atom("message_queue_len"), Type.integer(1)]),
+      );
+    });
+
+    it("asks a worker and gives its answer", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const process = startAsking(0, [pid, status]);
+
+      const [{body}] = await receive(received, 1);
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(body.type, "ask");
+      assert.strictEqual(body.op, "processInfo");
+
+      assert.deepStrictEqual(
+        body.args.map((arg) => Deserializer.deserialize(arg)),
+        [pid, status],
+      );
+
+      postFrom(1, {
+        type: "answer",
+        id: body.id,
+        status: "ok",
+        content: Serializer.serialize(waiting, "client"),
+      });
+
+      assert.deepStrictEqual(await resultOf(process), waiting);
+    });
+
+    it("answers a worker that asks", async () => {
+      const received = connectWorker(1);
+      const {pid} = startOn(0);
+
+      postFrom(1, {
+        type: "ask",
+        id: 7,
+        op: "processInfo",
+        args: [pid, status].map((arg) => Serializer.serialize(arg, "client")),
+      });
+
+      const [{body}] = await receive(received, 1);
+
+      assert.strictEqual(body.type, "answer");
+      assert.strictEqual(body.id, 7);
+      assert.strictEqual(body.status, "ok");
+      assert.deepStrictEqual(Deserializer.deserialize(body.content), waiting);
+    });
+
+    it("gives the root process of another slot as waiting, though it answers", async () => {
+      adoptSlot(1);
+
+      const dictionary = Type.atom("dictionary");
+      ERTS.processDictionary.put(a, b);
+
+      const items = Type.list([status, Type.tuple([dictionary, a])]);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(1, [ERTS.INIT_PID, items])),
+        Type.list([waiting, Type.tuple([Type.tuple([dictionary, a]), b])]),
+      );
+    });
+
+    it("gives the root process of another slot as suspended", async () => {
+      adoptSlot(1);
+
+      runIn(startOn(0), () =>
+        Scheduler.suspend(Scheduler.current(), Scheduler.lookup(ERTS.INIT_PID)),
+      );
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(1, [ERTS.INIT_PID, status])),
+        Type.tuple([status, Type.atom("suspended")]),
+      );
+    });
+
+    it("counts a made-up PID of a slot that can't have a process as ended, and asks nobody", () => {
+      const ask = sinon.spy(RemoteProcesses, "ask");
+      const process = startAsking(0, [remotePid(5), status]);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, undefinedAtom);
+
+      assert.deepStrictEqual(
+        Erlang["process_info/2"](remotePid(5), status),
+        undefinedAtom,
+      );
+
+      sinon.assert.notCalled(ask);
+    });
+
+    it("gives undefined for a PID of a started slot that no process has", async () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, [remotePid(1, 999), status])),
+        undefinedAtom,
+      );
+    });
+
+    it("checks the items before it asks", async () => {
+      const ask = sinon.spy(RemoteProcesses, "ask");
+      adoptSlot(1);
+
+      for (const pid of [startOn(1).pid, remotePid(5)]) {
+        const error = await failureOf(startAsking(0, [pid, a]));
+        assert.deepStrictEqual(error.value, Type.atom("badarg"));
+      }
+
+      sinon.assert.notCalled(ask);
+    });
+
+    it("raises in the asker for an item that isn't ported, only when the process lives", async () => {
+      const reportErrorStub = sinon.stub(globalThis, "reportError");
+      adoptSlot(1);
+
+      const target = startOn(1);
+      const items = Type.list([status, Type.atom("memory")]);
+
+      for (const item of [Type.atom("memory"), items]) {
+        const error = await failureOf(startAsking(0, [target.pid, item]));
+
+        assert.isTrue(error.isUnported);
+        assert.include(error.message, "for the :memory item");
+      }
+
+      sinon.assert.notCalled(reportErrorStub);
+      kill(target);
+
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, [target.pid, items])),
+        undefinedAtom,
+      );
+    });
+
+    it("fails the asker when a value of the dictionary can't be written", async () => {
+      adoptSlot(1);
+
+      const {pid} = startOn(1, () =>
+        ERTS.processDictionary.put(a, unwritableFun()),
+      );
+
+      const item = Type.tuple([Type.atom("dictionary"), a]);
+      const error = await failureOf(startAsking(0, [pid, item]));
+
+      assert.instanceOf(error, HologramRuntimeError);
+
+      // The home goes on.
+      assert.deepStrictEqual(
+        await resultOf(startAsking(0, [pid, status])),
+        waiting,
+      );
+    });
+
+    it("fails the asker when the key can't be written, with nothing posted", async () => {
+      const received = connectWorker(1);
+      const item = Type.tuple([Type.atom("dictionary"), unwritableFun()]);
+
+      await failureOf(startAsking(0, [remotePid(1), item]));
+
+      assert.deepStrictEqual(await bodiesSoFar(received), []);
+    });
+
+    it("raises in code that can't wait, for a process of another slot only", () => {
+      adoptSlot(1);
+
+      assert.deepStrictEqual(
+        Erlang["process_info/2"](startOn(0).pid, status),
+        waiting,
+      );
+
+      const {pid} = startOn(1);
+
+      assert.throws(
+        () => Erlang["process_info/2"](pid, status),
+        /wait for :erlang\.process_info\/2/,
+      );
+    });
+  });
+
+  describe("erlang:cancel_timer/1,2 and erlang:read_timer/1,2", () => {
+    const falseTerm = Type.boolean(false);
+    const ok = Type.atom("ok");
+
+    const option = (name, value) =>
+      Type.tuple([Type.atom(name), Type.boolean(value)]);
+
+    const isAsync = option("async", true);
+    const noInfo = option("info", false);
+
+    let clock, startAsking, target;
+
+    // Sets a timer of the slot to the target, which lives on slot 0, and returns its reference.
+    const startTimerOn = (slot) =>
+      actingFor(slot, () => {
+        const ref = ERTS.uniqueReference();
+        Scheduler.startTimer(ref, target.pid, a, 100);
+
+        return ref;
+      });
+
+    // Starts a process on the slot that calls the port with the args and then waits for messages.
+    const startAsyncAsking = (slot, name, ref, ...options) => {
+      const key = `${name}/2`;
+      let result;
+
+      const process = startOn(slot, () => {
+        result = Erlang[key](ref, Type.list(options));
+      });
+
+      assert.deepStrictEqual(result, ok);
+
+      return process;
+    };
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      startAsking = {
+        cancel_timer: [
+          askingPort("cancel_timer", 1),
+          askingPort("cancel_timer", 2),
+        ],
+        read_timer: [askingPort("read_timer", 1), askingPort("read_timer", 2)],
+      };
+
+      target = startOn(0);
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      clock.restore();
+    });
+
+    for (const name of ["cancel_timer", "read_timer"]) {
+      const timeLeftAfter = name === "cancel_timer" ? null : 100;
+      const op = name === "cancel_timer" ? "cancelTimer" : "readTimer";
+
+      describe(name, () => {
+        it("answers for a timer of the slot's own without a pause", () => {
+          adoptSlot(1);
+
+          for (const slot of [0, 1]) {
+            const ref = startTimerOn(slot);
+            const process = startAsking[name][0](slot, [ref]);
+
+            assert.strictEqual(process.status, "done");
+            assert.deepStrictEqual(process.result, Type.integer(100));
+            assert.strictEqual(Scheduler.readTimer(ref), timeLeftAfter);
+          }
+        });
+
+        for (const [slot, timerSlot] of [
+          [0, 1],
+          [1, 0],
+        ]) {
+          it(`asks slot ${timerSlot} from slot ${slot}, both of this thread`, async () => {
+            adoptSlot(1);
+
+            for (const args of [[], [Type.list()]]) {
+              const ref = startTimerOn(timerSlot);
+              const start = startAsking[name][args.length];
+              const process = start(slot, [ref, ...args]);
+
+              assert.strictEqual(process.status, "waiting");
+              assert.deepStrictEqual(
+                await resultOf(process),
+                Type.integer(100),
+              );
+              assert.strictEqual(Scheduler.readTimer(ref), timeLeftAfter);
+            }
+          });
+        }
+
+        it("gives false for a timer of another slot that fired", async () => {
+          adoptSlot(1);
+
+          const ref = startTimerOn(1);
+          clock.tick(101);
+
+          assert.deepStrictEqual(
+            await resultOf(startAsking[name][0](0, [ref])),
+            falseTerm,
+          );
+        });
+
+        it("gives false for a reference of another slot that has no timer", async () => {
+          adoptSlot(1);
+
+          assert.deepStrictEqual(
+            await resultOf(startAsking[name][0](0, [referenceOf(1)])),
+            falseTerm,
+          );
+        });
+
+        it("asks a worker and gives its answer", async () => {
+          const received = connectWorker(1);
+          const ref = referenceOf(1);
+          const process = startAsking[name][0](0, [ref]);
+
+          const [{body}] = await receive(received, 1);
+
+          assert.strictEqual(process.status, "waiting");
+          assert.strictEqual(body.type, "ask");
+          assert.strictEqual(body.op, op);
+
+          assert.deepStrictEqual(
+            body.args.map((arg) => Deserializer.deserialize(arg)),
+            [ref],
+          );
+
+          postFrom(1, {
+            type: "answer",
+            id: body.id,
+            status: "ok",
+            content: Serializer.serialize(Type.integer(42), "client"),
+          });
+
+          assert.deepStrictEqual(await resultOf(process), Type.integer(42));
+        });
+
+        it("gives false for a made-up reference of a slot that can't have a process, and asks nobody", () => {
+          const ask = sinon.spy(RemoteProcesses, "ask");
+          const post = sinon.spy(Threads, "post");
+          const ref = referenceOf(5);
+
+          assert.deepStrictEqual(
+            startAsking[name][0](0, [ref]).result,
+            falseTerm,
+          );
+
+          assert.deepStrictEqual(Erlang[`${name}/1`](ref), falseTerm);
+
+          const process = startAsyncAsking(0, name, ref, isAsync);
+
+          assert.deepStrictEqual(process.mailbox.toArray(), [
+            Type.tuple([Type.atom(name), ref, falseTerm]),
+          ]);
+
+          sinon.assert.notCalled(ask);
+          sinon.assert.notCalled(post);
+        });
+
+        it("has the other slot send the result with the async option, without waiting", async () => {
+          adoptSlot(1);
+
+          for (const [slot, timerSlot] of [
+            [0, 1],
+            [1, 0],
+          ]) {
+            const ref = startTimerOn(timerSlot);
+            const process = startAsyncAsking(slot, name, ref, isAsync);
+
+            assert.deepStrictEqual(process.mailbox.toArray(), []);
+            await waitUntil(() => process.mailbox.length === 1);
+
+            assert.deepStrictEqual(process.mailbox.toArray(), [
+              Type.tuple([Type.atom(name), ref, Type.integer(100)]),
+            ]);
+
+            assert.strictEqual(Scheduler.readTimer(ref), timeLeftAfter);
+          }
+        });
+
+        it("posts to a worker with the async option", async () => {
+          const received = connectWorker(1);
+          const ref = referenceOf(1);
+          const process = startAsyncAsking(0, name, ref, isAsync);
+
+          assert.deepStrictEqual(await bodiesSoFar(received), [
+            {
+              type: "timerRequest",
+              from: process.id,
+              hasInfo: true,
+              isCancel: name === "cancel_timer",
+              ref: Serializer.serialize(ref, "client"),
+            },
+          ]);
+        });
+
+        it("answers the request of a worker with a message", async () => {
+          const received = connectWorker(1);
+          const ref = startTimerOn(0);
+          const from = ProcessNumber.encode(1, 1, 3);
+
+          postFrom(1, {
+            type: "timerRequest",
+            from: from,
+            hasInfo: true,
+            isCancel: name === "cancel_timer",
+            ref: Serializer.serialize(ref, "client"),
+          });
+
+          const [{body}] = await receive(received, 1);
+
+          assert.strictEqual(body.type, "message");
+          assert.strictEqual(body.number, from);
+
+          assert.deepStrictEqual(
+            Deserializer.deserialize(body.message),
+            Type.tuple([Type.atom(name), ref, Type.integer(100)]),
+          );
+        });
+
+        it("raises in code that can't wait, for a timer of another slot only", () => {
+          adoptSlot(1);
+
+          assert.deepStrictEqual(
+            Erlang[`${name}/1`](startTimerOn(0)),
+            Type.integer(100),
+          );
+
+          const ref = startTimerOn(1);
+
+          assert.throws(
+            () => Erlang[`${name}/1`](ref),
+            new RegExp(`wait for :erlang\\.${name}/1`),
+          );
+
+          assert.throws(
+            () => Erlang[`${name}/2`](ref, Type.list()),
+            new RegExp(`wait for :erlang\\.${name}/2`),
+          );
+
+          assert.strictEqual(Scheduler.readTimer(ref), 100);
+        });
+      });
+    }
+
+    it("leave the result out with the info option", async () => {
+      adoptSlot(1);
+
+      const ref = startTimerOn(1);
+
+      const process = startAsking.cancel_timer[1](0, [
+        ref,
+        Type.list([noInfo]),
+      ]);
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+      assert.deepStrictEqual(await resultOf(process), ok);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("send no message with the async option and no info", async () => {
+      adoptSlot(1);
+
+      const ref = startTimerOn(1);
+      const process = startAsyncAsking(0, "cancel_timer", ref, isAsync, noInfo);
+
+      assert.strictEqual(Scheduler.readTimer(ref), 100);
+      await settle(0, 1);
+      await settle(1, 0);
+
+      assert.isNull(Scheduler.readTimer(ref));
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+    });
+
+    it("tell the home of the process that the timer was for, from the slot of the timer", async () => {
+      adoptSlot(1);
+      target = startOn(0);
+
+      const ref = startTimerOn(1);
+      await settle(1, 0);
+      assert.strictEqual(target.remoteTimers.size, 1);
+
+      await resultOf(startAsking.cancel_timer[0](0, [ref]));
+      await settle(1, 0);
+
+      assert.strictEqual(target.remoteTimers.size, 0);
+      assert.strictEqual(clock.countTimers(), 0);
+    });
+  });
+
   describe("links and exit signals", () => {
     const killAtom = Type.atom("kill");
     const killed = Type.atom("killed");
@@ -1981,7 +3255,7 @@ describe("RemoteProcesses", () => {
     const linksOf = (process) =>
       Type.listToArray(
         Type.tupleGet(
-          Erlang["process_info/2"](process.pid, Type.atom("links")),
+          Erlang["_process_info/3"](process.pid, Type.atom("links"), false),
           1,
         ),
       );
@@ -2446,6 +3720,436 @@ describe("RemoteProcesses", () => {
         Scheduler.reset();
 
         assert.strictEqual(process.links.size, 0);
+      });
+    });
+
+    describe("link/1,2 in code that can wait", () => {
+      const originalPorts = {
+        "link/1": Erlang["link/1"],
+        "link/2": Erlang["link/2"],
+      };
+
+      const priority = Type.list([Type.atom("priority")]);
+      const ok = Type.boolean(true);
+
+      let link1, link2;
+
+      beforeEach(() => {
+        adoptSlot(1);
+
+        // The page's bundle defines the ports like this.
+        [link1, link2] = [1, 2].map((arity) =>
+          Interpreter.defineAskingPort(
+            "erlang",
+            "link",
+            arity,
+            originalPorts[`link/${arity}`],
+          ),
+        );
+      });
+
+      afterEach(() => {
+        Object.assign(Erlang, originalPorts);
+        globalThis.Hologram.config.stacktraces = false;
+      });
+
+      // Starts a process that lives on the slot, calls fun, and links itself with the args. It waits
+      // after that, with what the port returned in linked.result.
+      const startLinking = (slot, args, fun = () => {}) => {
+        const linked = {result: null};
+
+        const process = actingFor(slot, () =>
+          Scheduler.spawn(() => {
+            fun();
+
+            Scheduler.state.stack.push((stack) => {
+              linked.result = Scheduler.state.x[0];
+              return Scheduler.pause(() => stack.pop());
+            });
+
+            return (args.length === 1 ? link1 : link2).entry;
+          }, args),
+        );
+
+        Scheduler.run();
+
+        return {linked, process};
+      };
+
+      // Has the process, which startOn() has started, take the steps, link (l) or unlink (u) without a wait,
+      // and then link itself to the one with the PID in code that can wait.
+      const linkAfterSteps = (process, pid, steps) => {
+        const linked = {result: null};
+
+        process.stack.push(() => {
+          linked.result = Scheduler.state.x[0];
+          return Scheduler.pause((stack) => stack.pop());
+        });
+
+        process.next = () => {
+          takeSteps(pid, steps);
+          Scheduler.state.x[0] = pid;
+
+          return link1.entry;
+        };
+
+        Scheduler.resume(process);
+        Scheduler.run();
+
+        return linked;
+      };
+
+      const takeSteps = (pid, steps) => {
+        for (const step of steps) {
+          (step === "l" ? originalPorts["link/1"] : Erlang["unlink/1"])(pid);
+        }
+      };
+
+      const trapExits = () => {
+        Scheduler.current().trapExit = true;
+      };
+
+      const settleBoth = async () => {
+        for (let i = 0; i < 3; ++i) {
+          await settle(0, 1);
+          await settle(1, 0);
+        }
+
+        // A process that an answer woke has run then.
+        await waitForEventLoop();
+      };
+
+      const assertNoprocError = (process) => {
+        const {error} = process;
+
+        assert.strictEqual(process.status, "failed");
+        assert.instanceOf(error, HologramBoxedError);
+        assert.deepStrictEqual(error.kind, Type.atom("error"));
+        assert.deepStrictEqual(error.value, noproc);
+      };
+
+      it("links processes of one slot without asking", () => {
+        const ask = sinon.spy(RemoteProcesses, "ask");
+
+        for (const slot of [0, 1]) {
+          const target = startOn(slot);
+          const {linked, process} = startLinking(slot, [target.pid]);
+
+          assert.deepStrictEqual(linked.result, ok);
+          assert.deepStrictEqual(linksOf(process), [target.pid]);
+          assert.deepStrictEqual(linksOf(target), [process.pid]);
+        }
+
+        sinon.assert.notCalled(ask);
+      });
+
+      for (const [slot, targetSlot] of [
+        [0, 1],
+        [1, 0],
+      ]) {
+        it(`waits until slot ${targetSlot} has linked the process to one of slot ${slot}`, async () => {
+          const target = startOn(targetSlot);
+          const {linked, process} = startLinking(slot, [target.pid, priority]);
+
+          assert.strictEqual(process.status, "waiting");
+          assert.isNull(linked.result);
+          assert.isNull(target.links);
+
+          await waitUntil(() => linked.result !== null);
+
+          assert.deepStrictEqual(linked.result, ok);
+          assert.deepStrictEqual(linksOf(process), [target.pid]);
+          assert.deepStrictEqual(linksOf(target), [process.pid]);
+          assert.isTrue([...process.links.values()][0].priority);
+          assert.isFalse([...target.links.values()][0].priority);
+        });
+      }
+
+      it("raises noproc for an ended process, with the link gone", async () => {
+        sinon.stub(console, "error");
+
+        const target = startOn(1);
+        kill(target);
+
+        const sendLinkExit = sinon.spy(RemoteProcesses, "sendLinkExit");
+        let linksAtRaise = null;
+
+        const process = actingFor(0, () =>
+          Scheduler.spawn(() => {
+            const catcher = (_stack, _label, thrown) => {
+              linksAtRaise = Scheduler.current().links.size;
+              throw thrown;
+            };
+
+            catcher.catches = true;
+            Scheduler.state.stack.push(catcher, 0);
+
+            return link1.entry;
+          }, [target.pid]),
+        );
+
+        Scheduler.run();
+        await waitUntil(() => process.exitReason !== null);
+
+        assertNoprocError(process);
+        assert.strictEqual(linksAtRaise, 0);
+        sinon.assert.notCalled(sendLinkExit);
+      });
+
+      it("raises noproc for a PID of a started slot that no process has", async () => {
+        sinon.stub(console, "error");
+
+        const {process} = startLinking(0, [remotePid(1, 999)]);
+        await waitUntil(() => process.exitReason !== null);
+
+        assertNoprocError(process);
+      });
+
+      it("raises noproc at once for a PID of a slot that can't have a process", () => {
+        sinon.stub(console, "error");
+
+        const ask = sinon.spy(RemoteProcesses, "ask");
+        const {process} = startLinking(0, [remotePid(5)]);
+
+        assertNoprocError(process);
+        sinon.assert.notCalled(ask);
+      });
+
+      it("raises noproc with the same stacktrace as for an ended process of the slot's own", async () => {
+        sinon.stub(console, "error");
+        globalThis.Hologram.config.stacktraces = true;
+
+        for (const options of [[], [priority]]) {
+          const [local, remote] = [0, 1].map((slot) => startOn(slot));
+          [local, remote].forEach(kill);
+
+          const [frames1, frames2] = await Promise.all(
+            [local, remote].map(async ({pid}) => {
+              const {process} = startLinking(0, [pid, ...options]);
+              await waitUntil(() => process.exitReason !== null);
+              assertNoprocError(process);
+
+              const [top, ...rest] = process.error.stacktrace;
+              const {arityOrArgs, ...frame} = top;
+
+              assert.deepStrictEqual(arityOrArgs, Type.list([pid, ...options]));
+
+              return [frame, ...rest];
+            }),
+          );
+
+          assert.strictEqual(frames1[0].function, "link");
+          assert.deepStrictEqual(frames2, frames1);
+        }
+      });
+
+      it("gives a process that traps exits a noproc signal without a wait", async () => {
+        const ask = sinon.spy(RemoteProcesses, "ask");
+        const target = startOn(1);
+        kill(target);
+
+        const {linked, process} = startLinking(0, [target.pid], trapExits);
+        assert.deepStrictEqual(linked.result, ok);
+
+        await settleBoth();
+
+        assert.deepStrictEqual(process.mailbox.toArray(), [
+          exitMessage(target.pid, noproc),
+        ]);
+
+        assert.strictEqual(process.links.size, 0);
+        sinon.assert.notCalled(ask);
+      });
+
+      it("doesn't ask when the two are linked already, and sets the priority option", async () => {
+        const target = startOn(1);
+
+        const {linked, process} = startLinking(0, [target.pid, priority], () =>
+          originalPorts["link/1"](target.pid),
+        );
+
+        assert.deepStrictEqual(linked.result, ok);
+        assert.isTrue([...process.links.values()][0].priority);
+
+        await settleBoth();
+        assert.deepStrictEqual(linksOf(target), [process.pid]);
+      });
+
+      it("asks again after an unlink, whose late answer leaves the new link", async () => {
+        const target = startOn(1);
+
+        const {linked, process} = startLinking(0, [target.pid], () => {
+          originalPorts["link/1"](target.pid);
+          Erlang["unlink/1"](target.pid);
+        });
+
+        assert.isNull(linked.result);
+        await settleBoth();
+
+        assert.deepStrictEqual(linked.result, ok);
+        assert.deepStrictEqual(linksOf(process), [target.pid]);
+        assert.deepStrictEqual(linksOf(target), [process.pid]);
+        assert.isNull([...process.links.values()][0].relinkedId);
+      });
+
+      it("the end of the caller while it waits reaches the other side", async () => {
+        const target = startOn(1);
+        const {linked, process} = startLinking(0, [target.pid]);
+
+        kill(process);
+        await settleBoth();
+
+        assert.isNull(linked.result);
+        assert.deepStrictEqual(target.exitReason, killed);
+      });
+
+      it("the end of the caller while it waits for an ended process changes nothing", async () => {
+        const reportErrorStub = sinon.stub(globalThis, "reportError");
+        const target = startOn(1);
+        kill(target);
+
+        const {process} = startLinking(0, [target.pid]);
+        kill(process);
+        await settleBoth();
+
+        assert.deepStrictEqual(process.exitReason, killed);
+        sinon.assert.notCalled(reportErrorStub);
+      });
+
+      it("the end of the other side right after the link ends the caller", async () => {
+        const target = startOn(1);
+        const {process} = startLinking(0, [target.pid]);
+
+        await waitUntil(() => target.links !== null);
+        end(target, a);
+        await settleBoth();
+
+        assert.deepStrictEqual(process.exitReason, a);
+      });
+
+      it("the other side's own link and normal end before the ask give noproc", async () => {
+        sinon.stub(console, "error");
+
+        const target = startOn(1);
+        const {process} = startLinking(0, [target.pid]);
+
+        // Before the ask arrives.
+        runIn(target, () => {
+          originalPorts["link/1"](process.pid);
+          Erlang["exit/1"](normal);
+        });
+
+        await waitUntil(() => process.exitReason !== null);
+
+        assertNoprocError(process);
+      });
+
+      it("both sides agree when links and unlinks cross the ask", async () => {
+        for (const isLinkedBefore of [false, true]) {
+          for (const steps1 of ["", "u", "lu", "ulu"]) {
+            for (const steps2 of ["", "l", "u", "lu", "ul", "ulu", "ulul"]) {
+              const text = `linked before: ${isLinkedBefore}, ${steps1} and ${steps2}`;
+              const process1 = startOn(0);
+              const process2 = startOn(1);
+
+              if (isLinkedBefore) {
+                runIn(process1, () => takeSteps(process2.pid, "l"));
+                await settleBoth();
+              }
+
+              const linked = linkAfterSteps(process1, process2.pid, steps1);
+              runIn(process2, () => takeSteps(process1.pid, steps2));
+              await settleBoth();
+
+              assert.deepStrictEqual(linked.result, ok, text);
+
+              const sizes = [process1, process2].map(
+                ({links}) => links?.size ?? 0,
+              );
+
+              assert.strictEqual(sizes[0], sizes[1], text);
+
+              // The outcome is sure when the other side hasn't unlinked last.
+              if (!steps2.endsWith("u")) {
+                assert.strictEqual(sizes[0], 1, text);
+              }
+            }
+          }
+        }
+      });
+
+      it("the caller ends once when its links and unlinks cross the other side's end", async () => {
+        sinon.stub(console, "error");
+
+        for (const isLinkedBefore of [false, true]) {
+          for (const isLinkedBack of [false, true]) {
+            for (const steps of ["", "u", "lu", "ulu"]) {
+              const text = `linked before: ${isLinkedBefore}, linked back: ${isLinkedBack}, ${steps}`;
+              const process = startOn(0);
+              const ending = startOn(1);
+
+              if (isLinkedBefore) {
+                runIn(process, () => takeSteps(ending.pid, "l"));
+                await settleBoth();
+              }
+
+              if (isLinkedBack) {
+                runIn(ending, () => takeSteps(process.pid, "l"));
+              }
+
+              kill(ending);
+              linkAfterSteps(process, ending.pid, steps);
+              await settleBoth();
+
+              // Otherwise the exit signal of the link that the other side knew of can come first.
+              if (!isLinkedBack && !(isLinkedBefore && steps === "")) {
+                assertNoprocError(process);
+              }
+
+              assert.isNotNull(process.exitReason, text);
+              assert.isNull(process.links, text);
+            }
+          }
+        }
+      });
+
+      it("asks a worker", async () => {
+        const received = connectWorker(2);
+        const pid = remotePid(2);
+        const {linked, process} = startLinking(0, [pid]);
+
+        const [{body}] = await receive(received, 1);
+        assert.strictEqual(body.type, "ask");
+        assert.strictEqual(body.op, "link");
+
+        assert.deepStrictEqual(
+          body.args.map((arg) => Deserializer.deserialize(arg)),
+          [pid, process.pid],
+        );
+
+        postFrom(2, {
+          type: "answer",
+          id: body.id,
+          status: "ok",
+          content: Serializer.serialize(ok, "client"),
+        });
+
+        await waitUntil(() => linked.result !== null);
+        assert.deepStrictEqual(linksOf(process), [pid]);
+      });
+
+      it("gives an exit signal in code that can't wait", async () => {
+        const target = startOn(1);
+        kill(target);
+
+        const process = startOn(0);
+        assert.deepStrictEqual(
+          runIn(process, () => link1(target.pid)),
+          ok,
+        );
+
+        await settleBoth();
+        assert.deepStrictEqual(process.exitReason, noproc);
       });
     });
 
@@ -3973,6 +5677,1732 @@ describe("RemoteProcesses", () => {
           StandardDevices.reset();
         }
       });
+    });
+  });
+
+  // OTP's compiled erlang:group_leader/2 isn't here, so the processes of these tests do what it does.
+  describe("erts_internal:group_leader/2,3", () => {
+    const badarg = Type.atom("badarg");
+    const falseTerm = Type.boolean(false);
+    const ok = Type.atom("ok");
+    const trueTerm = Type.boolean(true);
+
+    const groupLeader2 = Erlang_Erts_Internal["group_leader/2"];
+    const groupLeader3 = Erlang_Erts_Internal["group_leader/3"];
+
+    const leader = Type.pid("a@host", [6, 0, 7]);
+
+    // Starts a process on the slot that sets the group leader of the process with the PID and then waits for
+    // messages. Returns it with the reference of its request.
+    const startSetting = (slot, pid, newLeader = leader) => {
+      let ref;
+
+      const process = startOn(slot, () => {
+        ref = ERTS.uniqueReference();
+
+        assert.deepStrictEqual(groupLeader2(newLeader, pid), falseTerm);
+        assert.deepStrictEqual(groupLeader3(newLeader, pid, ref), ok);
+      });
+
+      assert.strictEqual(process.status, "waiting");
+
+      return {process, ref};
+    };
+
+    // Waits for the message with the result.
+    const assertResult = async ({process, ref}, result) => {
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        Type.tuple([ref, result]),
+      ]);
+    };
+
+    const requestBody = (from, ref, pid, newLeader = leader) => ({
+      type: "request",
+      from: from,
+      op: "groupLeader",
+      ref: Serializer.serialize(ref, "client"),
+      args: [pid, newLeader].map((term) =>
+        Serializer.serialize(term, "client"),
+      ),
+    });
+
+    it("sets it at once for a process of the slot's own", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+
+        const process = startOn(slot, () => {
+          assert.deepStrictEqual(groupLeader2(leader, target.pid), trueTerm);
+        });
+
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+        assert.strictEqual(target.groupLeader, leader);
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`has slot ${targetSlot} set it for slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot);
+        const groupLeaderBefore = target.groupLeader;
+        const setting = startSetting(slot, target.pid);
+
+        assert.strictEqual(target.groupLeader, groupLeaderBefore);
+
+        await assertResult(setting, trueTerm);
+        assert.deepStrictEqual(target.groupLeader, leader);
+      });
+    }
+
+    it("gives badarg for a process of another slot that has ended", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      kill(target);
+
+      await assertResult(startSetting(0, target.pid), badarg);
+    });
+
+    it("gives badarg for a process that ends by a signal sent before", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+
+      const {process, ref} = startSetting(0, target.pid);
+      await assertResult({process, ref}, trueTerm);
+
+      let secondRef;
+
+      const second = startOn(0, () => {
+        secondRef = ERTS.uniqueReference();
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+        groupLeader3(leader, target.pid, secondRef);
+      });
+
+      await assertResult({process: second, ref: secondRef}, badarg);
+    });
+
+    it("gives badarg for a made-up PID of another slot", async () => {
+      adoptSlot(1);
+
+      await assertResult(startSetting(0, remotePid(1, 999)), badarg);
+    });
+
+    it("gives badarg for a made-up PID of a slot that can't have a process, and posts nothing", () => {
+      const post = sinon.spy(Threads, "post");
+      const pid = remotePid(5);
+      const ref = ERTS.uniqueReference();
+
+      const process = startOn(0, () => {
+        assert.deepStrictEqual(groupLeader2(leader, pid), badarg);
+        assert.deepStrictEqual(groupLeader3(leader, pid, ref), ok);
+      });
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        Type.tuple([ref, badarg]),
+      ]);
+
+      sinon.assert.notCalled(post);
+    });
+
+    it("posts the request to a worker and gets its message", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const setting = startSetting(0, pid);
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [
+        requestBody(setting.process.id, setting.ref, pid),
+      ]);
+
+      postFrom(1, {
+        type: "message",
+        number: setting.process.id,
+        message: Serializer.serialize(
+          Type.tuple([setting.ref, trueTerm]),
+          "client",
+        ),
+        isPriority: false,
+      });
+
+      await assertResult(setting, trueTerm);
+    });
+
+    it("does what a worker requests and sends it the message", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const ref = referenceOf(1);
+      const target = startOn(0);
+
+      postFrom(1, requestBody(from, ref, target.pid));
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(target.groupLeader, leader);
+
+      assert.deepStrictEqual(body, {
+        type: "message",
+        number: from,
+        message: Serializer.serialize(Type.tuple([ref, trueTerm]), "client"),
+        isPriority: false,
+      });
+    });
+
+    it("works for the page's root process and its devices", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+
+      for (const number of [0, 1, 2]) {
+        postFrom(
+          1,
+          requestBody(from, referenceOf(1), Scheduler.pidFor(number)),
+        );
+      }
+
+      const envelopes = await receive(received, 3);
+
+      assert.deepStrictEqual(
+        envelopes.map(
+          ({body}) =>
+            Type.tupleToArray(Deserializer.deserialize(body.message))[1],
+        ),
+        [trueTerm, trueTerm, trueTerm],
+      );
+
+      for (const number of [0, 1, 2]) {
+        assert.deepStrictEqual(
+          Scheduler.lookup(Scheduler.pidFor(number)).groupLeader,
+          leader,
+        );
+      }
+    });
+
+    it("goes to the page for its root process from a worker", async () => {
+      becomeWorker(1);
+
+      const received = connectWorker(0, 1);
+      const {process, ref} = startSetting(1, ERTS.INIT_PID);
+
+      assert.deepStrictEqual(await bodiesSoFar(received, 0, 1), [
+        requestBody(process.id, ref, ERTS.INIT_PID),
+      ]);
+    });
+
+    it("sends badarg, and throws the error on, when the group leader can't be read", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const ref = referenceOf(1);
+      const target = startOn(0);
+      const groupLeaderBefore = target.groupLeader;
+
+      // The serializer's delimiter is in the name of the node.
+      const unreadable = Type.pid("a\x7Fb@host", [1, 2, 3]);
+
+      assert.throws(() =>
+        RemoteProcesses.handleRequest(
+          requestBody(from, ref, target.pid, unreadable),
+          1,
+          0,
+        ),
+      );
+
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(
+        Deserializer.deserialize(body.message),
+        Type.tuple([ref, badarg]),
+      );
+
+      assert.strictEqual(target.groupLeader, groupLeaderBefore);
+    });
+
+    it("raises in code that can't wait, with nothing posted, for a process of another slot only", () => {
+      adoptSlot(1);
+
+      const own = startOn(0);
+      const other = startOn(1);
+      const groupLeaderBefore = other.groupLeader;
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(groupLeader2(leader, own.pid), trueTerm);
+      assert.deepStrictEqual(groupLeader2(leader, other.pid), falseTerm);
+
+      assert.throws(
+        () => groupLeader3(leader, other.pid, ERTS.uniqueReference()),
+        /wait for a message/,
+      );
+
+      sinon.assert.notCalled(post);
+      assert.strictEqual(other.groupLeader, groupLeaderBefore);
+    });
+  });
+
+  // OTP's compiled erlang:process_flag/3 isn't here, so the processes of these tests do what it does.
+  describe("erts_internal:process_flag/3", () => {
+    const badarg = Type.atom("badarg");
+    const badtype = Type.atom("badtype");
+    const saveCalls = Type.atom("save_calls");
+
+    const processFlag = Erlang_Erts_Internal["process_flag/3"];
+
+    // Starts a process on the slot that sets the flag of the process with the PID and then waits for messages.
+    // Returns it with what the port returned.
+    const startSetting = (slot, pid, value, flag = saveCalls) => {
+      let result;
+
+      const process = startOn(slot, () => {
+        result = processFlag(pid, flag, value);
+      });
+
+      assert.strictEqual(process.status, "waiting");
+
+      return {process, result};
+    };
+
+    // Waits for the message with the result, which has the reference that the port returned.
+    const assertResult = async ({process, result: ref}, result) => {
+      assert.isTrue(Type.isReference(ref));
+
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        Type.tuple([ref, result]),
+      ]);
+    };
+
+    const requestBody = (from, ref, pid, value) => ({
+      type: "request",
+      from: from,
+      op: "processFlag",
+      ref: Serializer.serialize(ref, "client"),
+      args: [pid, saveCalls, value].map((term) =>
+        Serializer.serialize(term, "client"),
+      ),
+    });
+
+    it("sets it at once for a process of the slot's own", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+
+        const {process, result} = startSetting(
+          slot,
+          target.pid,
+          Type.integer(5),
+        );
+
+        assert.deepStrictEqual(result, Type.integer(0));
+        assert.deepStrictEqual(process.mailbox.toArray(), []);
+        assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(5));
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`has slot ${targetSlot} set it for slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot);
+        const first = startSetting(slot, target.pid, Type.integer(5));
+
+        assert.isUndefined(target.flags?.get("save_calls"));
+
+        await assertResult(first, Type.integer(0));
+        assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(5));
+
+        const second = startSetting(slot, target.pid, Type.integer(6));
+
+        await assertResult(second, Type.integer(5));
+        assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(6));
+      });
+    }
+
+    it("gives badarg for a bad flag or value, with nothing set", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+
+      await assertResult(startSetting(0, target.pid, Type.integer(-1)), badarg);
+
+      await assertResult(
+        startSetting(0, target.pid, Type.atom("high"), Type.atom("priority")),
+        badarg,
+      );
+
+      assert.isUndefined(target.flags?.get("save_calls"));
+      assert.isUndefined(target.flags?.get("priority"));
+    });
+
+    it("gives badtype for a process of another slot that has ended, also with a bad value", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      kill(target);
+
+      await assertResult(startSetting(0, target.pid, Type.integer(5)), badtype);
+
+      await assertResult(
+        startSetting(0, target.pid, Type.integer(-1)),
+        badtype,
+      );
+    });
+
+    it("gives badtype for a process that ends by a signal sent before", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      let result;
+
+      const process = startOn(0, () => {
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+        result = processFlag(target.pid, saveCalls, Type.integer(5));
+      });
+
+      await assertResult({process, result}, badtype);
+    });
+
+    it("gives badtype for a made-up PID of another slot", async () => {
+      adoptSlot(1);
+
+      await assertResult(
+        startSetting(0, remotePid(1, 999), Type.integer(5)),
+        badtype,
+      );
+    });
+
+    it("gives badtype at once for a made-up PID of a slot that can't have a process, and posts nothing", () => {
+      const post = sinon.spy(Threads, "post");
+
+      const {process, result} = startSetting(0, remotePid(5), Type.integer(5));
+
+      assert.deepStrictEqual(result, badtype);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+      sinon.assert.notCalled(post);
+    });
+
+    it("posts the request to a worker and gets its message", async () => {
+      const received = connectWorker(1);
+      const pid = remotePid(1);
+      const setting = startSetting(0, pid, Type.integer(5));
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [
+        requestBody(setting.process.id, setting.result, pid, Type.integer(5)),
+      ]);
+
+      postFrom(1, {
+        type: "message",
+        number: setting.process.id,
+        message: Serializer.serialize(
+          Type.tuple([setting.result, Type.integer(3)]),
+          "client",
+        ),
+        isPriority: false,
+      });
+
+      await assertResult(setting, Type.integer(3));
+    });
+
+    it("does what a worker requests and sends it the message", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const ref = referenceOf(1);
+      const target = startOn(0);
+
+      postFrom(1, requestBody(from, ref, target.pid, Type.integer(5)));
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(target.flags.get("save_calls"), Type.integer(5));
+
+      assert.deepStrictEqual(body, {
+        type: "message",
+        number: from,
+        message: Serializer.serialize(
+          Type.tuple([ref, Type.integer(0)]),
+          "client",
+        ),
+        isPriority: false,
+      });
+    });
+
+    it("raises when the value can't be written, with nothing posted", () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      startOn(0, () => {
+        assert.throws(() =>
+          processFlag(target.pid, saveCalls, unwritableFun()),
+        );
+      });
+
+      sinon.assert.notCalled(post);
+    });
+
+    it("raises in code that can't wait, with nothing posted, for a process of another slot only", () => {
+      adoptSlot(1);
+
+      const own = startOn(0);
+      const other = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(
+        processFlag(own.pid, saveCalls, Type.integer(5)),
+        Type.integer(0),
+      );
+
+      assert.throws(
+        () => processFlag(other.pid, saveCalls, Type.integer(5)),
+        /wait for a message/,
+      );
+
+      sinon.assert.notCalled(post);
+      assert.isUndefined(other.flags?.get("save_calls"));
+    });
+  });
+
+  // OTP's compiled erlang:garbage_collect/2 and erts_internal:check_process_code/3 aren't here, so the processes
+  // of these tests do what they do.
+  describe("erts_internal:request_system_task/3", () => {
+    const inherit = Type.atom("inherit");
+    const major = Type.atom("major");
+    const ok = Type.atom("ok");
+
+    const requestSystemTask = Erlang_Erts_Internal["request_system_task/3"];
+
+    // Starts a process on the slot that requests the task of the process with the PID and then waits for
+    // messages. Returns it with the ID of its request, by default a new reference.
+    const startRequesting = (slot, pid, name, arg, customId = null) => {
+      let id;
+
+      const process = startOn(slot, () => {
+        id = customId ?? ERTS.uniqueReference();
+        const request = Type.tuple([Type.atom(name), id, arg]);
+
+        assert.deepStrictEqual(requestSystemTask(pid, inherit, request), ok);
+      });
+
+      assert.strictEqual(process.status, "waiting");
+
+      return {process, id, name};
+    };
+
+    const answer = (name, id, result) =>
+      Type.tuple([Type.atom(name), id, Type.boolean(result)]);
+
+    // Waits for the message with the result.
+    const assertResult = async ({process, id, name}, result) => {
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        answer(name, id, result),
+      ]);
+    };
+
+    // The body of an ask with the id, whatever it is.
+    const assertAsk = (body, op, args) =>
+      assert.deepStrictEqual(body, {
+        type: "ask",
+        id: body.id,
+        op: op,
+        args: args.map((term) => Serializer.serialize(term, "client")),
+      });
+
+    // A PID that can be written for another thread but not read there, since the serializer's delimiter is in
+    // the name of its node.
+    const unreadablePid = Type.pid("a\x7Fb@host", [1, 2, 3]);
+
+    for (const [name, op, arg, argsFor] of [
+      ["garbage_collect", "isAlive", major, (pid) => [pid]],
+      [
+        "check_process_code",
+        "checkProcessCode",
+        Type.atom("lists"),
+        (pid) => [pid, Type.atom("lists")],
+      ],
+    ]) {
+      // No process here runs old code of the module.
+      const isGarbageCollect = name === "garbage_collect";
+
+      describe(name, () => {
+        it("answers at once for a process of the slot's own", () => {
+          adoptSlot(1);
+
+          for (const slot of [0, 1]) {
+            const target = startOn(slot);
+            const {process, id} = startRequesting(slot, target.pid, name, arg);
+
+            assert.deepStrictEqual(process.mailbox.toArray(), [
+              answer(name, id, isGarbageCollect),
+            ]);
+          }
+        });
+
+        for (const [slot, targetSlot] of [
+          [0, 1],
+          [1, 0],
+        ]) {
+          it(`has slot ${targetSlot} answer slot ${slot}, both of this thread`, async () => {
+            adoptSlot(1);
+
+            const target = startOn(targetSlot);
+            const requesting = startRequesting(slot, target.pid, name, arg);
+
+            assert.strictEqual(requesting.process.mailbox.length, 0);
+
+            await assertResult(requesting, isGarbageCollect);
+            assert.strictEqual(target.mailbox.length, 0);
+          });
+        }
+
+        for (const [description, makeId] of [
+          ["a term", () => Type.list([a, Type.float(1.5)])],
+          ["a fun that can't be written for another thread", unwritableFun],
+          ["a PID that another thread can't read", () => unreadablePid],
+          [
+            "a tuple with a PID that another thread can't read",
+            () => Type.tuple([a, unreadablePid]),
+          ],
+        ]) {
+          it(`takes ${description} as the ID`, async () => {
+            adoptSlot(1);
+
+            const id = makeId();
+            const target = startOn(1);
+
+            await assertResult(
+              startRequesting(0, target.pid, name, arg, id),
+              isGarbageCollect,
+            );
+          });
+        }
+
+        it("gives false for a process of another slot that has ended", async () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          kill(target);
+
+          await assertResult(startRequesting(0, target.pid, name, arg), false);
+        });
+
+        it("gives false for a made-up PID of another slot", async () => {
+          adoptSlot(1);
+
+          await assertResult(
+            startRequesting(0, remotePid(1, 999), name, arg),
+            false,
+          );
+        });
+
+        it("gives false at once for a made-up PID of a slot that can't have a process, and posts nothing", () => {
+          const post = sinon.spy(Threads, "post");
+          const {process, id} = startRequesting(0, remotePid(5), name, arg);
+
+          assert.deepStrictEqual(process.mailbox.toArray(), [
+            answer(name, id, false),
+          ]);
+
+          sinon.assert.notCalled(post);
+        });
+
+        it("asks a worker, and gives its answer in a message", async () => {
+          const received = connectWorker(1);
+          const pid = remotePid(1);
+          const requesting = startRequesting(0, pid, name, arg);
+          const [{body}] = await receive(received, 1);
+
+          assertAsk(body, op, argsFor(pid));
+
+          postFrom(1, {
+            type: "answer",
+            id: body.id,
+            status: "ok",
+            content: Serializer.serialize(Type.boolean(true), "client"),
+          });
+
+          await assertResult(requesting, true);
+        });
+
+        for (const [status, content] of [
+          ["error", Type.tuple([Type.atom("error"), a])],
+          ["failure", "my message"],
+        ]) {
+          it(`gives false for an answer with the status ${status}`, async () => {
+            const received = connectWorker(1);
+            const requesting = startRequesting(0, remotePid(1), name, arg);
+            const [{body}] = await receive(received, 1);
+
+            postFrom(1, {
+              type: "answer",
+              id: body.id,
+              status: status,
+              content:
+                status === "error"
+                  ? Serializer.serialize(content, "client")
+                  : content,
+            });
+
+            await assertResult(requesting, false);
+          });
+        }
+
+        it("answers a worker", async () => {
+          const received = connectWorker(1);
+          const target = startOn(0);
+
+          postFrom(1, {
+            type: "ask",
+            id: 7,
+            op: op,
+            args: argsFor(target.pid).map((term) =>
+              Serializer.serialize(term, "client"),
+            ),
+          });
+
+          const [{body}] = await receive(received, 1);
+
+          assert.deepStrictEqual(body, {
+            type: "answer",
+            id: 7,
+            status: "ok",
+            content: Serializer.serialize(
+              Type.boolean(isGarbageCollect),
+              "client",
+            ),
+          });
+        });
+
+        it("asks the page from a worker, and gives its answer in a message", async () => {
+          becomeWorker(1);
+          const received = connectWorker(0, 1);
+          const pid = remotePid(0);
+          const requesting = startRequesting(1, pid, name, arg);
+          const [{body}] = await receive(received, 1);
+
+          assertAsk(body, op, argsFor(pid));
+
+          postFrom(0, {
+            type: "answer",
+            id: body.id,
+            status: "ok",
+            content: Serializer.serialize(Type.boolean(true), "client"),
+          });
+
+          await assertResult(requesting, true);
+        });
+
+        it("sends nothing to a process that ended before the answer", async () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          const {process} = startRequesting(0, target.pid, name, arg);
+          const handleAnswer = sinon.spy(Scheduler, "handleAnswer");
+          const originalReportError = globalThis.reportError;
+          globalThis.reportError = sinon.stub();
+
+          try {
+            kill(process);
+            await settle(0, 1);
+            await settle(1, 0);
+
+            // Its mailbox is gone, so a message would give an error.
+            sinon.assert.calledOnce(handleAnswer);
+            sinon.assert.notCalled(globalThis.reportError);
+            assert.strictEqual(process.mailbox, null);
+          } finally {
+            globalThis.reportError = originalReportError;
+          }
+        });
+
+        it("gives the result after what the process sent before", async () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          const requesting = startRequesting(0, target.pid, name, arg);
+
+          // Before the slot of the process has handled the request.
+          actingFor(1, () => Scheduler.send(requesting.process.pid, b));
+
+          await waitUntil(() => requesting.process.mailbox.length === 2);
+
+          assert.deepStrictEqual(requesting.process.mailbox.toArray(), [
+            b,
+            answer(name, requesting.id, isGarbageCollect),
+          ]);
+        });
+
+        it("raises for a bad request, with nothing posted", () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          const post = sinon.spy(Threads, "post");
+          const request = Type.tuple([Type.atom(name), a, Type.integer(1)]);
+
+          assert.throws(() => requestSystemTask(target.pid, inherit, request));
+
+          sinon.assert.notCalled(post);
+        });
+      });
+    }
+
+    it("garbage_collect answers at once in code that can't wait, from what this thread knows, and posts nothing", () => {
+      adoptSlot(1);
+
+      const process = Scheduler.current();
+      const {pid} = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      for (const [target, id] of [
+        [pid, a],
+        [remotePid(1, 999), b],
+      ]) {
+        assert.deepStrictEqual(
+          requestSystemTask(
+            target,
+            inherit,
+            Type.tuple([Type.atom("garbage_collect"), id, major]),
+          ),
+          ok,
+        );
+      }
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        answer("garbage_collect", a, true),
+        answer("garbage_collect", b, false),
+      ]);
+
+      sinon.assert.notCalled(post);
+    });
+
+    it("check_process_code asks in code that can't wait too", async () => {
+      adoptSlot(1);
+
+      const process = Scheduler.current();
+      const name = "check_process_code";
+
+      assert.deepStrictEqual(
+        requestSystemTask(
+          startOn(1).pid,
+          inherit,
+          Type.tuple([Type.atom(name), a, b]),
+        ),
+        ok,
+      );
+
+      assert.strictEqual(process.mailbox.length, 0);
+      await assertResult({process, id: a, name}, false);
+    });
+
+    it("garbage_collect gives false for a process that ends by a signal sent before", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      const id = Type.integer(1);
+
+      const process = startOn(0, () => {
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+
+        requestSystemTask(
+          target.pid,
+          inherit,
+          Type.tuple([Type.atom("garbage_collect"), id, major]),
+        );
+      });
+
+      await assertResult({process, id, name: "garbage_collect"}, false);
+    });
+
+    describe("check_process_code with the code table", () => {
+      const originalCodeTable = ERTS.codeTable;
+      const module = Type.atom("my_module");
+
+      afterEach(() => {
+        ERTS.codeTable = originalCodeTable;
+      });
+
+      it("asks the code table of the process's thread", async () => {
+        adoptSlot(1);
+
+        const target = startOn(1);
+        const other = startOn(1);
+
+        ERTS.codeTable = {
+          isInOldCode: (process, name) =>
+            process === target && name === "my_module",
+        };
+
+        const check = (pid, checkedModule) =>
+          startRequesting(0, pid, "check_process_code", checkedModule);
+
+        await assertResult(check(target.pid, module), true);
+        await assertResult(check(target.pid, a), false);
+        await assertResult(check(other.pid, module), false);
+      });
+
+      it("gives false on a thread without it", async () => {
+        adoptSlot(1);
+        ERTS.codeTable = null;
+
+        await assertResult(
+          startRequesting(0, startOn(1).pid, "check_process_code", module),
+          false,
+        );
+      });
+    });
+  });
+
+  describe("erts_internal:suspend_process/2 and erlang:resume_process/1", () => {
+    const asynchronous = Type.atom("asynchronous");
+    const badarg = Type.atom("badarg");
+    const no = Type.boolean(false);
+    const suspended = Type.atom("suspended");
+    const tag = Type.atom("my_tag");
+    const tagged = Type.tuple([asynchronous, tag]);
+    const unlessSuspending = Type.atom("unless_suspending");
+    const yes = Type.boolean(true);
+
+    const resumeProcess = Erlang["resume_process/1"];
+
+    const suspend = (pid, ...options) =>
+      Erlang_Erts_Internal["suspend_process/2"](pid, Type.list(options));
+
+    const runSuspend = (process, pid, ...options) =>
+      runIn(process, () => suspend(pid, ...options));
+
+    const assertResumes = (process, pid) =>
+      assert.deepStrictEqual(
+        runIn(process, () => resumeProcess(pid)),
+        yes,
+      );
+
+    const assertCantResume = (process, pid) =>
+      runIn(process, () => {
+        assertBoxedError(
+          () => resumeProcess(pid),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "process is not suspended or is not alive"),
+        );
+      });
+
+    const suspendCount = (process, target) =>
+      process.suspending?.get(target.id)?.count ?? 0;
+
+    // Everything sent both ways between the slots 0 and 1 of this thread has come then, with the answers.
+    const settleBoth = async () => {
+      await settle(0, 1);
+      await settle(1, 0);
+      await settle(0, 1);
+    };
+
+    // Suspends the process for the suspender, and returns once its slot has answered.
+    const suspendAndSettle = async (process, target) => {
+      const ref = runSuspend(process, target.pid);
+      await settleBoth();
+
+      assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+    };
+
+    const suspendAskBody = (id, pid, fromPid) => ({
+      type: "ask",
+      id: id,
+      op: "suspend",
+      args: [pid, fromPid].map((term) => Serializer.serialize(term, "client")),
+    });
+
+    const answerBody = (id, term) => ({
+      type: "answer",
+      id: id,
+      status: "ok",
+      content: Serializer.serialize(term, "client"),
+    });
+
+    it("suspends at once for a process of the slot's own", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+        let result;
+
+        const process = startOn(slot, () => {
+          result = suspend(target.pid);
+        });
+
+        assert.deepStrictEqual(result, yes);
+        assert.isNotNull(target.suspendedBy);
+
+        actingFor(slot, () => assertResumes(process, target.pid));
+        assert.isNull(target.suspendedBy);
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`has slot ${targetSlot} suspend it for slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot);
+        let ref;
+
+        const process = startOn(slot, () => {
+          ref = suspend(target.pid);
+        });
+
+        assert.isTrue(Type.isReference(ref));
+        assert.isNull(target.suspendedBy);
+
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+        assert.isTrue(target.suspendedBy.has(process.id));
+
+        actingFor(slot, () => assertResumes(process, target.pid));
+        await settleBoth();
+
+        assert.isNull(target.suspendedBy);
+        actingFor(slot, () => assertCantResume(process, target.pid));
+      });
+    }
+
+    it("keeps the process from running until the resume has come", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      await suspendAndSettle(process, target);
+
+      Scheduler.resume(target);
+      Scheduler.run();
+      assert.isNull(target.exitReason);
+
+      assertResumes(process, target.pid);
+      await waitUntil(() => target.exitReason !== null);
+    });
+
+    it("counts nested suspends, and sends only the first suspend and the last resume", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      await suspendAndSettle(process, target);
+
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(runSuspend(process, target.pid), yes);
+      assert.deepStrictEqual(
+        runSuspend(process, target.pid, asynchronous),
+        yes,
+      );
+      assert.strictEqual(suspendCount(process, target), 3);
+
+      assertResumes(process, target.pid);
+      assertResumes(process, target.pid);
+      sinon.assert.notCalled(post);
+
+      assertResumes(process, target.pid);
+      sinon.assert.calledOnce(post);
+
+      assertCantResume(process, target.pid);
+      assert.deepStrictEqual(drainMailbox(process), []);
+
+      await settleBoth();
+      assert.isNull(target.suspendedBy);
+    });
+
+    it("goes on once processes of both slots have resumed it", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      const other = startOn(1);
+
+      Scheduler.suspend(other, target);
+      await suspendAndSettle(process, target);
+
+      assertResumes(process, target.pid);
+      await settleBoth();
+      assert.isNotNull(target.suspendedBy);
+
+      Scheduler.unsuspend(other, target);
+      assert.isNull(target.suspendedBy);
+    });
+
+    it("waits for the answer on a suspend before the first one is confirmed too", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+
+      const ref1 = runSuspend(process, target.pid);
+      const ref2 = runSuspend(process, target.pid);
+
+      await settleBoth();
+
+      assert.deepStrictEqual(drainMailbox(process), [
+        Type.tuple([ref1, yes]),
+        Type.tuple([ref2, yes]),
+      ]);
+
+      assert.strictEqual(suspendCount(process, target), 2);
+      assert.strictEqual(target.suspendedBy.size, 1);
+    });
+
+    describe("unless_suspending", () => {
+      it("suspends a process that the caller doesn't suspend", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        Scheduler.suspend(startOn(1), target);
+
+        const ref = runSuspend(process, target.pid, unlessSuspending);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+        assert.strictEqual(suspendCount(process, target), 1);
+      });
+
+      it("gives false at once for one that the caller suspends, confirmed or not", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        runSuspend(process, target.pid, asynchronous);
+
+        const post = sinon.spy(Threads, "post");
+
+        for (const options of [
+          [unlessSuspending],
+          [unlessSuspending, asynchronous],
+        ]) {
+          assert.deepStrictEqual(
+            runSuspend(process, target.pid, ...options),
+            no,
+          );
+        }
+
+        sinon.assert.notCalled(post);
+        await settleBoth();
+        post.resetHistory();
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, unlessSuspending),
+          no,
+        );
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, unlessSuspending, tagged),
+          no,
+        );
+
+        sinon.assert.notCalled(post);
+        assert.strictEqual(suspendCount(process, target), 1);
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+        ]);
+      });
+
+      it("sends the reply of a tag once an unconfirmed suspend is confirmed", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        runSuspend(process, target.pid, asynchronous);
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, unlessSuspending, tagged),
+          no,
+        );
+
+        assert.deepStrictEqual(drainMailbox(process), []);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+        ]);
+
+        assert.strictEqual(suspendCount(process, target), 1);
+      });
+    });
+
+    describe("asynchronous", () => {
+      it("gives true at once and sends nothing without a tag", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, asynchronous),
+          yes,
+        );
+
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), []);
+        assert.isNotNull(target.suspendedBy);
+      });
+
+      it("sends the reply with any tag, also one that can't be written for another thread", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        for (const term of [tag, unwritableFun()]) {
+          const option = Type.tuple([asynchronous, term]);
+
+          assert.deepStrictEqual(runSuspend(process, target.pid, option), yes);
+          await settleBoth();
+
+          assert.deepStrictEqual(drainMailbox(process), [
+            Type.tuple([term, suspended]),
+          ]);
+        }
+      });
+
+      it("sends the reply after a resume too, with the process going on", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runSuspend(process, target.pid, tagged);
+        assertResumes(process, target.pid);
+        assertCantResume(process, target.pid);
+
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+        ]);
+
+        assert.isNull(target.suspendedBy);
+        assertCantResume(process, target.pid);
+      });
+
+      it("keeps a suspend made after a resume, before the first answer", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runSuspend(process, target.pid, asynchronous);
+        assertResumes(process, target.pid);
+        runSuspend(process, target.pid, asynchronous);
+
+        await settleBoth();
+
+        assert.strictEqual(suspendCount(process, target), 1);
+        assert.isTrue(target.suspendedBy.has(process.id));
+
+        assertResumes(process, target.pid);
+        await settleBoth();
+        assert.isNull(target.suspendedBy);
+      });
+    });
+
+    for (const [description, makePid] of [
+      [
+        "a process of another slot that has ended",
+        () => {
+          const target = startOn(1);
+          kill(target);
+
+          return target.pid;
+        },
+      ],
+      ["a made-up PID of another slot", () => remotePid(1, 999)],
+    ]) {
+      it(`gives badarg for ${description}`, async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const pid = makePid();
+
+        for (const options of [[], [unlessSuspending]]) {
+          const ref = runSuspend(process, pid, ...options);
+          await settleBoth();
+
+          assert.deepStrictEqual(drainMailbox(process), [
+            Type.tuple([ref, badarg]),
+          ]);
+        }
+
+        assert.deepStrictEqual(runSuspend(process, pid, asynchronous), yes);
+        await settleBoth();
+        assert.deepStrictEqual(drainMailbox(process), []);
+
+        assert.deepStrictEqual(runSuspend(process, pid, tagged), yes);
+        await settleBoth();
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, badarg]),
+        ]);
+
+        assert.strictEqual(process.suspending.size, 0);
+        assertCantResume(process, pid);
+      });
+    }
+
+    it("counts a made-up PID of a slot that can't have a process as ended, and posts nothing", () => {
+      const process = startOn(0);
+      const pid = remotePid(5);
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(runSuspend(process, pid), badarg);
+      assert.deepStrictEqual(runSuspend(process, pid, tagged), yes);
+
+      assert.deepStrictEqual(drainMailbox(process), [
+        Type.tuple([tag, badarg]),
+      ]);
+
+      assertCantResume(process, pid);
+      sinon.assert.notCalled(post);
+    });
+
+    it("can't resume a process that only another one suspends", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      await suspendAndSettle(startOn(0), target);
+
+      const post = sinon.spy(Threads, "post");
+
+      assertCantResume(startOn(0), target.pid);
+      sinon.assert.notCalled(post);
+      assert.isNotNull(target.suspendedBy);
+    });
+
+    describe("when a process with a made-up PID starts between two asks", () => {
+      const answerWith = async (received, results) => {
+        const asks = (await bodiesSoFar(received)).filter(
+          ({type}) => type === "ask",
+        );
+
+        asks.forEach(({id}, index) =>
+          postFrom(1, answerBody(id, results[index])),
+        );
+
+        await settleFrom(1);
+      };
+
+      const entryOf = (process) =>
+        process.suspending.get(ProcessNumber.encode(1, 1, 3));
+
+      it("the failed suspend doesn't count, and the other can be resumed", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, tagged);
+        runSuspend(process, pid, tagged);
+        await answerWith(received, [no, yes]);
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, badarg]),
+          Type.tuple([tag, suspended]),
+        ]);
+
+        assert.strictEqual(entryOf(process).count, 1);
+
+        assertResumes(process, pid);
+        assertCantResume(process, pid);
+
+        const bodies = await bodiesSoFar(received);
+        assert.strictEqual(bodies.at(-1).type, "resume");
+      });
+
+      it("a suspend is left to resume after a resume before the answers", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, asynchronous);
+        assertResumes(process, pid);
+        await answerWith(received, [no, yes]);
+
+        assert.strictEqual(entryOf(process).count, 1);
+        assertResumes(process, pid);
+      });
+
+      it("a suspend is left to resume when the later ask was for a reply only", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, unlessSuspending, tagged);
+        await answerWith(received, [no, yes]);
+
+        assert.strictEqual(entryOf(process).count, 1);
+        assertResumes(process, pid);
+      });
+
+      it("a failed ask that was for a reply only takes no suspend away", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, unlessSuspending, tagged);
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, asynchronous);
+        await answerWith(received, [no, no, yes, yes]);
+
+        assert.strictEqual(entryOf(process).count, 2);
+      });
+
+      it("no suspend is left when all asks fail", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, unlessSuspending, tagged);
+        runSuspend(process, pid, asynchronous);
+        await answerWith(received, [no, no, no]);
+
+        assert.isUndefined(entryOf(process));
+        assertCantResume(process, pid);
+      });
+    });
+
+    it("leaves nothing suspended when one of two processes that suspend each other ends", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const other = startOn(1);
+
+      // A suspended process doesn't run, so both have to ask first.
+      runSuspend(process, other.pid, asynchronous);
+      actingFor(1, () => runSuspend(other, process.pid, asynchronous));
+      await settleBoth();
+
+      assert.isNotNull(process.suspendedBy);
+      assert.isNotNull(other.suspendedBy);
+
+      kill(process);
+      await settleBoth();
+
+      assert.isNull(other.suspendedBy);
+      assert.strictEqual(other.suspending.size, 0);
+    });
+
+    it("suspends and resumes the page's root process for a worker", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const root = Scheduler.current();
+
+      postFrom(1, suspendAskBody(7, root.pid, remotePid(1)));
+      await settleFrom(1);
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [answerBody(7, yes)]);
+      assert.isTrue(root.suspendedBy.has(from));
+
+      postFrom(1, {type: "resume", number: root.id, from: from});
+      await settleFrom(1);
+      assert.isNull(root.suspendedBy);
+    });
+
+    describe("when the suspended process ends", () => {
+      it("before the ask arrives, no suspend is left", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        const ref = runSuspend(process, target.pid);
+        kill(target);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([ref, badarg]),
+        ]);
+
+        assertCantResume(process, target.pid);
+      });
+
+      it("between two asks, no suspend is left", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runSuspend(process, target.pid, tagged);
+        await settle(0, 1);
+        runSuspend(process, target.pid, tagged);
+        kill(target);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+          Type.tuple([tag, badarg]),
+        ]);
+
+        assertCantResume(process, target.pid);
+      });
+
+      it("its suspenders on other slots have no suspend left", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        await suspendAndSettle(process, target);
+        runSuspend(process, target.pid);
+
+        kill(target);
+        assert.isNull(target.suspendedBy);
+        await settleBoth();
+
+        assert.strictEqual(suspendCount(process, target), 0);
+        assert.deepStrictEqual(drainMailbox(process), []);
+        assertCantResume(process, target.pid);
+      });
+
+      it("the suspend is gone when the DOWN message comes", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runIn(process, () =>
+          Erlang["monitor/2"](Type.atom("process"), target.pid),
+        );
+
+        await suspendAndSettle(process, target);
+
+        let countAtDown = null;
+
+        sinon.stub(process.mailbox, "add").callsFake(() => {
+          countAtDown = suspendCount(process, target);
+        });
+
+        kill(target);
+        await waitUntil(() => countAtDown !== null);
+
+        assert.strictEqual(countAtDown, 0);
+      });
+    });
+
+    describe("when the suspender ends", () => {
+      it("its suspends on other slots are gone", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        await suspendAndSettle(process, target);
+        runSuspend(process, target.pid);
+
+        kill(process);
+        await settleBoth();
+
+        assert.isNull(target.suspendedBy);
+      });
+
+      it("a suspend without an answer yet is gone too, and the answer does nothing", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        const handleAnswer = sinon.spy(Scheduler, "handleAnswer");
+        runSuspend(process, target.pid, tagged);
+
+        kill(process);
+        await settleBoth();
+
+        sinon.assert.calledOnce(handleAnswer);
+        assert.isUndefined(handleAnswer.firstCall.exception);
+
+        assert.isNull(target.suspendedBy);
+      });
+    });
+
+    it("asks a worker, and tells it about the last resume", async () => {
+      const received = connectWorker(1);
+      const process = startOn(0);
+      const pid = remotePid(1);
+      const ref = runSuspend(process, pid);
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(body, suspendAskBody(body.id, pid, process.pid));
+
+      postFrom(1, answerBody(body.id, yes));
+      await waitUntil(() => process.mailbox.length > 0);
+      assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+
+      assertResumes(process, pid);
+
+      assert.deepStrictEqual((await bodiesSoFar(received)).slice(1), [
+        {
+          type: "resume",
+          number: ProcessNumber.encode(1, 1, 3),
+          from: process.id,
+        },
+      ]);
+    });
+
+    it("gives badarg when the answer is an error", async () => {
+      const received = connectWorker(1);
+      const process = startOn(0);
+      const ref = runSuspend(process, remotePid(1));
+      const [{body}] = await receive(received, 1);
+
+      postFrom(1, {
+        type: "answer",
+        id: body.id,
+        status: "failure",
+        content: "my message",
+      });
+
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(drainMailbox(process), [
+        Type.tuple([ref, badarg]),
+      ]);
+
+      assert.strictEqual(process.suspending.size, 0);
+    });
+
+    it("suspends and resumes for a worker, and tells it about the end", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const fromPid = remotePid(1);
+      const target = startOn(0);
+
+      postFrom(1, suspendAskBody(7, target.pid, fromPid));
+      await settleFrom(1);
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [answerBody(7, yes)]);
+      assert.deepStrictEqual([...target.suspendedBy], [from]);
+
+      postFrom(1, {type: "resume", number: target.id, from: from});
+      await settleFrom(1);
+      assert.isNull(target.suspendedBy);
+
+      postFrom(1, suspendAskBody(8, target.pid, fromPid));
+      await settleFrom(1);
+      kill(target);
+
+      assert.deepStrictEqual((await bodiesSoFar(received)).slice(1), [
+        answerBody(8, yes),
+        {type: "suspendEnd", number: from, from: target.id},
+      ]);
+    });
+
+    it("suspends the page's process from a worker", async () => {
+      becomeWorker(1);
+      const received = connectWorker(0, 1);
+      const pid = remotePid(0);
+      let ref;
+
+      const process = startOn(1, () => {
+        ref = suspend(pid);
+      });
+
+      const [{body}] = await receive(received, 1);
+      assert.deepStrictEqual(body, suspendAskBody(body.id, pid, process.pid));
+
+      postFrom(0, answerBody(body.id, yes));
+      await waitUntil(() => process.mailbox.length > 0);
+      assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+
+      postFrom(0, {
+        type: "suspendEnd",
+        number: process.id,
+        from: ProcessNumber.encode(0, 0, 3),
+      });
+
+      await settleFrom(0);
+      assert.strictEqual(process.suspending.size, 0);
+    });
+
+    it("does nothing for a resume or an end that comes late", async () => {
+      connectWorker(1);
+
+      const from = ProcessNumber.encode(1, 1, 3);
+      const live = startOn(0);
+      const ended = startOn(0);
+      kill(ended);
+
+      for (const type of ["resume", "suspendEnd"]) {
+        for (const {id} of [live, ended]) {
+          postFrom(1, {type: type, number: id, from: from});
+        }
+      }
+
+      await settleFrom(1);
+
+      assert.isNull(live.suspendedBy);
+      assert.isNull(live.exitReason);
+    });
+
+    it("raises in code that can't wait only when it has to wait, with nothing done", async () => {
+      adoptSlot(1);
+
+      const root = Scheduler.current();
+      const target = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      assert.throws(() => suspend(target.pid), /wait for a message/);
+      sinon.assert.notCalled(post);
+      assert.strictEqual(suspendCount(root, target), 0);
+
+      assert.deepStrictEqual(suspend(target.pid, asynchronous), yes);
+      await settleBoth();
+
+      assert.deepStrictEqual(suspend(target.pid), yes);
+      assert.deepStrictEqual(suspend(target.pid, unlessSuspending), no);
+      assert.strictEqual(suspendCount(root, target), 2);
+
+      assert.deepStrictEqual(resumeProcess(target.pid), yes);
+      assert.deepStrictEqual(resumeProcess(target.pid), yes);
+      await settleBoth();
+
+      assert.isNull(target.suspendedBy);
+    });
+
+    it("pauses the timers of the process, and sends it on with the time left", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      const ref = ERTS.uniqueReference();
+
+      const deadline = performance.now() + 60_000;
+
+      actingFor(1, () => Scheduler.startTimer(ref, target.pid, a, deadline));
+      await suspendAndSettle(process, target);
+
+      const left = actingFor(1, () => Scheduler.readTimer(ref));
+      assert.isNumber(left);
+
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.strictEqual(
+        actingFor(1, () => Scheduler.readTimer(ref)),
+        left,
+      );
+
+      assertResumes(process, target.pid);
+      await settleBoth();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.isBelow(
+        actingFor(1, () => Scheduler.readTimer(ref)),
+        left,
+      );
     });
   });
 

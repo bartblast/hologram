@@ -2290,7 +2290,8 @@ defmodule Hologram.CompilerTest do
                Hologram.WriteBatchTooLargeError,
                Hologram.WriteError,
                Time
-             ]
+             ],
+             used_mfas: []
            }
 
     assert subsystems[:dev_tools] == %{
@@ -2299,7 +2300,8 @@ defmodule Hologram.CompilerTest do
              handle: "devTools",
              owner: "Hologram",
              ported_modules: [],
-             struct_modules: []
+             struct_modules: [],
+             used_mfas: []
            }
 
     assert subsystems[:threads] == %{
@@ -2308,7 +2310,8 @@ defmodule Hologram.CompilerTest do
              handle: "threads",
              owner: "ERTS",
              ported_modules: [],
-             struct_modules: []
+             struct_modules: [],
+             used_mfas: [{:erlang, :_process_info, 3}]
            }
 
     assert subsystems[:worker_pool] == %{
@@ -2317,7 +2320,8 @@ defmodule Hologram.CompilerTest do
              handle: "workerPool",
              owner: "ERTS",
              ported_modules: [],
-             struct_modules: []
+             struct_modules: [],
+             used_mfas: []
            }
   end
 
@@ -10963,6 +10967,24 @@ defmodule Hologram.CompilerTest do
       assert String.ends_with?(js, expected_end)
     end
 
+    test "defines the ported Erlang functions that a subsystem calls, once, only when the build ships it" do
+      count_definitions = fn runtime_mfas, subsystems ->
+        runtime_mfas
+        |> build_runtime_js(PLT.start(), @mfa_sets, [],
+          erlang_info_plt: PLT.start(),
+          js_dir: @js_dir,
+          subsystems: subsystems
+        )
+        |> String.split(~s/defineErlangFunction("erlang", "_process_info", 3,/)
+        |> length()
+        |> Kernel.-(1)
+      end
+
+      assert count_definitions.([], []) == 0
+      assert count_definitions.([], [:threads]) == 1
+      assert count_definitions.([{:erlang, :_process_info, 3}], [:threads]) == 1
+    end
+
     test "imports no optional subsystem the build does not ship" do
       js =
         []
@@ -15852,8 +15874,7 @@ defmodule Hologram.CompilerTest do
             {:erlang, :pre_loaded, 0},
             {:erts_code_purger, :purge, 1},
             {:erts_code_purger, :soft_purge, 1},
-            {:erts_internal, :check_process_code, 1},
-            {:erts_internal, :check_process_code, 3}
+            {:erts_internal, :check_process_code, 1}
           ] do
         assert list_code_scripts([{Module22, :my_fun, 0}, mfa]) == [:code_table]
       end
@@ -16323,6 +16344,32 @@ defmodule Hologram.CompilerTest do
                "in_entry",
                "in_error_entry",
                "in_file",
+               "shared"
+             ]
+    end
+
+    # Else the names would depend on the shipped subsystems, and turning one on would change them.
+    test "lists the atoms of the ports that the optional runtime subsystems call", %{
+      entry_file_path: entry_file_path,
+      error_entry_file_path: error_entry_file_path,
+      js_dir: js_dir,
+      write_file: write_file
+    } do
+      write_file.("js/erlang/erlang.mjs", """
+      // Start _process_info/3
+      "_process_info/3": (pid) => Type.atom("in_used_port"),
+      // End _process_info/3
+
+      // Start self/0
+      "self/0": () => Type.atom("in_other_port"),
+      // End self/0
+      """)
+
+      assert list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) == [
+               "in_entry",
+               "in_error_entry",
+               "in_file",
+               "in_used_port",
                "shared"
              ]
     end

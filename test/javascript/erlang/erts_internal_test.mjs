@@ -906,12 +906,9 @@ describe("Erlang_Erts_Internal", () => {
 
   describe("process code checks", () => {
     const checkOwn = Erlang_Erts_Internal["check_process_code/1"];
-    const check = Erlang_Erts_Internal["check_process_code/3"];
     const myRef = Type.atom("my_ref");
-    const async = (id) => Type.tuple([Type.atom("async"), id]);
     const NAME = "erts_internal_test_module";
     const module = Type.atom(NAME);
-    const noOptions = Type.list();
 
     const self = () => Scheduler.current().pid;
     const takeMessages = () => drainMailbox(Scheduler.current());
@@ -1052,159 +1049,6 @@ describe("Erlang_Erts_Internal", () => {
         }
 
         assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
-      });
-    });
-
-    describe("check_process_code/3", () => {
-      it("process that waits in old code", () => {
-        assertBoxedTrue(check(spawnInOldCode(), module, noOptions));
-      });
-
-      it("process that doesn't run old code of the module", () => {
-        const pid = spawnInOldCode();
-        const other = Type.atom("nosuch_hologram");
-
-        assertBoxedFalse(check(pid, other, noOptions));
-      });
-
-      it("caller", () => {
-        const checkSelf = () => check(self(), module, noOptions);
-
-        assertBoxedTrue(callFromOldCode(checkSelf));
-        assertBoxedFalse(checkSelf());
-      });
-
-      it("process that has ended", () => {
-        const pid = spawnInOldCode();
-        const process = Scheduler.lookup(pid);
-        Scheduler.resume(process, []);
-        Scheduler.run();
-
-        assertBoxedFalse(check(pid, module, noOptions));
-      });
-
-      it("process of the client's node from another creation", () => {
-        const [id, serial, creation] = spawnInOldCode().segments;
-
-        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
-          id,
-          serial,
-          creation + 1,
-        ]);
-
-        assertBoxedFalse(check(pid, module, noOptions));
-
-        assert.deepStrictEqual(
-          check(pid, module, Type.list([async(myRef)])),
-          Type.atom("async"),
-        );
-
-        assert.deepStrictEqual(takeMessages(), [answer(myRef, false)]);
-      });
-
-      it("allow_gc option", () => {
-        const pid = spawnInOldCode();
-
-        for (const value of [true, false]) {
-          const option = Type.tuple([
-            Type.atom("allow_gc"),
-            Type.boolean(value),
-          ]);
-
-          assertBoxedTrue(check(pid, module, Type.list([option])));
-        }
-      });
-
-      it("async option sends the result", () => {
-        const pid = spawnInOldCode();
-
-        for (const [checked, result] of [
-          [pid, true],
-          [self(), false],
-        ]) {
-          assert.deepStrictEqual(
-            check(checked, module, Type.list([async(myRef)])),
-            Type.atom("async"),
-          );
-
-          assert.deepStrictEqual(takeMessages(), [answer(myRef, result)]);
-        }
-      });
-
-      it("the last of several async options counts", () => {
-        const options = Type.list([async(Type.integer(1)), async(myRef)]);
-
-        check(spawnInOldCode(), module, options);
-
-        assert.deepStrictEqual(takeMessages(), [answer(myRef, true)]);
-      });
-
-      it("raises bad_option for invalid options, also when the other arguments are invalid", () => {
-        for (const options of [
-          Type.atom("abc"),
-          Type.list([Type.atom("async")]),
-          Type.list([Type.tuple([Type.atom("allow_gc"), Type.integer(1)])]),
-          Type.list([Type.tuple([Type.atom("abc"), Type.integer(1)])]),
-          Type.improperList([async(myRef), Type.integer(1)]),
-        ]) {
-          for (const pid of [self(), Type.integer(1)]) {
-            assertBoxedError(
-              () => check(pid, module, options),
-              "ErlangError",
-              "Erlang error: :bad_option",
-            );
-          }
-        }
-
-        assert.deepStrictEqual(takeMessages(), []);
-      });
-
-      it("raises ArgumentError for a PID that isn't one of a local process, and a module that is not an atom", () => {
-        const remotePid = Type.pid("a@host", [5, 0, 7]);
-
-        for (const args of [
-          [Type.integer(1), module, noOptions],
-          [remotePid, module, noOptions],
-          [remotePid, module, Type.list([async(myRef)])],
-          [self(), Type.integer(1), noOptions],
-          [self(), Type.integer(1), Type.list([async(myRef)])],
-          [spawnInOldCode(), Type.integer(1), noOptions],
-        ]) {
-          assertBoxedError(
-            () => check(...args),
-            "ArgumentError",
-            "argument error",
-          );
-        }
-
-        assert.deepStrictEqual(takeMessages(), []);
-      });
-
-      it("error frame carries the request to the process", () => {
-        let caught;
-
-        try {
-          check(Type.integer(1), module, Type.list([async(myRef)]));
-        } catch (e) {
-          caught = e;
-        }
-
-        assert.deepStrictEqual(caught.stacktrace, [
-          {
-            module: "erts_internal",
-            function: "request_system_task",
-            arityOrArgs: Type.list([
-              Type.integer(1),
-              Type.atom("inherit"),
-              Type.tuple([Type.atom("check_process_code"), myRef, module]),
-            ]),
-            file: null,
-            line: null,
-            errorInfo: Type.map([
-              [Type.atom("module"), Type.atom("erl_erts_errors")],
-            ]),
-          },
-        ]);
       });
     });
   });
@@ -2179,6 +2023,112 @@ describe("Erlang_Erts_Internal", () => {
         StandardDevices.userPid,
       );
     });
+  });
+
+  // For processes of other slots, see test/javascript/erts/remote_processes_test.mjs.
+  describe("group_leader/3", () => {
+    const groupLeader = Erlang_Erts_Internal["group_leader/3"];
+
+    const leader = Type.pid("a@host", [6, 0, 7]);
+
+    // The number is higher than any the tests spawn.
+    const neverSpawnedPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      99999,
+      0,
+      ERTS.nodeTable.clientCreation,
+    ]);
+
+    const mailbox = () => Scheduler.current().mailbox.toArray();
+
+    beforeEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+    });
+
+    it("sets the group leader of the caller and sends it true", () => {
+      const ref = ERTS.uniqueReference();
+
+      assert.deepStrictEqual(
+        groupLeader(leader, ERTS.INIT_PID, ref),
+        Type.atom("ok"),
+      );
+
+      assert.strictEqual(ERTS.groupLeader, leader);
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([ref, Type.boolean(true)]),
+      ]);
+    });
+
+    it("sets the group leader of another process and sends the caller true", () => {
+      const ref = ERTS.uniqueReference();
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+      assert.deepStrictEqual(
+        groupLeader(leader, process.pid, ref),
+        Type.atom("ok"),
+      );
+
+      assert.strictEqual(process.groupLeader, leader);
+      assert.deepStrictEqual(process.mailbox.toArray(), []);
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([ref, Type.boolean(true)]),
+      ]);
+    });
+
+    it("sends the caller badarg for a process that has ended", () => {
+      const ref = ERTS.uniqueReference();
+
+      assert.deepStrictEqual(
+        groupLeader(leader, neverSpawnedPid, ref),
+        Type.atom("ok"),
+      );
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([ref, Type.atom("badarg")]),
+      ]);
+    });
+
+    for (const [name, buildArgs] of [
+      [
+        "the group leader is not a PID",
+        (ref) => [Type.atom("abc"), ERTS.INIT_PID, ref],
+      ],
+      [
+        "the second argument is not a PID",
+        (ref) => [leader, Type.atom("abc"), ref],
+      ],
+      [
+        "the third argument is not a reference",
+        () => [leader, ERTS.INIT_PID, Type.atom("abc")],
+      ],
+      ["the process is of another node", (ref) => [leader, leader, ref]],
+      [
+        "the PID is of the local node from another creation",
+        (ref) => [leader, Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]), ref],
+      ],
+      [
+        "the reference is of another node",
+        () => [leader, ERTS.INIT_PID, Type.reference("a@host", 7, [1, 2, 3])],
+      ],
+    ]) {
+      it(`raises ArgumentError if ${name}`, () => {
+        assertBoxedError(
+          () => groupLeader(...buildArgs(ERTS.uniqueReference())),
+          "ArgumentError",
+          "argument error",
+        );
+
+        assert.deepStrictEqual(mailbox(), []);
+        assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+      });
+    }
   });
 
   describe("list_to_integer/2", () => {
@@ -4256,6 +4206,7 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  // For processes of other slots, see test/javascript/erts/remote_processes_test.mjs.
   describe("process_flag/3", () => {
     const processFlag = Erlang_Erts_Internal["process_flag/3"];
     const badarg = Type.atom("badarg");
@@ -4563,6 +4514,7 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  // For processes of other slots, see test/javascript/erts/remote_processes_test.mjs.
   describe("request_system_task/3", () => {
     const requestSystemTask = Erlang_Erts_Internal["request_system_task/3"];
     const garbageCollect = Type.atom("garbage_collect");
@@ -5166,7 +5118,7 @@ describe("Erlang_Erts_Internal", () => {
 
     // How many times the caller suspends the process.
     const suspendCount = (process) =>
-      Scheduler.current().suspending?.get(process) ?? 0;
+      Scheduler.current().suspending?.get(process.id)?.count ?? 0;
 
     function assertResult(pid, options, result, messages = []) {
       assert.deepStrictEqual(suspendProcess(pid, options), result);

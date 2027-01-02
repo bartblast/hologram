@@ -90,9 +90,10 @@ defmodule Hologram.Compiler.Bytecode do
   `Macro.inspect_atom/3` or `ErlangError.normalize/2`, which waits when the given escape function
   or the formatter named by an `error_info` waits, enters `$.inspectAtom` or `$.normalizeError`. A
   call to `Module.ParallelChecker.verify/1`, which waits when the evaluated code it runs waits,
-  enters `$.verifyModules`. A call to a hand port that waits for a promise (see
-  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`) is compiled like a call to a function of the
-  set, with the entry block `Interpreter.defineWaitingPort` gives the port. A call to any other
+  enters `$.verifyModules`. A call to a hand port that waits for a promise or asks another slot (see
+  `Hologram.Compiler.CallGraph.waitable_ported_mfas/0`) is compiled like a call to a function of the
+  set, with the entry block `Interpreter.defineWaitingPort` or `Interpreter.defineAskingPort` gives
+  the port. A call to any other
   function is the same JS call as in a plain function.
 
   A call to `erlang:hibernate/0`, which is an instruction on the BEAM too, is a split call that
@@ -268,8 +269,8 @@ defmodule Hologram.Compiler.Bytecode do
       `Hologram.Compiler.CallGraph.server_only_mfas/0`). A call to one raises an error that names
       the function and its caller. One that the module itself defines must be in `:skip` too, or
       the module's own calls run its compiled version.
-    * `:waiting_ports` - the hand ports that wait for a promise (default: the ones of
-      `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`). A pausable function enters one as a block
+    * `:waiting_ports` - the hand ports that can wait, for a promise or for another slot (default: the ones of
+      `Hologram.Compiler.CallGraph.waitable_ported_mfas/0`). A pausable function enters one as a block
       of the scheduler loop. One that the module itself defines must be in `:skip` too, like any
       hand port.
     * `:stacktraces?` - whether client stacktraces are on (default: `true`). When they are off,
@@ -401,7 +402,7 @@ defmodule Hologram.Compiler.Bytecode do
         beam_file,
         Keyword.get(opts, :pausable_mfas, MapSet.new()),
         Keyword.get(opts, :server_only_mfas, MapSet.new(CallGraph.server_only_mfas())),
-        Keyword.get(opts, :waiting_ports, MapSet.new(CallGraph.waiting_ported_mfas()))
+        Keyword.get(opts, :waiting_ports, MapSet.new(CallGraph.waitable_ported_mfas()))
       )
 
     %{

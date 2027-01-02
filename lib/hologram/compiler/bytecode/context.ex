@@ -21,11 +21,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # another one (see BeamFile). pausable_mfas holds the functions of the build that run as blocks of
   # the scheduler loop (the pausable set). server_only_mfas holds the functions no bundle has, since
   # only the server can run them, and a call to one raises an error that says so. waiting_ports holds
-  # the hand ports that wait for a promise, which pausable code enters as blocks. mode is :pausable
-  # for the code of a function of the pausable set, and :plain otherwise. In pausable mode,
-  # frame_size is the number of y registers the stack frame has at the current instruction (see
-  # Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the function goes on
-  # at after its split calls, newest first. catches? says whether the function has a try or a catch
+  # the hand ports that can wait, for a promise or for another slot, which pausable code enters as
+  # blocks. mode is :pausable for the code of a function of the pausable set, and :plain otherwise.
+  # In pausable mode, frame_size is the number of y registers the stack frame has at the current
+  # instruction (see Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the
+  # function goes on at after its split calls, newest first. catches? says whether the function has a try or a catch
   # anywhere, which its split calls and waits have to know before the code reaches it. self_calls?
   # says whether the JS function that holds the function's code calls itself in a non-tail call: for
   # a function compiled in pausable mode without a try or a catch, whether it calls itself, and in a
@@ -157,8 +157,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @doc """
   Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
   build's pausable set, the functions that only the server can run (by default the ones of
-  `Hologram.Compiler.CallGraph.server_only_mfas/0`), and the hand ports that wait for a promise (by
-  default the ones of `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`).
+  `Hologram.Compiler.CallGraph.server_only_mfas/0`), and the hand ports that can wait (by
+  default the ones of `Hologram.Compiler.CallGraph.waitable_ported_mfas/0`).
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
@@ -168,7 +168,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
         %BeamFile{module: module, functions: functions, md5: md5, lambda_md5s: lambda_md5s},
         pausable_mfas \\ MapSet.new(),
         server_only_mfas \\ MapSet.new(CallGraph.server_only_mfas()),
-        waiting_ports \\ MapSet.new(CallGraph.waiting_ported_mfas())
+        waiting_ports \\ MapSet.new(CallGraph.waitable_ported_mfas())
       ) do
     function_names =
       functions
@@ -282,7 +282,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
     do: MapSet.member?(server_only_mfas, mfa)
 
   @doc """
-  Returns whether the function is a hand port that waits for a promise.
+  Returns whether the function is a hand port that can wait, for a promise or for another slot.
   """
   @spec waiting_port?(t, mfa) :: boolean
   def waiting_port?(%Context{waiting_ports: waiting_ports}, mfa),

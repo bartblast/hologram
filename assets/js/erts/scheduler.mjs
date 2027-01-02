@@ -13,6 +13,7 @@ import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
 import ProcessExit from "../errors/process_exit.mjs";
 import ProcessNumber from "./process_number.mjs";
+import RemoteAsk from "./remote_ask.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 import Utils from "../utils.mjs";
@@ -118,6 +119,13 @@ import WaitingCall from "./waiting_call.mjs";
 // 12. A port that waits for a promise, defined with Interpreter.defineWaitingPort(), has an entry
 //    block of its own, made by portEntry(). Compiled code, apply and captures use it like the entry
 //    block of a compiled function that can pause, and it gets a call stack frame as in 8.
+//    A port that can ask another slot, defined with Interpreter.defineAskingPort(), has one too, made by
+//    askingPortEntry(). The block runs the port itself, with one more argument that tells it whether it
+//    can wait. The port then returns its result, and the process doesn't pause, or a RemoteAsk
+//    (erts/remote_ask.mjs) with the question, which the block asks. The call stack frame is there only
+//    while the process waits for the answer. Elsewhere the port is called like any other, without that
+//    argument. When the answer is in another slot it then raises, like process_info/2, or does what it can
+//    without one, like link/1,2 and is_process_alive/1.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like an error of the runtime, and anything thrown by a block that has
@@ -133,8 +141,9 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // closeProcess() runs no code of the app and sends nothing to a process. It takes the process fully apart,
 // gives its ETS tables to their heirs, and collects what the end sends in a list of signals: what tells the
-// timers on other slots, the ETS-TRANSFER messages to the heirs, the exit signals of the links, the DOWN
-// messages of the monitors on it, then what takes its own monitors on processes of other slots away.
+// processes on other slots that suspend it, what tells the timers on other slots that send to it, the
+// ETS-TRANSFER messages to the heirs, the exit signals of the links, the DOWN messages of the monitors on it,
+// then what takes its own monitors on processes of other slots and its suspends of them away.
 // deliverExitSignals() sends them in that order. Only the timers on other slots of a process that it had
 // suspended hear at once that they go on, like the local ones.
 //
@@ -161,8 +170,14 @@ import WaitingCall from "./waiting_call.mjs";
 // its way takes it away there. A new linkPid() in that time makes the entry a normal one again, and the late
 // answer, known by the id, doesn't take it away. An exit signal that comes before that answer is of the old
 // link, so it's dropped too. When the other side has ended, one for the new link comes after the answer. So
-// both sides come to the same state, whatever crosses on the way. A link to a process that has ended gives an
-// exit signal with the reason noproc, also when the caller doesn't trap exits.
+// both sides come to the same state, whatever crosses on the way.
+//
+// What a link to a process that has ended does on another slot depends on the caller. One that doesn't trap
+// exits and can wait asks the other slot to make its side of the link, see askToLink(). When the answer is that
+// there's no such process, its entry goes away and the port raises noproc, as on one slot. Any other caller
+// goes on at once and gets an exit signal with the reason noproc, also one that can't wait and doesn't trap
+// exits. The caller's entry is in place while it waits too, so its end then still sends its exit signal, after
+// the ask.
 //
 // The exit signals for other slots go through the same list as the others, and leave from the slot of the
 // process that sends them, so they arrive after what it has sent before. Only an exit signal that code sends
@@ -330,7 +345,8 @@ import WaitingCall from "./waiting_call.mjs";
 // cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
 // timer to a name belongs to no process, since the name is looked up only when the timer expires. A
 // timer lives on the slot that set it, also one to a process on another slot, which tells it when the
-// process ends, is suspended or goes on (see erts/remote_processes.mjs).
+// process ends, is suspended or goes on (see erts/remote_processes.mjs). Code on another slot finds that
+// slot in the reference, and asks it to cancel or read the timer.
 //
 // suspend() keeps another process from running until unsuspend() has taken the suspend away. A
 // process can suspend another one more than once, and several processes can suspend the same one: it
@@ -340,6 +356,17 @@ import WaitingCall from "./waiting_call.mjs";
 // suspend is gone, and the loop skips one that was queued already. Messages wait in its mailbox, and an
 // exit signal ends it at once, or becomes a message when it traps exits. The process that is switched
 // in is never suspended, since only another process can suspend it and none runs meanwhile.
+//
+// suspendRemote() and unsuspendPid() do the same for a process on another slot. The suspender has the entry with
+// the count, and the slot of the suspended one knows only who suspends it, so once the entry is confirmed, only
+// the last resume goes over the channel. The entry is there from the first suspend on, but it's confirmed only
+// once the slot has answered. A suspend before that asks too, so a caller that waits goes on only when the
+// process is really suspended. When the process ends later, its slot says so before it sends the exit signals
+// and the DOWN messages, so a suspender that got one of them has no entry left.
+//
+// When there's no such process, the answer to the last ask takes the entry away. The one to an earlier ask only
+// takes its own suspend away, and never the last one: a process with a made-up PID can start between two asks,
+// so the later one can still suspend it, and the suspender needs the entry to resume it.
 //
 // While a process is suspended, the timeout of its receive and the message timers to it are paused.
 // They go on with the time they had left when its last suspend is gone, and a message timer set
@@ -364,6 +391,20 @@ import WaitingCall from "./waiting_call.mjs";
 // dropped it, does nothing. Scheduler.awaitTerm(promise, next) is the same for a promise of the
 // runtime's own that gives a term. It doesn't box the value, and an error that isn't a boxed one fails
 // the process.
+//
+// A process waits in the same way for what only another slot can tell or do, with Scheduler.ask(slot, op,
+// args, next). The slot answers in the turn in which the ask arrives, and nothing there waits. So processes
+// that ask each other can't wait in a circle. An answer that comes once the wait is over does nothing.
+//
+// Where OTP's own code waits for such a thing, in a receive, its port posts a request with Scheduler.request()
+// instead. The slot sends the result as a message, which only that receive takes. When the message has a term
+// that the caller picked, which may not be fit for another thread, the port asks with
+// Scheduler.askForMessage(), and this thread makes the message once the answer is there.
+//
+// Code that can't wait finds out whether a process of another slot is alive with isKnownAlive(), from what the
+// threads tell each other of the processes that start and end (see erts/process_status.mjs). An end can be
+// unknown for some milliseconds there, but not once something that came of it has arrived, like a DOWN. One
+// that this thread has sent a kill to counts as ended at once.
 //
 // spawn(), spawnDescribed() and resume() called outside a running loop schedule one run() on a
 // microtask. Inside a running loop they only queue, and the running loop takes the process. A call from
@@ -570,6 +611,15 @@ let activeSignals = null;
 // The id of the last unlink of a process on another slot (see the header).
 let lastUnlinkId = 0;
 
+// The asks that have no answer yet, as a map from the id of each to the function that takes the answer, as a
+// function that gives its term or throws its error. For Scheduler.ask() it's the wake() of the wait (see
+// awaitSettled()), for Scheduler.askForMessage() it puts the message in the mailbox, and for
+// Scheduler.suspendRemote() it settles the suspend first.
+const pendingAsks = new Map();
+
+// The id of the last ask. Never starts over, so an answer from before a reset() matches no later ask.
+let lastAskId = 0;
+
 // A callEntry() is in progress.
 let calling = false;
 
@@ -713,10 +763,10 @@ function crashStacktrace(error) {
     : Type.list();
 }
 
-// Takes a process out of the ones that suspend the target. When it was the last one, the target goes
-// on.
-function dropSuspender(target, process) {
-  target.suspendedBy.delete(process);
+// Takes the process with the number out of the ones that suspend the target. When it was the last one, the
+// target goes on.
+function dropSuspender(target, number) {
+  target.suspendedBy.delete(number);
 
   if (target.suspendedBy.size > 0) {
     return;
@@ -742,6 +792,55 @@ function dropTimers(process) {
     }
 
     process.timers = null;
+  }
+}
+
+// Notes that the process with the number suspends the target.
+function addSuspender(target, number) {
+  if (target.suspendedBy === null) {
+    target.suspendedBy = new Set();
+    pauseTimers(target);
+  }
+
+  target.suspendedBy.add(number);
+}
+
+// Counts one more suspend by the process of the one with the number.
+function countSuspend(process, number, isConfirmed) {
+  process.suspending ??= new Map();
+  const entry = process.suspending.get(number);
+
+  if (entry === undefined) {
+    process.suspending.set(number, {
+      count: 1,
+      isConfirmed: isConfirmed,
+      lastAskId: null,
+    });
+  } else {
+    ++entry.count;
+  }
+}
+
+// Takes one suspend by the process of the one with the number away. Returns whether it was the last one.
+function uncountSuspend(process, number) {
+  const entry = process.suspending.get(number);
+  --entry.count;
+
+  if (entry.count > 0) {
+    return false;
+  }
+
+  process.suspending.delete(number);
+
+  return true;
+}
+
+// Throws when the process has ended, since nothing would ever take a suspend of it away.
+function assertCanSuspend(process) {
+  if (process.exitReason !== null) {
+    throw new HologramInterpreterError(
+      "can't suspend from or on a process that has ended",
+    );
   }
 }
 
@@ -782,11 +881,11 @@ function assertCanMonitor(process) {
 }
 
 // Ends a process that isn't switched in, with the reason term it ended for, drops everything that holds the
-// process, and adds to the given list what tells the timers on other slots, then the messages to the heirs
-// of its ETS tables, then the exit signals to the processes it was linked to, then the DOWN signals of the
-// monitors on it, then what takes its own monitors on other slots away. Runs no code of the app and delivers
-// none of these itself, so nothing sees the process half closed. Each later place that holds a process drops
-// it here too.
+// process, and adds to the given list what tells its suspenders and the timers on other slots, then the
+// messages to the heirs of its ETS tables, then the exit signals to the processes it was linked to, then the
+// DOWN signals of the monitors on it, then what takes its own monitors and suspends on other slots away. Runs
+// no code of the app and delivers none of these itself, so nothing sees the process half closed. Each later
+// place that holds a process drops it here too.
 function closeProcess(process, status, reason, signals) {
   process.status = status;
   process.exitReason = reason;
@@ -797,11 +896,25 @@ function closeProcess(process, status, reason, signals) {
 
   dropTimers(process);
 
+  const homeSlot = slotOfProcess(process);
+
+  if (process.suspendedBy !== null) {
+    for (const number of process.suspendedBy) {
+      if (ProcessNumber.homeSlot(number) === homeSlot) {
+        findProcess(number).suspending.delete(process.id);
+      } else {
+        signals.push({from: process.id, kind: "remoteSuspendEnd", number});
+      }
+    }
+
+    process.suspendedBy = null;
+  }
+
   if (process.remoteTimers !== null) {
     signals.push({
       kind: "timers",
       timers: process.remoteTimers,
-      fromSlot: slotOfProcess(process),
+      fromSlot: homeSlot,
     });
 
     process.remoteTimers = null;
@@ -819,6 +932,7 @@ function closeProcess(process, status, reason, signals) {
   process.onDroppedMessage = null;
   process.mailbox = null;
   processTable.delete(process.id);
+  ERTS.threads?.processStatus.noteEnd(process.id);
   releaseHeldBy(process.pid, signals);
 
   if (process.aliases !== null) {
@@ -831,7 +945,6 @@ function closeProcess(process, status, reason, signals) {
 
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
-    const homeSlot = slotOfProcess(process);
 
     for (const {pid, unlinkId} of process.links.values()) {
       if (slotOfPid(pid, homeSlot) !== homeSlot) {
@@ -912,19 +1025,15 @@ function closeProcess(process, status, reason, signals) {
   }
 
   if (process.suspending !== null) {
-    for (const target of process.suspending.keys()) {
-      dropSuspender(target, process);
+    for (const number of process.suspending.keys()) {
+      if (ProcessNumber.homeSlot(number) === homeSlot) {
+        dropSuspender(findProcess(number), process.id);
+      } else {
+        signals.push({from: process.id, kind: "remoteResume", number});
+      }
     }
 
     process.suspending = null;
-  }
-
-  if (process.suspendedBy !== null) {
-    for (const suspender of process.suspendedBy) {
-      suspender.suspending.delete(process);
-    }
-
-    process.suspendedBy = null;
   }
 
   process.onEnd?.({
@@ -940,11 +1049,12 @@ function closeProcess(process, status, reason, signals) {
 // exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry as entry instead
 // of isPriority. The message to the heir of an ETS table is of kind "transfer" and has the term and wrap of
 // Scheduler.sendAnywayFor() instead of reason and isPriority. The ones for another slot have no process:
-// "remoteLink", "remoteExit", "remoteDown" and "remoteDemonitor" have the params of the RemoteProcesses
-// function that sends them, and "timers" has the remoteTimers of a process that ended, and its slot as
-// fromSlot. Returns the reason the running process has to end with, or null when it goes on. It's the caller
-// that has to end it, since its code is still running. Called by code that a delivery runs, it only adds the
-// signals to the list of that delivery and returns null, and the outer call returns the reason.
+// "remoteLink", "remoteExit", "remoteDown", "remoteDemonitor", "remoteResume" and "remoteSuspendEnd" have the
+// params of the RemoteProcesses function that sends them, and "timers" has the remoteTimers of a process that
+// ended, and its slot as fromSlot. Returns the reason the running process has to end with, or null when it
+// goes on. It's the caller that has to end it, since its code is still running. Called by code that a delivery
+// runs, it only adds the signals to the list of that delivery and returns null, and the outer call returns the
+// reason.
 // runningProcess is null when no process's code runs, like when the signals come from another slot. The root
 // process only logs its own then.
 function deliverExitSignals(
@@ -1017,6 +1127,14 @@ function deliverSignal(signal, runningProcess, signals) {
 
     case "remoteLink":
       ERTS.threads.remoteProcesses.sendLinkExit(signal);
+      return null;
+
+    case "remoteResume":
+      ERTS.threads.remoteProcesses.resume(signal);
+      return null;
+
+    case "remoteSuspendEnd":
+      ERTS.threads.remoteProcesses.sendSuspendEnd(signal);
       return null;
 
     case "timers":
@@ -1153,6 +1271,7 @@ function createProcess(
   process.groupLeader = groupLeader;
   process.origin = origin;
   processTable.set(number, process);
+  ERTS.threads?.processStatus.noteStart(number);
   process.stack.push(exitBlock);
 
   return process;
@@ -1240,6 +1359,15 @@ function findProcess(number) {
   const root = getRootProcess();
 
   return number === root.id ? root : null;
+}
+
+// Whether an answer, given as in Scheduler.handleAnswer(), is true. An error counts as false.
+function isTrueAnswer(takeTerm) {
+  try {
+    return Type.isTrue(takeTerm());
+  } catch {
+    return false;
+  }
 }
 
 // Whether the exit signal that the end of the process with the PID sends through its link to the given
@@ -1508,12 +1636,16 @@ function formatCrash(error) {
   }
 }
 
-// The awaitPromise() and awaitTerm() of the scheduler. subscribe() is called with wake(), and makes the
-// promise call it once with a function that gives the term, or throws. That function is called when the
-// process runs again, so its errors are thrown to the continuations.
-function awaitSettled(next, subscribe) {
+// The awaitPromise(), awaitTerm() and ask() of the scheduler. subscribe() is called with wake(), and makes the
+// promise or the answer call it once with a function that gives the term, or throws. That function is called
+// when the process runs again, so its errors are thrown to the continuations. The action is what the error
+// for code that can't wait names.
+function awaitSettled(next, action, subscribe) {
   if (!canPause()) {
-    raiseCantPause("wait for a promise");
+    // So that a continuation that catches the error has its label, and a frame marker pops its frame. There
+    // is no stack when no block runs.
+    state.stack?.push(next);
+    raiseCantPause(action);
   }
 
   const process = state.process;
@@ -1619,6 +1751,14 @@ function callNoParensRemote(stack) {
   stack.push(tagNoParensResult);
 
   return Scheduler.apply(module, name, Type.list());
+}
+
+// Asks what a port's RemoteAsk says, and ends the port's block with the result that the answer gives.
+function enterRemoteAsk(stack, {slot, op, args, finish}) {
+  const next =
+    finish === null ? stack.pop() : () => finishPlainCall(finish(state.x[0]));
+
+  return Scheduler.ask(slot, op, args, next);
 }
 
 // Makes the call a port waits for, and goes on in finishWaitingCall() with its result, or in
@@ -1911,14 +2051,35 @@ function ownSlot() {
   return ERTS.threads?.actingSlot ?? 0;
 }
 
+// Asks the slot for the acting one to run the handler of the op with the args. take() gets the answer (see
+// pendingAsks). Returns the id of the ask. Raises, with nothing posted, when an arg can't be written.
+function postAsk(slot, op, args, take) {
+  const id = ++lastAskId;
+
+  ERTS.threads.remoteProcesses.ask(
+    slot,
+    {id: id, op: op, args: args},
+    ownSlot(),
+  );
+
+  pendingAsks.set(id, take);
+
+  return id;
+}
+
 // The number that the PID is made from (see erts/process_number.mjs), or null when it belongs to another
-// node or creation, or its id is one that no process here gets.
+// node or creation, or no process here gets its id or serial. A number past the safe integers would be
+// rounded to the one of another process.
 function processNumber(pid) {
   const [id, serial] = pid.segments;
 
-  return Scheduler.isLocalPid(pid) && id < ProcessNumber.ID_LIMIT
-    ? serial * ProcessNumber.ID_LIMIT + id
-    : null;
+  if (!Scheduler.isLocalPid(pid) || id >= ProcessNumber.ID_LIMIT) {
+    return null;
+  }
+
+  const number = serial * ProcessNumber.ID_LIMIT + id;
+
+  return Number.isSafeInteger(number) ? number : null;
 }
 
 // The reason the BEAM gives for a throw nobody caught.
@@ -2434,6 +2595,24 @@ function setMonitor(
   return entry;
 }
 
+// Puts the process's own side of a link to the one with the PID, which lives on another slot, in place. Returns
+// whether the other slot has to hear of it, false when the two are linked already, so only the priority option
+// can change.
+function setRemoteLink(process, pid, isPriority) {
+  assertCanLink(process);
+
+  const previous = process.links?.get(Type.encodeMapKey(pid));
+
+  setLink(
+    process,
+    pid,
+    isPriority,
+    previous?.unlinkId ?? previous?.relinkedId ?? null,
+  );
+
+  return previous?.unlinkId !== null;
+}
+
 // Starts the server that has the name (a string) in ON_DEMAND_SERVERS, registered from the start, so
 // what's sent to it before it runs waits in its mailbox. Its trap_exit flag is set from the start too, so
 // that goes for exit signals as well. Returns its process, or null when there's no such server or the
@@ -2631,6 +2810,37 @@ export default class Scheduler {
     WARN_ONCE_FRAME,
   );
 
+  // Makes the side of a link that the process with the PID has, for the one with the PID fromPid, which has made
+  // the link on another slot. Returns false, with nothing done, when the process has ended.
+  static acceptLink(pid, fromPid) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return false;
+    }
+
+    // An entry that waits for the answer to an unlink stays too, see the header.
+    if (!process.links?.has(Type.encodeMapKey(fromPid))) {
+      setLink(process, fromPid, false);
+    }
+
+    return true;
+  }
+
+  // Has the process with the PID suspended by the one with the PID fromPid, which lives on another slot. Returns
+  // false, with nothing done, when the process has ended.
+  static acceptSuspend(pid, fromPid) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return false;
+    }
+
+    addSuspender(process, processNumber(fromPid));
+
+    return true;
+  }
+
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
   // whether it was made with the priority option. Throws when the process has ended, since nothing
   // would ever take that alias away.
@@ -2710,13 +2920,101 @@ export default class Scheduler {
     );
   }
 
+  // For blocks: asks another slot to run the handler of the op (see RemoteProcesses.askHandlers) with the args,
+  // an array of terms, and makes the running process wait for the answer, with next as the block (or label) to
+  // run with the answer's term in x[0]. An Erlang error that the handler throws is thrown to the
+  // continuations on the stack, and so is the error when an arg can't be written. Any other error fails the
+  // process. The block returns what this returns. The caller checks that the slot can have a process (see
+  // Threads.canHaveProcess()). Raises in the root process and in a call from JS, which can't wait.
+  static ask(slot, op, args, next) {
+    return awaitSettled(
+      next,
+      "wait for an answer from another thread",
+      (wake) => postAsk(slot, op, args, wake),
+    );
+  }
+
+  // Asks another slot like ask(), but doesn't wait, so it also works in code that can't. The current process
+  // gets the message {tag, ref, result} once the answer is there, after what the slot has sent it before. The
+  // ref can be any term, since it stays in this thread. The result is the answer's term, or false when the
+  // handler threw, since the process may wait for the message with no timeout. Nothing is sent when the process
+  // has ended by then.
+  static askForMessage(slot, op, args, tag, ref) {
+    const process = Scheduler.current();
+
+    postAsk(slot, op, args, (takeTerm) => {
+      if (!Scheduler.isLive(process)) {
+        return;
+      }
+
+      let result;
+
+      try {
+        result = takeTerm();
+      } catch {
+        result = Type.boolean(false);
+      }
+
+      deliver(process, Type.tuple([tag, ref, result]));
+    });
+  }
+
+  // Makes the entry block of a port that can ask another slot (see 12 in the header). In code that can't
+  // pause the port is given false, so it doesn't ask. It runs with a frame of its own, like in any plain
+  // call, and the given one is on the call stack while the process waits for the answer.
+  static askingPortEntry(frame, port, arity) {
+    return (stack) => {
+      const result = port(...state.x.slice(0, arity), canPause());
+
+      return result instanceof RemoteAsk
+        ? Scheduler.tracedEntry(frame, () => enterRemoteAsk(stack, result))(
+            stack,
+          )
+        : finishPlainCall(result);
+    };
+  }
+
+  // For ports that can ask another slot: links the process, which has to be the running one, to the one with
+  // the PID like linkPid(), but returns what the port returns to wait until the other slot has made its side.
+  // The port's result is then true, or what raiseNoproc() throws when that process has ended, with the link
+  // gone. Returns null, with nothing changed, when there's nothing to wait for: the process with the PID
+  // lives on the same slot or can't exist, or the two are linked already.
+  static askToLink(process, pid, isPriority, raiseNoproc) {
+    const homeSlot = Scheduler.remoteSlotOf(pid);
+    const key = Type.encodeMapKey(pid);
+
+    if (
+      homeSlot === null ||
+      !ERTS.threads.canHaveProcess(homeSlot) ||
+      process.links?.get(key)?.unlinkId === null
+    ) {
+      return null;
+    }
+
+    setRemoteLink(process, pid, isPriority);
+
+    return Scheduler.remoteAsk(
+      homeSlot,
+      "link",
+      [pid, process.pid],
+      (isLinked) => {
+        if (Type.isFalse(isLinked)) {
+          process.links.delete(key);
+          raiseNoproc();
+        }
+
+        return isLinked;
+      },
+    );
+  }
+
   // For blocks: makes the running process wait for the native JS promise, with next as the block (or
   // label) to run with the boxed value in x[0] once it resolves. When it's rejected, the reason is
   // thrown to the continuations on the stack, as the error JsError.wrap() gives for it. So is what the
   // app's JS throws in the promise's own then() or while the value is boxed. The block returns what
   // this returns. Raises in the root process and in a call from JS, which can't wait.
   static awaitPromise(promise, next) {
-    return awaitSettled(next, (wake) =>
+    return awaitSettled(next, "wait for a promise", (wake) =>
       runAppJs(() =>
         promise.then(
           (value) => wake(() => runAppJs(() => JsInterop.box(value))),
@@ -2732,7 +3030,7 @@ export default class Scheduler {
   // For blocks: awaitPromise() for a promise of the runtime's own that gives a term, which goes to x[0]
   // as it is. What it's rejected with is thrown as it is too.
   static awaitTerm(promise, next) {
-    return awaitSettled(next, (wake) =>
+    return awaitSettled(next, "wait for a promise", (wake) =>
       promise.then(
         (term) => wake(() => term),
         (error) =>
@@ -2904,6 +3202,11 @@ export default class Scheduler {
     return timeLeft;
   }
 
+  // For ports: whether the running code can wait, so whether a receive of its caller can.
+  static canWait() {
+    return canPause();
+  }
+
   // The number of functions on the live process's stack that can handle the errors of the function they
   // called. The runtime's own one isn't counted. The BEAM counts the active catches instead, so this
   // misses a try of the running function itself, which isn't on the stack, and counts a function with
@@ -3047,15 +3350,11 @@ export default class Scheduler {
   // Like in sendToAlias(), the process's own slot looks the alias up. Throws like exitSignal().
   static exitAlias(ref, reason, isPriority) {
     const {id, pid} = Scheduler.current();
-    const slot = ownSlot();
+    const homeSlot = Scheduler.remoteSlotOfReference(ref);
 
-    if (ERTS.threads !== null && NodeTable.isLocal(ref.node, ref.creation)) {
-      const homeSlot = ERTS.referenceSlot(ref);
-
-      if (homeSlot !== slot) {
-        sendRemoteExit({from: id, ref, reason, isPriority, slot: homeSlot});
-        return;
-      }
+    if (homeSlot !== null) {
+      sendRemoteExit({from: id, ref, reason, isPriority, slot: homeSlot});
+      return;
     }
 
     const alias = Scheduler.lookupAlias(ref);
@@ -3080,9 +3379,15 @@ export default class Scheduler {
     const homeSlot = slotOfPid(pid, slot);
 
     if (homeSlot !== slot) {
+      const number = processNumber(pid);
+
+      if (isAtomNamed(reason, "kill")) {
+        ERTS.threads.processStatus.noteKill(number);
+      }
+
       sendRemoteExit({
         from: current.id,
-        number: processNumber(pid),
+        number,
         reason,
         signalKind: kind,
         slot: homeSlot,
@@ -3129,8 +3434,18 @@ export default class Scheduler {
       : null;
   }
 
-  // The handle functions of links, monitors and exit signals do what a process on another slot asks for, over the
-  // channel. number is the one of the process that they act on, and from is the number of the other one.
+  // Ends the wait of the ask with the id, or sends its message. takeTerm() returns the answer's term or throws
+  // its error. A process that waits calls it once it runs. Does nothing when the process has ended or reset()
+  // dropped the ask.
+  static handleAnswer(id, takeTerm) {
+    const take = pendingAsks.get(id);
+
+    pendingAsks.delete(id);
+    take?.(takeTerm);
+  }
+
+  // The handle functions of links, monitors, exit signals and suspends do what a process on another slot asks
+  // for, over the channel. number is the one of the process that they act on, and from is the number of the other one.
 
   // Delivers an exit signal of kind "exit" or "signal" (see exitSignal()) to the process with the number.
   static handleExit(number, from, reason, kind) {
@@ -3189,23 +3504,14 @@ export default class Scheduler {
 
   // Makes this side of a link. Answers with an exit signal when the process has ended.
   static handleLink(number, from) {
-    const process = Scheduler.lookup(Scheduler.pidFor(number));
-
-    if (process === null) {
+    if (
+      !Scheduler.acceptLink(Scheduler.pidFor(number), Scheduler.pidFor(from))
+    ) {
       ERTS.threads.remoteProcesses.sendLinkExit({
         from: number,
         reason: Type.atom("noproc"),
         number: from,
       });
-
-      return;
-    }
-
-    const fromPid = Scheduler.pidFor(from);
-
-    // An entry that waits for the answer to an unlink stays too, see the header.
-    if (!process.links?.has(Type.encodeMapKey(fromPid))) {
-      setLink(process, fromPid, false);
     }
   }
 
@@ -3285,6 +3591,21 @@ export default class Scheduler {
 
     process.monitoredBy ??= new Map();
     process.monitoredBy.set(key, {key, owner: null, ownerNumber: from});
+  }
+
+  // Takes the suspends by the process from of the one with the number away. Does nothing when there are none.
+  static handleResume(number, from) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+
+    if (process?.suspendedBy?.has(from)) {
+      dropSuspender(process, from);
+    }
+  }
+
+  // Forgets the suspends by the process with the number of the process from, which has ended.
+  static handleSuspendEnd(number, from) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+    process?.suspending?.delete(from);
   }
 
   // Does to the timers with the given keys what happened to the process on another slot that they send to:
@@ -3382,6 +3703,12 @@ export default class Scheduler {
     return running || calling;
   }
 
+  // Whether the process with the PID, for which remoteSlotOf() gives a slot, is alive, as far as this thread
+  // knows without asking that slot (see erts/process_status.mjs).
+  static isKnownAlive(pid) {
+    return ERTS.threads.processStatus.isAlive(processNumber(pid));
+  }
+
   // Whether the PID is of this page load, so of a process that lives, ended or never existed here.
   static isLocalPid(pid) {
     return NodeTable.isLocal(pid.node, pid.segments[2]);
@@ -3395,7 +3722,7 @@ export default class Scheduler {
 
   // Whether the process suspends the target.
   static isSuspending(process, target) {
-    return process.suspending !== null && process.suspending.has(target);
+    return process.suspending !== null && process.suspending.has(target.id);
   }
 
   // Links process1, the one that makes the link, to process2, both live and on one slot. isPriority is the
@@ -3419,8 +3746,9 @@ export default class Scheduler {
 
   // Links the live process, which makes the link, to the one with the PID, on whichever slot that lives.
   // isPriority is as in link(). Returns false when there is no such process. For one on another slot that isn't
-  // known here, and returns true: an exit signal with the reason noproc comes when it has ended. While an exit
-  // signal of the two's last link waits in the list, they still count as linked, and nothing changes.
+  // known here, and returns true: an exit signal with the reason noproc comes when it has ended (see
+  // askToLink() for a process that can wait to hear of it). While an exit signal of the two's last link waits
+  // in the list, they still count as linked, and nothing changes.
   static linkPid(process, pid, isPriority = false) {
     const slot = slotOfProcess(process);
     const homeSlot = slotOfPid(pid, slot);
@@ -3441,18 +3769,7 @@ export default class Scheduler {
       return false;
     }
 
-    assertCanLink(process);
-
-    const previous = process.links?.get(Type.encodeMapKey(pid));
-
-    setLink(
-      process,
-      pid,
-      isPriority,
-      previous?.unlinkId ?? previous?.relinkedId ?? null,
-    );
-
-    if (previous?.unlinkId !== null) {
+    if (setRemoteLink(process, pid, isPriority)) {
       ERTS.threads.remoteProcesses.link(processNumber(pid), process.id);
     }
 
@@ -3705,6 +4022,36 @@ export default class Scheduler {
     process.mailbox.remove();
   }
 
+  // For ports that can ask another slot: what one returns to have its entry block do it. The args are those of
+  // RemoteAsk. It's here since the code of the ports can't import the class.
+  static remoteAsk(slot, op, args, finish = null) {
+    return new RemoteAsk(slot, op, args, finish);
+  }
+
+  // The slot that the process with the PID lives on, when that isn't the one the running code acts for. Null
+  // when it is, and for a PID that is no process's here, so lookup() tells all there is to know then.
+  // For a slot that isn't null, lookup() can't: it finds the processes of every slot that this thread stands
+  // in for, also while a signal to one is still on its way.
+  static remoteSlotOf(pid) {
+    const slot = ownSlot();
+    const pidSlot = slotOfPid(pid, slot);
+
+    return pidSlot === slot ? null : pidSlot;
+  }
+
+  // The slot that made the reference, when that isn't the one the running code acts for. That slot has the alias
+  // or the message timer of the reference, if there is one. Null when it's the acting one, and for a
+  // reference that wasn't made here.
+  static remoteSlotOfReference(ref) {
+    if (ERTS.threads === null || !NodeTable.isLocal(ref.node, ref.creation)) {
+      return null;
+    }
+
+    const slot = ERTS.referenceSlot(ref);
+
+    return slot === ownSlot() ? null : slot;
+  }
+
   // The entry block of String.replace/3: with a function as the replacement, goes on in the compiled
   // String.replace/4, which calls it as a block, so it can wait for a message. With any other
   // replacement, and in code that can't pause, it calls the port. Like the port, it leaves no frame of
@@ -3728,6 +4075,33 @@ export default class Scheduler {
     return (
       entry ??
       finishPlainCall(Elixir_String["replace/3"](subject, pattern, replacement))
+    );
+  }
+
+  // Has another slot, which can have a process, do what the op names (see RemoteProcesses.requestHandlers), and
+  // send the current process a message with the reference and the result. The caller waits for the message in
+  // a receive. In code that can't wait, this raises what the receive would, with nothing done yet.
+  static request(slot, op, ref, args) {
+    if (!canPause()) {
+      raiseCantPause("wait for a message");
+    }
+
+    ERTS.threads.remoteProcesses.request(
+      slot,
+      {args: args, from: Scheduler.current().id, op: op, ref: ref},
+      ownSlot(),
+    );
+  }
+
+  // Has another slot, which can have a process, cancel or read its message timer with the given reference, and
+  // send the result to the current process as the message that erlang:cancel_timer/2 or erlang:read_timer/2
+  // gives with {async, true}. With hasInfo false it sends nothing.
+  static requestTimer(slot, ref, isCancel, hasInfo) {
+    ERTS.threads.remoteProcesses.requestTimer(
+      slot,
+      ref,
+      {from: Scheduler.current().id, hasInfo: hasInfo, isCancel: isCancel},
+      ownSlot(),
     );
   }
 
@@ -3777,6 +4151,7 @@ export default class Scheduler {
     }
 
     messageTimers.clear();
+    pendingAsks.clear();
     processTable.clear();
     processNames.clear();
     hasDevices = false;
@@ -3846,7 +4221,7 @@ export default class Scheduler {
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
-  // wait for a message or a promise too, so neither wakes the process a second time. The timer of a
+  // wait for a message, a promise or an answer too, so none wakes the process a second time. The timer of a
   // receive with a timeout stays, since the receive isn't over.
   static resume(process, values = []) {
     if (process.status !== "waiting") {
@@ -3963,22 +4338,18 @@ export default class Scheduler {
   // process's own slot does all this, so for a process on another one the message is only sent there, and
   // raises when it can't be written.
   static sendToAlias(ref, message, isPriority = false) {
-    const slot = ownSlot();
+    const homeSlot = Scheduler.remoteSlotOfReference(ref);
 
-    if (ERTS.threads !== null && NodeTable.isLocal(ref.node, ref.creation)) {
-      const homeSlot = ERTS.referenceSlot(ref);
+    if (homeSlot !== null) {
+      ERTS.threads.remoteProcesses.sendToAlias(
+        homeSlot,
+        ref,
+        message,
+        isPriority,
+        ownSlot(),
+      );
 
-      if (homeSlot !== slot) {
-        ERTS.threads.remoteProcesses.sendToAlias(
-          homeSlot,
-          ref,
-          message,
-          isPriority,
-          slot,
-        );
-
-        return;
-      }
+      return;
     }
 
     Scheduler.deliverToAlias(ref, message, isPriority);
@@ -3988,6 +4359,49 @@ export default class Scheduler {
   // false when nobody has the name.
   static sendToName(name, message) {
     return sendToNameFrom(ownSlot(), name, message);
+  }
+
+  // Makes the PID the group leader of the process with the given one, which lives on this thread if it lives.
+  // Returns whether it does.
+  static setGroupLeader(pid, groupLeader) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return false;
+    }
+
+    process.groupLeader = groupLeader;
+
+    return true;
+  }
+
+  // Sets the flag of the process with the PID, which lives on this thread if it lives, and returns the old value.
+  // Returns badtype when it doesn't live, and badarg for a bad value or a flag other than save_calls, the only
+  // one that another process can set. These are the results of erts_internal:process_flag/3.
+  static setProcessFlag(pid, flag, value) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return Type.atom("badtype");
+    }
+
+    const isValid =
+      Type.isAtom(flag) &&
+      Type.atomToString(flag) === "save_calls" &&
+      Type.isInteger(value) &&
+      Type.integerToBigInt(value) >= 0n &&
+      Type.integerToBigInt(value) <= 10_000n;
+
+    if (!isValid) {
+      return Type.atom("badarg");
+    }
+
+    const oldValue = process.flags?.get("save_calls") ?? Type.integer(0);
+
+    process.flags ??= new Map();
+    process.flags.set("save_calls", value);
+
+    return oldValue;
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
@@ -4245,25 +4659,86 @@ export default class Scheduler {
     }
   }
 
-  // Makes the process suspend the target once more (see the header). The target has to be another
-  // process, which is up to the caller. Throws when one has ended, since nothing would ever take that
-  // suspend away.
+  // Makes the process suspend the target, which is on the same slot, once more (see the header). The target has
+  // to be another process, which is up to the caller. Throws when one has ended, since nothing would ever take
+  // that suspend away.
   static suspend(process, target) {
-    if (process.exitReason !== null || target.exitReason !== null) {
-      throw new HologramInterpreterError(
-        "can't suspend from or on a process that has ended",
-      );
+    assertCanSuspend(process);
+    assertCanSuspend(target);
+
+    countSuspend(process, target.id, true);
+    addSuspender(target, process.id);
+  }
+
+  // Makes the current process suspend the one with the PID, which lives on the given other slot, once more (see
+  // the header). The slot must be one that can have a process. The options are the ones of
+  // erlang:suspend_process/2, with the tag of the asynchronous option or null as replyTag. Returns what
+  // erts_internal:suspend_process/2 returns: a boolean, or the reference of the message {Ref, Result} that the
+  // caller has to wait for, whose result is true, or badarg when the process has ended. In code that can't wait
+  // it raises in place of such a reference, with nothing done.
+  static suspendRemote(slot, pid, {isAsync, isUnlessSuspending, replyTag}) {
+    const process = Scheduler.current();
+    assertCanSuspend(process);
+
+    const number = processNumber(pid);
+    const knownEntry = process.suspending?.get(number);
+    const isConfirmed = knownEntry?.isConfirmed ?? false;
+    const isSuspend = knownEntry === undefined || !isUnlessSuspending;
+    const isWaiting = isSuspend && !isAsync && !isConfirmed;
+
+    if (isWaiting && !canPause()) {
+      raiseCantPause("wait for a message");
     }
 
-    process.suspending ??= new Map();
-    process.suspending.set(target, (process.suspending.get(target) ?? 0) + 1);
+    const ref = isWaiting ? ERTS.uniqueReference() : null;
 
-    if (target.suspendedBy === null) {
-      target.suspendedBy = new Set();
-      pauseTimers(target);
+    // Sends the caller the message, if it's to get one. The tag can be any term, so it stays in this thread.
+    const reply = (isSuspended) => {
+      const success = Type.atom(isWaiting ? "true" : "suspended");
+      const tag = ref ?? replyTag;
+
+      if (tag !== null) {
+        deliver(
+          process,
+          Type.tuple([tag, isSuspended ? success : Type.atom("badarg")]),
+        );
+      }
+    };
+
+    if (isSuspend) {
+      countSuspend(process, number, false);
     }
 
-    target.suspendedBy.add(process);
+    if (isConfirmed) {
+      reply(true);
+    } else if (isSuspend || replyTag !== null) {
+      const entry = process.suspending.get(number);
+
+      const askId = postAsk(slot, "suspend", [pid, process.pid], (takeTerm) => {
+        if (!Scheduler.isLive(process)) {
+          return;
+        }
+
+        const isSuspended = isTrueAnswer(takeTerm);
+
+        // Not for an entry made since, which has an ask of its own.
+        if (process.suspending?.get(number) === entry) {
+          if (isSuspended) {
+            entry.isConfirmed = true;
+          } else if (entry.lastAskId === askId) {
+            process.suspending.delete(number);
+          } else if (isSuspend && entry.count > 1) {
+            --entry.count;
+          }
+        }
+
+        reply(isSuspended);
+      });
+
+      entry.lastAskId = askId;
+    }
+
+    return ref ?? Type.boolean(isSuspend);
   }
 
   // Takes the first message for which matches() is true out of the live process's mailbox, like a
@@ -4440,20 +4915,42 @@ export default class Scheduler {
     return true;
   }
 
-  // Takes away one of the process's suspends of the target, which goes on when no process suspends it
-  // any more. Returns whether there was one.
+  // Takes away one of the process's suspends of the target, which is on the same slot and goes on when no process
+  // suspends it any more. Returns whether there was one.
   static unsuspend(process, target) {
     if (!Scheduler.isSuspending(process, target)) {
       return false;
     }
 
-    const count = process.suspending.get(target);
+    if (uncountSuspend(process, target.id)) {
+      dropSuspender(target, process.id);
+    }
 
-    if (count > 1) {
-      process.suspending.set(target, count - 1);
-    } else {
-      process.suspending.delete(target);
-      dropSuspender(target, process);
+    return true;
+  }
+
+  // Takes away one of the live process's suspends of the one with the PID like unsuspend(), on whichever slot
+  // that lives.
+  static unsuspendPid(process, pid) {
+    const slot = slotOfProcess(process);
+
+    if (slotOfPid(pid, slot) === slot) {
+      const target = Scheduler.lookup(pid);
+
+      return target !== null && Scheduler.unsuspend(process, target);
+    }
+
+    const number = processNumber(pid);
+
+    if (!process.suspending?.has(number)) {
+      return false;
+    }
+
+    if (uncountSuspend(process, number)) {
+      ERTS.threads.remoteProcesses.resume({
+        from: process.id,
+        number: number,
+      });
     }
 
     return true;

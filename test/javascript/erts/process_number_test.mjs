@@ -83,6 +83,25 @@ describe("ProcessNumber", () => {
     });
   });
 
+  describe("index()", () => {
+    it("gives back the index that was encoded", () => {
+      for (const index of [0, 3, 2 ** 28 - 1, 2 ** 28, 2 ** 28 * 3 + 5]) {
+        for (const [spawnerSlot, homeSlot] of [
+          [0, 0],
+          [1, 2],
+          [255, 255],
+        ]) {
+          assert.strictEqual(
+            ProcessNumber.index(
+              ProcessNumber.encode(spawnerSlot, homeSlot, index),
+            ),
+            index,
+          );
+        }
+      }
+    });
+  });
+
   describe("next()", () => {
     it("counts from 3 for the processes the page spawns for itself", () => {
       assert.strictEqual(ProcessNumber.next(0, 0), 3);
@@ -148,6 +167,20 @@ describe("ProcessNumber", () => {
       assert.strictEqual(ProcessNumber.slotPair(0, 0), 0);
       assert.strictEqual(ProcessNumber.slotPair(1, 2), 0x201);
       assert.strictEqual(ProcessNumber.slotPair(255, 255), 0xffff);
+    });
+  });
+
+  describe("spawnCount()", () => {
+    it("counts the numbers given for the pair of slots", () => {
+      const pair = ProcessNumber.slotPair(1, 2);
+
+      assert.strictEqual(ProcessNumber.spawnCount(pair), 0);
+
+      ProcessNumber.next(1, 2);
+      ProcessNumber.next(1, 2);
+      ProcessNumber.next(2, 1);
+
+      assert.strictEqual(ProcessNumber.spawnCount(pair), 2);
     });
   });
 });

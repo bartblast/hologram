@@ -58,15 +58,17 @@ import Mailbox from "./mailbox.mjs";
 //   slot has {key, owner, ownerNumber}, with owner null. Null until the first one, and once it has ended.
 // - aliases: the set of the map keys of its aliases' references. The aliases themselves are the
 //   scheduler's entries. Null until the first one, and once it has ended.
-// - suspending: the processes it suspends, as a map from each Process to how many times it does. Each
-//   has this one in its suspendedBy too. Null until the first suspend, and once it has ended.
-// - suspendedBy: the set of the processes that suspend it, so it's suspended when this isn't null. Null
-//   when there are none, and once it has ended.
+// - suspending: the processes it suspends, as a map of {count, isConfirmed, lastAskId} entries by the process's
+//   number, with how many times it does, and whether the process is known to be suspended already, which for
+//   one on another slot takes an answer. lastAskId is the id of the last ask for it, or null when there was
+//   none. Null until the first suspend, and once it has ended.
+// - suspendedBy: the set of the numbers of the processes that suspend it, on any slot, so it's suspended when
+//   this isn't null. Null when there are none, and once it has ended.
 // - mailbox: the messages sent to it, with the cursor of its receive (erts/mailbox.mjs). Null once it
 //   has ended.
 // - waitingForMessage: whether it waits in a receive for a new message.
-// - awaiting: while it waits for a JS promise, an object made for that wait, which tells it from a later
-//   one. Null when it doesn't.
+// - awaiting: while it waits for a JS promise or for an answer from another slot, an object made for that
+//   wait, which tells it from a later one. Null when it doesn't.
 // - receiveTimer: the timer (erts/timer.mjs) of the receive it's in. Null when it's in no receive,
 //   and when the receive has no timeout or hasn't waited yet.
 // - timeoutNext: the block to run, or a label like in next, when the receive it waits in times out.

@@ -117,15 +117,24 @@ export class MissingFunction extends Error {
   }
 }
 
-// Defines the given [module, function, arity] ports of Erlang modules, which defineRuntimeGlobals()
-// puts there as plain functions, as ports that wait for a promise, like a bundle does.
-export function defineWaitingPorts(ports) {
+function definePorts(ports, define) {
   for (const [module, functionName, arity] of ports) {
     const port =
       globalThis[Interpreter.moduleJsName(module)][`${functionName}/${arity}`];
 
-    Interpreter.defineWaitingPort(module, functionName, arity, port);
+    define(module, functionName, arity, port);
   }
+}
+
+// Defines the given [module, function, arity] ports of Erlang modules, which defineRuntimeGlobals()
+// puts there as plain functions, as ports that can ask another slot, like a bundle does.
+export function defineAskingPorts(ports) {
+  definePorts(ports, Interpreter.defineAskingPort);
+}
+
+// Like defineAskingPorts(), for ports that wait for a promise.
+export function defineWaitingPorts(ports) {
+  definePorts(ports, Interpreter.defineWaitingPort);
 }
 
 // Puts a stub throwing MissingFunction in place of each [module, function, arity] import the client

@@ -202,8 +202,8 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     assert result["untilAfter"] >= -10
   end
 
-  # Each step waits until the change has arrived, as a change is only on its way when the call that made it
-  # returns.
+  # Each step waits until the change has arrived, as a change can still be on its way to the other worker when
+  # the call that made it returns.
   feature "the page and its workers share the env, the persistent terms and the atoms", %{
     session: session
   } do
@@ -286,6 +286,44 @@ defmodule HologramFeatureTests.WorkerPoolTest do
     assert result == %{
              "text" => build_argument_error_msg(1, "not a bitstring"),
              "type" => "ArgumentError"
+           }
+  end
+
+  # The worker tells of the failure before it answers the call, so the page has retired it by then.
+  feature "a worker that can't load a later script is retired before its next call is rejected",
+          %{
+            session: session
+          } do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      return (async () => {
+        const {ERTS, callInWorker, inspect, pool} = globalThis.__test__;
+        const id = pool.startWorker();
+
+        const multiply = () => callInWorker(id, "#{inspect(Page1)}", "multiply", 6, 7);
+        const readState = () => ERTS.threads.slotStates.get(id);
+
+        const product = inspect(await multiply());
+        const stateBefore = readState();
+
+        pool.addScript({digest: "missing-script", path: "/missing-script.js"}, false);
+
+        const [errorName, stateAfter] = await multiply().then(
+          () => [null, readState()],
+          (error) => [error.name, readState()],
+        );
+
+        return {errorName, product, stateAfter, stateBefore};
+      })();
+      """)
+
+    assert result == %{
+             "errorName" => "WorkerLostError",
+             "product" => "42",
+             "stateAfter" => "retired",
+             "stateBefore" => "ready"
            }
   end
 

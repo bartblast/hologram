@@ -5,6 +5,11 @@ defmodule HologramFeatureTests.Helpers do
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Commons.PLT
+  alias Hologram.Compiler.BodyAtoms
+  alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.SharedNames
+  alias Hologram.Compiler.JsCode
   alias Hologram.DB
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
@@ -1026,13 +1031,17 @@ defmodule HologramFeatureTests.Helpers do
     args = ~s'"#{function}",#{arity},'
 
     # What calls a define function of the runtime: its short name, or its full name in a hand port.
-    # A function that can pause has a define function of its own.
+    # A function that can pause has a define function of its own, and so has a hand port that can wait.
     short_names =
-      ~r/[{,]define(?:Erlang|Pausable)Function:([\w$]+)(?=[,}])/
+      ~r/[{,]define(?:(?:Erlang|Pausable)Function|(?:Asking|Waiting)Port):([\w$]+)(?=[,}])/
       |> Regex.scan(bundle, capture: :all_but_first)
       |> Enum.map(fn [short_name] -> "(?<![\\w$.])" <> Regex.escape(short_name) end)
 
-    callees = Enum.join(["\\.define(?:Erlang|Pausable)Function" | short_names], "|")
+    callees =
+      Enum.join(
+        ["\\.define(?:(?:Erlang|Pausable)Function|(?:Asking|Waiting)Port)" | short_names],
+        "|"
+      )
 
     # A module's code ends with its IIFE, as another module can use the same variable name.
     code_by_name =
@@ -1085,6 +1094,49 @@ defmodule HologramFeatureTests.Helpers do
     |> Enum.map(&Path.basename(&1, ".js"))
     |> Enum.map(&String.replace_prefix(&1, "chunk-", ""))
     |> Enum.sort()
+  end
+
+  @doc """
+  Returns a script that gives the code loader of its thread the compiled JavaScript of the given BEAM
+  file, which the loader then takes for any BEAM file that it has to compile.
+
+  The script registers itself like a chunk does, and the caller makes the page or its workers run it.
+  """
+  # TODO: remove it in #3297, which compiles the file on the client.
+  @spec compiled_module_script(binary) :: String.t()
+  def compiled_module_script(beam) do
+    beam_file = BeamFile.read(beam)
+
+    {js, names} =
+      beam_file
+      |> Bytecode.compile(Bytecode.families(),
+        drops_frames?: true,
+        pausable_mfas: MapSet.new(beam_file.functions, &{beam_file.module, &1.name, &1.arity}),
+        stacktraces?: Hologram.client_stacktraces?()
+      )
+      |> SharedNames.extract()
+
+    module_js = SharedNames.declarations_js(names) <> "\n" <> js
+
+    atoms_js =
+      module_js
+      |> BodyAtoms.list()
+      |> Enum.map_join(", ", &JsCode.encode_as_string/1)
+
+    """
+    globalThis.Hologram.pendingScripts.push({
+      digest: "compiled-module",
+      define: ({Bitstring, ERTS, Type, Utils}) => {
+        ERTS.codeLoader.compileModule = () => ({
+          onLoad: null,
+          define: (Interpreter) => {
+            Type.registerAtoms([#{atoms_js}]);
+            #{module_js}
+          },
+        });
+      },
+    });
+    """
   end
 
   def cookies(session) do

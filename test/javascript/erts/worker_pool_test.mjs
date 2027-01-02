@@ -130,8 +130,19 @@ describe("WorkerPool", () => {
 
     // What the worker does, called by the tests.
 
+    answer(id, answer) {
+      this.post(0, {type: "callAnswer", id: id, answer: answer});
+    }
+
+    // Fails to load a script. A ready worker tells it over its channel, so the page hears of it later.
     fail(digests = []) {
-      this.send({type: "failed", digests: digests, reason: "my_reason"});
+      const message = {type: "failed", digests: digests, reason: "my_reason"};
+
+      if (this.ports.size === 0) {
+        this.send(message);
+      } else {
+        this.post(0, message);
+      }
     }
 
     getReady() {
@@ -162,6 +173,9 @@ describe("WorkerPool", () => {
       await waitForEventLoop();
     }
   };
+
+  const waitUntilRetired = (slot) =>
+    waitUntil(() => Threads.slotStates.get(slot) === "retired");
 
   // Returns the bodies that the worker got from the peer slot, once there are that many.
   const receive = async (worker, count, peerSlot = 0) => {
@@ -215,9 +229,8 @@ describe("WorkerPool", () => {
 
   const call = (slot = 1) => WorkerPool.call(slot, module, fun, args);
 
-  const result = (id, term) => ({
+  const result = (term) => ({
     type: "result",
-    id: id,
     result: Serializer.serialize(term, "client"),
   });
 
@@ -412,7 +425,7 @@ describe("WorkerPool", () => {
         },
       ]);
 
-      worker.send(result(0, Type.tuple([a, b])));
+      worker.answer(0, result(Type.tuple([a, b])));
 
       assert.deepStrictEqual(await promise, Type.tuple([a, b]));
       assert.equal(WorkerPool.calls.size, 0);
@@ -422,9 +435,9 @@ describe("WorkerPool", () => {
       const workers = startReadyWorkers(2);
       const promises = [call(1), call(1), call(2)];
 
-      workers[1].send(result(2, Type.integer(2)));
-      workers[0].send(result(1, Type.integer(1)));
-      workers[0].send(result(0, Type.integer(0)));
+      workers[1].answer(2, result(Type.integer(2)));
+      workers[0].answer(1, result(Type.integer(1)));
+      workers[0].answer(0, result(Type.integer(0)));
 
       assert.deepStrictEqual(
         await Promise.all(promises),
@@ -454,9 +467,8 @@ describe("WorkerPool", () => {
         const [worker] = startReadyWorkers(1);
         const promise = call();
 
-        worker.send({
+        worker.answer(0, {
           type: "raised",
-          id: 0,
           error: Serializer.serialize(
             Type.tuple([Type.atom(kind), value]),
             "client",
@@ -475,9 +487,8 @@ describe("WorkerPool", () => {
       const [worker] = startReadyWorkers(1);
       const promise = call();
 
-      worker.send({
+      worker.answer(0, {
         type: "errored",
-        id: 0,
         name: "TypeError",
         message: "my_message",
       });
@@ -492,7 +503,7 @@ describe("WorkerPool", () => {
       const [worker] = startReadyWorkers(1);
       const promise = call();
 
-      worker.send({type: "result", id: 0, result: "["});
+      worker.answer(0, {type: "result", result: "["});
 
       assert.instanceOf(await rejection(promise), SyntaxError);
       assert.equal(WorkerPool.calls.size, 0);
@@ -526,13 +537,23 @@ describe("WorkerPool", () => {
 
     it("rejects when the worker answers that it takes no calls any more", async () => {
       const [worker] = startReadyWorkers(1);
-      worker.fail();
-
       const promise = call();
       assert.equal((await receiveWork(worker, 1))[0].type, "call");
-      worker.send({type: "lost", id: 0, reason: "my_reason"});
+      worker.answer(0, {type: "lost", reason: "my_reason"});
 
       await assertNeverRan(promise, "my_reason");
+    });
+
+    it("has retired a worker that failed by the time it rejects its lost call", async () => {
+      const [worker] = startReadyWorkers(1);
+      const promise = call();
+      const stateAtRejection = promise.catch(() => Threads.slotStates.get(1));
+
+      worker.fail();
+      worker.answer(0, {type: "lost", reason: "my_reason"});
+
+      assert.equal(await stateAtRejection, "retired");
+      assert.isFalse(WorkerPool.isAvailable());
     });
 
     it("rejects the calls to an adopted slot, made before and after", async () => {
@@ -554,7 +575,8 @@ describe("WorkerPool", () => {
       const promise = call(2);
 
       workers[0].fail();
-      workers[1].send(result(0, a));
+      await waitUntilRetired(1);
+      workers[1].answer(0, result(a));
 
       assert.deepStrictEqual(await promise, a);
     });
@@ -575,13 +597,15 @@ describe("WorkerPool", () => {
       assert.isTrue(WorkerPool.isAvailable());
     });
 
-    it("is true as long as one worker is left after a failure", () => {
+    it("is true as long as one worker is left after a failure", async () => {
       const workers = startReadyWorkers(2);
 
       workers[0].fail();
+      await waitUntilRetired(1);
       assert.isTrue(WorkerPool.isAvailable());
 
       workers[1].fail();
+      await waitUntilRetired(2);
       assert.isFalse(WorkerPool.isAvailable());
     });
 
@@ -791,8 +815,8 @@ describe("WorkerPool", () => {
       const promise = call();
       const hook = sinon.spy(Type, "newAtomHook");
 
-      worker.send({
-        ...result(0, a),
+      worker.answer(0, {
+        ...result(a),
         result: Serializer.serialize(a, "client").replace(
           /a(?=[^a]*$)/,
           "worker_pool_test_answer",
@@ -850,6 +874,7 @@ describe("WorkerPool", () => {
           threads: {
             clock: 0,
             entryCounts: new Map([[0, 2]]),
+            processStatus: {live: new Set(), spawnCounts: new Map()},
             slotStates: new Map(),
             spawnCounts: new Map(),
           },
@@ -1021,8 +1046,9 @@ describe("WorkerPool", () => {
       assert.isTrue(Scheduler.processTable.has(1));
     });
 
-    it("adopts the slot at once after a failure", () => {
+    it("adopts the slot at once after a failure", async () => {
       startReadyWorkers(1)[0].fail();
+      await waitUntilRetired(1);
       WorkerPool.startSlot(2);
 
       assert.lengthOf(created, 1);
@@ -1401,6 +1427,7 @@ describe("WorkerPool", () => {
 
       const [worker] = startReadyWorkers(1);
       worker.fail([scriptA.digest]);
+      await waitUntilRetired(1);
 
       assert.deepStrictEqual(slotStates(), {1: "retired"});
       assert.isFalse(worker.isTerminated);
@@ -1414,9 +1441,9 @@ describe("WorkerPool", () => {
       ]);
 
       worker.fail([scriptB.digest]);
+      await waitUntil(() => WorkerPool.failures.length === 2);
 
       assert.deepStrictEqual(slotStates(), {1: "retired"});
-      assert.lengthOf(WorkerPool.failures, 2);
     });
   });
 

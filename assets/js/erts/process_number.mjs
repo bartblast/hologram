@@ -45,6 +45,13 @@ export default class ProcessNumber {
     return ($.#serial(number) >>> 8) & 0xff;
   }
 
+  // The index that encode() was given for the number.
+  static index(number) {
+    const overflow = $.#serial(number) >>> 16;
+
+    return overflow * $.ID_LIMIT + (number % $.ID_LIMIT);
+  }
+
   // The number for a new process.
   static next(spawnerSlot, homeSlot) {
     const pair = $.slotPair(spawnerSlot, homeSlot);
@@ -66,6 +73,11 @@ export default class ProcessNumber {
   // The two slots as one number, the low 16 bits of the serial.
   static slotPair(spawnerSlot, homeSlot) {
     return (homeSlot << 8) | spawnerSlot;
+  }
+
+  // How many numbers next() has given for the pair of slots.
+  static spawnCount(pair) {
+    return ($.#nextIndexes.get(pair) ?? $.FIRST_SPAWNED) - $.FIRST_SPAWNED;
   }
 
   static spawnerSlot(number) {

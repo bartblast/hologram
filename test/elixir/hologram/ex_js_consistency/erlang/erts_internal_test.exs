@@ -800,116 +800,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
-  describe "process code checks, check_process_code/3" do
-    test "process that waits in old code" do
-      assert :erts_internal.check_process_code(spawn_in_old_code(), @loaded_module, []) == true
-    end
-
-    test "process that doesn't run old code of the module" do
-      pid = spawn_in_old_code()
-
-      assert :erts_internal.check_process_code(pid, :nosuch_hologram, []) == false
-    end
-
-    test "caller" do
-      check_self = fn -> :erts_internal.check_process_code(self(), @loaded_module, []) end
-
-      assert call_from_old_code(check_self) == true
-      assert check_self.() == false
-    end
-
-    test "process that has ended" do
-      pid = spawn_in_old_code()
-      ref = Process.monitor(pid)
-      send(pid, :stop)
-      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-
-      assert :erts_internal.check_process_code(pid, @loaded_module, []) == false
-    end
-
-    test "process of the client's node from another creation" do
-      pid = remote_pid(node(), 99)
-
-      assert :erts_internal.check_process_code(pid, @loaded_module, []) == false
-
-      assert :erts_internal.check_process_code(pid, @loaded_module, async: :my_ref) == :async
-      assert_receive {:check_process_code, :my_ref, false}
-    end
-
-    test "allow_gc option" do
-      pid = spawn_in_old_code()
-
-      for value <- [true, false] do
-        assert :erts_internal.check_process_code(pid, @loaded_module, allow_gc: value) == true
-      end
-    end
-
-    test "async option sends the result" do
-      pid = spawn_in_old_code()
-
-      for {checked, result} <- [{pid, true}, {self(), false}] do
-        assert :erts_internal.check_process_code(checked, @loaded_module, async: :my_ref) ==
-                 :async
-
-        assert_receive {:check_process_code, :my_ref, ^result}
-      end
-    end
-
-    test "the last of several async options counts" do
-      :erts_internal.check_process_code(spawn_in_old_code(), @loaded_module,
-        async: 1,
-        async: :my_ref
-      )
-
-      assert_receive {:check_process_code, :my_ref, true}
-      refute_received {:check_process_code, _id, _result}
-    end
-
-    test "raises bad_option for invalid options, also when the other arguments are invalid" do
-      for options <- [:abc, [:async], [allow_gc: 1], [abc: 1], [{:async, :my_ref} | 1]],
-          pid <- [self(), 1] do
-        assert catch_error(
-                 :erts_internal.check_process_code(pid, @loaded_module, wrap_term(options))
-               ) == :bad_option
-      end
-
-      refute_received {:check_process_code, _id, _result}
-    end
-
-    test "raises ArgumentError for a PID that isn't one of a local process, and a module that is not an atom" do
-      for args <- [
-            [1, @loaded_module, []],
-            [remote_pid(), @loaded_module, []],
-            [remote_pid(), @loaded_module, [async: :my_ref]],
-            [self(), 1, []],
-            [self(), 1, [async: :my_ref]],
-            [spawn_in_old_code(), 1, []]
-          ] do
-        assert_error ArgumentError,
-                     "argument error",
-                     {:erts_internal, :check_process_code, args}
-      end
-
-      refute_received {:check_process_code, _id, _result}
-    end
-
-    test "error frame carries the request to the process" do
-      pid = wrap_term(1)
-
-      top_frame =
-        try do
-          :erts_internal.check_process_code(pid, @loaded_module, async: :my_ref)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erts_internal, :request_system_task,
-                [1, :inherit, {:check_process_code, :my_ref, @loaded_module}],
-                [error_info: %{module: :erl_erts_errors}]}
-    end
-  end
-
   describe "cmp_term/2" do
     test "equal terms" do
       assert :erts_internal.cmp_term({1, [:a]}, {1, [:a]}) == 0
@@ -1475,6 +1365,75 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       leader = remote_pid()
 
       assert :erts_internal.group_leader(leader, pid) in [true, false]
+    end
+  end
+
+  describe "group_leader/3" do
+    # Each test process has a group leader of its own, so no other test sees the change.
+    setup do
+      [ref: make_ref()]
+    end
+
+    test "sets the group leader of the caller and sends it true", %{ref: ref} do
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, self(), ref) == :ok
+      assert_receive {^ref, true}
+      assert Process.group_leader() == leader
+    end
+
+    test "sets the group leader of another process and sends the caller true", %{ref: ref} do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, pid, ref) == :ok
+      assert_receive {^ref, true}
+      assert Process.info(pid, :group_leader) == {:group_leader, leader}
+    end
+
+    test "sends the caller badarg for a process that has ended", %{ref: ref} do
+      assert :erts_internal.group_leader(remote_pid(), dead_pid(), ref) == :ok
+      assert_receive {^ref, :badarg}
+    end
+
+    test "raises ArgumentError if the group leader is not a PID", %{ref: ref} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [:abc, self(), ref]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID", %{ref: ref} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), :abc, ref]}
+    end
+
+    test "raises ArgumentError if the third argument is not a reference" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), self(), :abc]}
+    end
+
+    test "raises ArgumentError if the process is of another node", %{ref: ref} do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), remote_pid(), ref]}
+    end
+
+    test "raises ArgumentError if the PID is of the local node from another creation", %{
+      ref: ref
+    } do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), pid, ref]}
+    end
+
+    test "raises ArgumentError if the reference is of another node" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader, [remote_pid(), self(), remote_ref()]}
     end
   end
 

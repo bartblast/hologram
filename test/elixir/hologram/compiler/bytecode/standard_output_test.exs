@@ -252,7 +252,110 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
     expected = [{:ok, {true, true, true}}, {:ok, {true, true, true}}]
 
     assert run_beam(binary, calls) == expected
-    assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
+
+    assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | otp_module_opts([:erlang])]) ==
+             expected
+  end
+
+  # The processes wait for messages, which only pausable code can do.
+  test "group_leader/2 with a bad process or group leader", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_bad_group_leader).
+    -export([bad/2, remote/0]).
+    bad(Leader, Who) -> group_leader(pid(Leader), pid(Who)).
+    remote() ->
+      Leader = group_leader(),
+      {group_leader(remote_pid(), remote_pid()), group_leader() =:= Leader,
+       group_leader(remote_pid(), self()), group_leader() =:= remote_pid(),
+       group_leader(Leader, self())}.
+    pid(self) -> self();
+    pid(live) -> spawn(fun() -> receive stop -> ok end end);
+    pid(dead) ->
+      {Pid, Ref} = spawn_monitor(fun() -> ok end),
+      receive {'DOWN', Ref, process, Pid, _} -> Pid end;
+    pid(other_creation) ->
+      Own = term_to_binary(self()),
+      Size = byte_size(Own) - 4,
+      <<Start:Size/binary, _:32>> = Own,
+      binary_to_term(<<Start/binary, 123456:32>>);
+    pid(remote) -> remote_pid();
+    pid(Term) -> Term.
+    remote_pid() -> binary_to_term(<<131,88,100,0,6,"a@host",5:32,0:32,7:32>>).
+    """
+
+    binary = compile_erlang(source)
+
+    calls = [
+      {:remote, []},
+      {:bad, [:self, :dead]},
+      {:bad, [:self, :other_creation]},
+      {:bad, [:self, :abc]},
+      {:bad, [:abc, :self]},
+      {:bad, [:abc, :live]},
+      {:bad, [:abc, :remote]},
+      {:bad, [:abc, 1]}
+    ]
+
+    errors = List.duplicate({:error, :error, :badarg}, 7)
+    expected = [{:ok, {true, true, true, true, true}} | errors]
+
+    assert run_beam(binary, calls) == expected
+
+    assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | otp_module_opts([:erlang])]) ==
+             expected
+  end
+
+  # The BEAM runs the same calls with all processes on its one node.
+  test "group_leader/2 for processes of another thread", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_other_thread_group_leader).
+    -export([close/0, dead/1, live/1]).
+    close() -> bytecode_runner_js:close_other_thread().
+    live(Runtime) ->
+      Child = spawn_reporter(Runtime),
+      Before = leader_of(Child) =:= group_leader(),
+      Set = group_leader(self(), Child),
+      After = leader_of(Child) =:= self(),
+      Child ! stop,
+      {Before, Set, After, no_messages()}.
+    dead(Runtime) ->
+      Child = spawn_reporter(Runtime),
+      Ref = monitor(process, Child),
+      Child ! stop,
+      receive {'DOWN', Ref, process, Child, normal} -> ok end,
+      Result = (catch group_leader(self(), Child)),
+      {element(1, Result), element(1, element(2, Result)), no_messages()}.
+    leader_of(Pid) ->
+      Pid ! {report, self()},
+      receive {leader, Pid, Leader} -> Leader end.
+    report() ->
+      receive
+        {report, From} -> From ! {leader, self(), group_leader()}, report();
+        stop -> ok
+      end.
+    spawn_reporter(Runtime) ->
+      case Runtime of
+        beam -> ok;
+        js -> bytecode_runner_js:pick_other_thread()
+      end,
+      spawn(fun() -> report() end).
+    no_messages() -> receive Message -> Message after 0 -> none end.
+    """
+
+    binary = compile_erlang(source)
+    opts = [pausable: :all, setup_js: other_thread_js()] ++ otp_module_opts([:erlang])
+
+    expected = [
+      {:ok, {true, true, true, :none}},
+      {:ok, {:EXIT, :badarg, :none}}
+    ]
+
+    assert run_beam(binary, [{:live, [:beam]}, {:dead, [:beam]}]) == expected
+
+    assert [live, dead, {:ok, :ok}] =
+             run_js(binary, [{:live, [:js]}, {:dead, [:js]}, {:close, []}], tmp_dir, opts)
+
+    assert [live, dead] == expected
   end
 
   # On the BEAM the text goes to the OS process's stderr, which a test can't capture.

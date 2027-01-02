@@ -738,8 +738,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_term, 1}, {:erlang, :_decode_external_term, 3}},
     {{:erlang, :binary_to_term, 2}, {:erlang, :_decode_external_term, 3}},
     {{:erlang, :binary_to_term, 2}, {:erlang, :_existing_atom, 1}},
-    {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
-    {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 4}},
+    {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 4}},
     {{:erlang, :crc32, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :crc32, 1}, {:zlib, :_crc32, 2}},
     {{:erlang, :crc32, 2}, {:erlang, :_uint32, 1}},
@@ -767,13 +767,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :fun_info, 2}, {:erlang, :_fun_identity, 1}},
     {{:erlang, :fun_info_mfa, 1}, {:erlang, :fun_info, 2}},
-    {{:erlang, :group_leader, 2}, {:erts_internal, :group_leader, 2}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
     {{:erlang, :iolist_to_iovec, 1}, {:erlang, :iolist_to_binary, 1}},
-    {{:erlang, :link, 1}, {:erlang, :_link, 2}},
-    {{:erlang, :link, 2}, {:erlang, :_link, 2}},
+    {{:erlang, :link, 1}, {:erlang, :_link, 3}},
+    {{:erlang, :link, 2}, {:erlang, :_link, 3}},
     {{:erlang, :list_to_atom, 1}, {:erlang, :_list_atom_text, 1}},
     {{:erlang, :list_to_binary, 1}, {:erlang, :_iolist_chunks, 2}},
     {{:erlang, :list_to_bitstring, 1}, {:erlang, :_iolist_chunks, 2}},
@@ -816,8 +815,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :port_info, 1}, {:erts_internal, :port_info, 1}},
     {{:erlang, :port_info, 2}, {:erts_internal, :port_info, 2}},
     {{:erlang, :process_flag, 2}, {:erlang, :_process_flag_value, 2}},
-    {{:erlang, :read_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
-    {{:erlang, :read_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :process_info, 2}, {:erlang, :_process_info, 3}},
+    {{:erlang, :read_timer, 1}, {:erlang, :_stop_or_read_timer, 4}},
+    {{:erlang, :read_timer, 2}, {:erlang, :_stop_or_read_timer, 4}},
     {{:erlang, :send, 2}, {:erlang, :_send, 3}},
     {{:erlang, :send, 3}, {:erlang, :_send, 3}},
     {{:erlang, :send_after, 3}, {:erlang, :_start_timer, 5}},
@@ -876,8 +876,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_beam_chunks, 1}},
     {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_has_valid_beam_tables, 1}},
     {{:erts_internal, :binary_to_integer, 2}, {:erts_internal, :_parse_integer, 2}},
-    {{:erts_internal, :check_process_code, 3}, {:erlang, :self, 0}},
-    {{:erts_internal, :check_process_code, 3}, {:erts_internal, :check_process_code, 1}},
     {{:erts_internal, :counters_add, 3}, {:atomics, :_get_atomic, 3}},
     {{:erts_internal, :counters_add, 3}, {:atomics, :_get_increment, 1}},
     {{:erts_internal, :counters_get, 2}, {:atomics, :_get_atomic, 3}},
@@ -887,6 +885,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_internal, :crasher, 6}, {:erlang, :exit, 1}},
     {{:erts_internal, :dist_spawn_request, 4}, {:erlang, :_monitor_options, 1}},
     {{:erts_internal, :group_leader, 2}, {:io, :put_chars, 2}},
+    {{:erts_internal, :group_leader, 3}, {:erts_internal, :group_leader, 2}},
     {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_chunks, 1}},
     {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_beam_module_name, 1}},
     {{:erts_internal, :prepare_loading, 2}, {:erts_internal, :_has_valid_beam_tables, 1}},
@@ -1195,6 +1194,22 @@ defmodule Hologram.Compiler.CallGraph do
     {:file, :altname, 1},
     {:file, :make_link, 2},
     {:file, :make_symlink, 2} | @file_system_mfas
+  ]
+
+  # Ported Erlang functions that ask another slot of the worker pool, when only that one can tell or do
+  # what's asked. A function that calls one can pause, like with the ones above. An answer of the slot's
+  # own needs no pause, also in code that can't wait. There a call that has to ask raises, or does what it
+  # can without an answer, like link/1,2 and is_process_alive/1. The compiler registers them with
+  # Interpreter.defineAskingPort(), whether the build has the pool or not.
+  @asking_ported_mfas [
+    {:erlang, :cancel_timer, 1},
+    {:erlang, :cancel_timer, 2},
+    {:erlang, :is_process_alive, 1},
+    {:erlang, :link, 1},
+    {:erlang, :link, 2},
+    {:erlang, :process_info, 2},
+    {:erlang, :read_timer, 1},
+    {:erlang, :read_timer, 2}
   ]
 
   # These functions are transpiled manually for at least one of the following reasons:
@@ -1837,6 +1852,14 @@ defmodule Hologram.Compiler.CallGraph do
     update_graph(pid, &Digraph.add_vertex(&1, vertex))
     call_graph
   end
+
+  @doc """
+  Returns the list of ported Erlang MFAs that can ask another slot of the worker pool. Each is a JS function
+  that returns a term, or what `Scheduler.remoteAsk()` gives when it has to ask (see
+  `Interpreter.defineAskingPort()`). Only code that can wait gets the latter.
+  """
+  @spec asking_ported_mfas :: [mfa]
+  def asking_ported_mfas, do: @asking_ported_mfas
 
   @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
@@ -3939,6 +3962,14 @@ defmodule Hologram.Compiler.CallGraph do
   def vertices(%{pid: pid}) do
     read_graph(pid, &Digraph.vertices/1)
   end
+
+  @doc """
+  Returns the list of ported MFAs that can wait, so have an entry block of their own: the ones that wait
+  for a promise (see `waiting_ported_mfas/0`) and the ones that ask another slot (see
+  `asking_ported_mfas/0`). Pausable code enters them like compiled functions that can pause.
+  """
+  @spec waitable_ported_mfas :: [mfa]
+  def waitable_ported_mfas, do: @waiting_ported_mfas ++ @asking_ported_mfas
 
   @doc """
   Returns the list of ported MFAs, Erlang and Elixir ones, that wait for a promise. Each is a JS

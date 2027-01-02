@@ -1697,6 +1697,76 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert assert_waits_like_beam(source, calls, tmp_dir, other_modules: [erlang]) ==
                List.duplicate({:error, :error, :badarg}, length(calls))
     end
+
+    # The BEAM runs the same calls with all processes on its one node.
+    test "of a process of another thread", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag3_other_thread, "bad/3, close/0, dead/1, live/1", """
+        bad(Runtime, Flag, Value) ->
+          Pid = spawn_waiting(Runtime, fun() -> ok end),
+          Result = failure(Pid, Flag, Value),
+          Pid ! go,
+          {Result, no_messages()}.
+        close() -> bytecode_runner_js:close_other_thread().
+        dead(Runtime) ->
+          Pid = spawn_waiting(Runtime, fun() -> ok end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          receive {'DOWN', Ref, process, Pid, normal} -> ok end,
+          {failure(Pid, save_calls, 1), no_messages()}.
+        live(Runtime) ->
+          Parent = self(),
+          Pid = spawn_waiting(Runtime, fun() -> Parent ! {old, process_flag(save_calls, 0)} end),
+          Olds = {process_flag(Pid, save_calls, 5), process_flag(Pid, save_calls, 6)},
+          Pid ! go,
+          {Olds, receive {old, Old} -> Old end, process_flag(save_calls, 0), no_messages()}.
+        failure(Pid, Flag, Value) ->
+          try process_flag(Pid, Flag, Value)
+          catch error:Reason:Stacktrace ->
+            [{_, _, _, Info} | _] = Stacktrace,
+            {Reason, proplists:get_value(error_info, Info)}
+          end.
+        no_messages() -> receive Message -> Message after 0 -> none end.
+        spawn_waiting(Runtime, Fun) ->
+          case Runtime of
+            beam -> ok;
+            js -> bytecode_runner_js:pick_other_thread()
+          end,
+          waiting(Fun).
+        """)
+
+      binary = compile_erlang(source)
+
+      calls_for = fn runtime ->
+        [
+          {:live, [runtime]},
+          {:dead, [runtime]},
+          {:bad, [runtime, :priority, :high]},
+          {:bad, [runtime, :save_calls, -1]}
+        ]
+      end
+
+      beam_results = run_beam(binary, calls_for.(:beam))
+
+      assert [
+               {:ok, {{0, 5}, 6, 0, :none}},
+               {:ok, {{:badarg, %{cause: :badtype}}, :none}},
+               {:ok, {{:badarg, _flag_info}, :none}},
+               {:ok, {{:badarg, _value_info}, :none}}
+             ] = beam_results
+
+      opts = [
+        pausable: :all,
+        other_modules: [object_code(:erlang), object_code(:proplists)],
+        setup_js: other_thread_js()
+      ]
+
+      thread_calls = calls_for.(:js)
+      js_calls = Enum.concat(thread_calls, close: [])
+      js_results = run_js(binary, js_calls, tmp_dir, opts)
+
+      assert js_results == Enum.concat(beam_results, ok: :ok)
+    end
   end
 
   describe "is_process_alive/1" do

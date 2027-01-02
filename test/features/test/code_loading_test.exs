@@ -2,11 +2,6 @@ defmodule HologramFeatureTests.CodeLoadingTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias Hologram.Assets.ChunkRegistry
-  alias Hologram.Compiler.BodyAtoms
-  alias Hologram.Compiler.Bytecode
-  alias Hologram.Compiler.Bytecode.BeamFile
-  alias Hologram.Compiler.Bytecode.SharedNames
-  alias Hologram.Compiler.JsCode
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias HologramFeatureTests.CodeLoading.Page1
   alias HologramFeatureTests.CodeLoading.Page2
@@ -40,37 +35,8 @@ defmodule HologramFeatureTests.CodeLoadingTest do
   # the code loader of the page is given the result, by a script that announces itself like a chunk.
   # TODO: remove it in #3297, which compiles the file on the client.
   defp provide_compiled_replacement(session) do
-    beam_file = BeamFile.read(Page1.compile_replacement())
-
-    {js, names} =
-      beam_file
-      |> Bytecode.compile(Bytecode.families(),
-        drops_frames?: true,
-        pausable_mfas: MapSet.new(beam_file.functions, &{beam_file.module, &1.name, &1.arity}),
-        stacktraces?: Hologram.client_stacktraces?()
-      )
-      |> SharedNames.extract()
-
-    module_js = SharedNames.declarations_js(names) <> "\n" <> js
-
-    atoms_js =
-      module_js
-      |> BodyAtoms.list()
-      |> Enum.map_join(", ", &JsCode.encode_as_string/1)
-
     script = """
-    globalThis.Hologram.pendingScripts.push({
-      digest: "compiled-replacement",
-      define: ({Bitstring, ERTS, Type, Utils}) => {
-        ERTS.codeLoader.compileModule = () => ({
-          onLoad: null,
-          define: (Interpreter) => {
-            Type.registerAtoms([#{atoms_js}]);
-            #{module_js}
-          },
-        });
-      },
-    });
+    #{compiled_module_script(Page1.compile_replacement())}
 
     document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));
     """

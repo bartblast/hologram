@@ -60,13 +60,22 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
-  test "waiting_port?/2" do
-    no_mfas = MapSet.new()
-    waiting_ports = MapSet.new([{:aaa, :bbb, 1}])
-    context = new(@beam_file, no_mfas, no_mfas, waiting_ports)
+  describe "waiting_port?/2" do
+    test "holds the functions of CallGraph.waitable_ported_mfas/0 by default", %{context: context} do
+      assert waiting_port?(context, {:erlang, :is_process_alive, 1})
+      assert waiting_port?(context, {:file, :read_file, 1})
+      refute waiting_port?(context, {:aaa, :bbb, 1})
+    end
 
-    assert waiting_port?(context, {:aaa, :bbb, 1})
-    refute waiting_port?(context, {:aaa, :bbb, 2})
+    test "holds only the given functions" do
+      no_mfas = MapSet.new()
+      waiting_ports = MapSet.new([{:aaa, :bbb, 1}])
+      context = new(@beam_file, no_mfas, no_mfas, waiting_ports)
+
+      assert waiting_port?(context, {:aaa, :bbb, 1})
+      refute waiting_port?(context, {:aaa, :bbb, 2})
+      refute waiting_port?(context, {:erlang, :is_process_alive, 1})
+    end
   end
 
   describe "for_function/2" do

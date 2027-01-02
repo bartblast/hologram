@@ -15,7 +15,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import * as Elixir_IO from "../../../assets/js/elixir/io.mjs";
-import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
@@ -171,13 +171,13 @@ describe("Elixir_IO", () => {
     });
 
     // Client-only: the compiled :io.put_chars/2 is replaced, since unit tests don't load it.
-    it("goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader", () => {
+    it("goes to :io.put_chars/2 once :erts_internal.group_leader/2 has set another group leader", () => {
       const putChars = sinon.stub();
 
       globalThis.Erlang_Io["put_chars/2"] = putChars;
 
       try {
-        Erlang["group_leader/2"](ERTS.INIT_PID, ERTS.INIT_PID);
+        Erlang_Erts_Internal["group_leader/2"](ERTS.INIT_PID, ERTS.INIT_PID);
         inspect(Type.integer(1));
       } finally {
         delete globalThis.Erlang_Io["put_chars/2"];

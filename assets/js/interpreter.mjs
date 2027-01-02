@@ -715,6 +715,26 @@ export default class Interpreter {
       : null;
   }
 
+  // Registers a port that can ask another slot: a JS function that takes terms and returns a term, or
+  // has a process wait for the answer of another slot. In code that can wait it's given true after its own
+  // args, and returns what Scheduler.remoteAsk() gives when it has to ask. So an answer of the slot's own needs
+  // no pause. In any other code, and when JS code calls it, it isn't given true. When it has to ask, it then
+  // calls raisePortCantWaitError(), or does what it can without an answer, like link/1,2 and
+  // is_process_alive/1.
+  static defineAskingPort(moduleExName, functionName, arity, port) {
+    const fun = Interpreter.defineErlangFunction(
+      moduleExName,
+      functionName,
+      arity,
+      port,
+    );
+
+    const frame = CallStack.newFrame(moduleExName, functionName, arity);
+    fun.entry = ERTS.scheduler.askingPortEntry(frame, fun, arity);
+
+    return fun;
+  }
+
   // Registers the function a compiled module's funs are made of, so a fun restored from its saved
   // form finds its code. The module and name are atom texts (JS strings), and totalArity counts the
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
@@ -1689,8 +1709,9 @@ export default class Interpreter {
     );
   }
 
-  // Raises for a call of a port that waits (see defineWaitingPort()) in code that can't wait. It names
-  // the port, since in a build without client stacktraces nothing else tells which call it was.
+  // Raises for a call of a port that waits (see defineWaitingPort()), or has to ask another slot (see
+  // defineAskingPort()), in code that can't wait. It names the port, since in a build without client
+  // stacktraces nothing else tells which call it was.
   static raisePortCantWaitError(moduleExName, functionName, arity) {
     const module = Interpreter.inspect(Type.atom(moduleExName));
     const name = Interpreter.inspectAtomAs("remote_call", functionName);

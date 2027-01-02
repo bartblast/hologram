@@ -132,6 +132,7 @@ describe("WorkerRuntime", () => {
     threads: {
       clock: 7,
       entryCounts: new Map([[0, 3]]),
+      processStatus: {live: new Set(), spawnCounts: new Map()},
       slotStates: new Map([[1, "ready"]]),
       spawnCounts: new Map(),
     },
@@ -218,12 +219,31 @@ describe("WorkerRuntime", () => {
     restoreSaved();
   });
 
+  // Records what the worker sends over its channels, which the tests don't connect.
+  const stubPost = () =>
+    sinon
+      .stub(Threads, "post")
+      .callsFake((_peerSlot, {type}) => events.push(`post ${type}`));
+
+  // For a failed start, which the worker tells without a channel.
   const assertFailed = (reason, digests) =>
     assert.deepStrictEqual(posted().at(-1), {
       type: "failed",
       digests: digests,
       reason: reason,
     });
+
+  // For a script that came after the start, which the worker tells over its channel to the page.
+  const assertLoadFailed = (reason, digests) => {
+    assert.deepStrictEqual(posted(), []);
+
+    sinon.assert.calledOnceWithExactly(
+      Threads.post,
+      0,
+      {type: "failed", digests: digests, reason: reason},
+      Threads.ownSlot,
+    );
+  };
 
   describe("run()", () => {
     it("listens for messages, and for nothing else", () => {
@@ -641,6 +661,7 @@ describe("WorkerRuntime", () => {
       events = [];
       globalThis.importScripts.resetHistory();
       globalThis.postMessage.resetHistory();
+      stubPost();
     });
 
     it("imports and defines the script, without an answer", () => {
@@ -673,7 +694,7 @@ describe("WorkerRuntime", () => {
 
       applyEntry({kind: "load", script: scriptB});
 
-      assertFailed("Error: my_error", ["BBBBBBBB"]);
+      assertLoadFailed("Error: my_error", ["BBBBBBBB"]);
     });
 
     it("fails when the definition raises", () => {
@@ -684,7 +705,7 @@ describe("WorkerRuntime", () => {
 
       applyEntry({kind: "load", script: scriptB});
 
-      assertFailed("Error: my_error", ["BBBBBBBB"]);
+      assertLoadFailed("Error: my_error", ["BBBBBBBB"]);
     });
 
     it("fails when the script doesn't announce itself", () => {
@@ -692,7 +713,7 @@ describe("WorkerRuntime", () => {
 
       applyEntry({kind: "load", script: scriptB});
 
-      assertFailed(
+      assertLoadFailed(
         `HologramRuntimeError: Failed to run script: 0 of 1 announced themselves: ${scriptB.path}`,
         ["BBBBBBBB"],
       );
@@ -721,6 +742,7 @@ describe("WorkerRuntime", () => {
       start({scripts: [scriptA]});
       events = [];
       globalThis.postMessage.resetHistory();
+      stubPost();
     });
 
     it("defines it again without an import", () => {
@@ -768,6 +790,7 @@ describe("WorkerRuntime", () => {
       applyEntry({kind: "load", script: {...scriptB, isOutdated: true}});
 
       assert.deepStrictEqual(posted(), []);
+      sinon.assert.notCalled(Threads.post);
       assert.isNull(WorkerRuntime.failureReason);
     });
 
@@ -779,8 +802,7 @@ describe("WorkerRuntime", () => {
       applyEntry({kind: "load", script: scriptB});
       applyEntry({kind: "load", script: scriptB});
 
-      assert.lengthOf(posted(), 1);
-      assertFailed("Error: my_error", ["BBBBBBBB"]);
+      assertLoadFailed("Error: my_error", ["BBBBBBBB"]);
 
       // Nothing else is raised later, outside the entry.
       await waitForEventLoop();
@@ -838,12 +860,21 @@ describe("WorkerRuntime", () => {
     // Lets the paused process go on, with the value as what it was waiting for.
     const resume = (process, value) => Scheduler.resume(process, [value]);
 
+    // The answers sent to the page over its channel, each with its call's id.
+    const answers = () =>
+      Threads.post.args.map(([slot, {answer, id, type}]) => {
+        assert.strictEqual(slot, 0);
+        assert.strictEqual(type, "callAnswer");
+
+        return {...answer, id: id};
+      });
+
     const assertAnswer = (expected) =>
-      assert.deepStrictEqual(posted(), [expected]);
+      assert.deepStrictEqual(answers(), [expected]);
 
     const assertRaised = (kind, value) => {
-      assert.lengthOf(posted(), 1);
-      const [{type, id, error}] = posted();
+      assert.lengthOf(answers(), 1);
+      const [{type, id, error}] = answers();
 
       assert.equal(type, "raised");
       assert.equal(id, 1);
@@ -856,6 +887,7 @@ describe("WorkerRuntime", () => {
 
     beforeEach(() => {
       paused = [];
+      sinon.stub(Threads, "post");
 
       define("pair", 2, (left, right) => Type.tuple([left, right]));
 
@@ -896,7 +928,7 @@ describe("WorkerRuntime", () => {
       call(1, "pausing", [a]);
       await waitForEventLoop();
 
-      assert.deepStrictEqual(posted(), []);
+      assert.deepStrictEqual(answers(), []);
 
       resume(paused[0], b);
       await waitForEventLoop();
@@ -924,7 +956,7 @@ describe("WorkerRuntime", () => {
 
       call(1, "exiting");
       await waitForEventLoop();
-      assert.deepStrictEqual(posted(), []);
+      assert.deepStrictEqual(answers(), []);
 
       resume(paused[0], b);
       await waitForEventLoop();
@@ -945,7 +977,7 @@ describe("WorkerRuntime", () => {
       await waitForEventLoop();
 
       assert.deepStrictEqual(
-        posted().map(({id}) => id),
+        answers().map(({id}) => id),
         [3, 2, 1],
       );
     });
@@ -981,11 +1013,11 @@ describe("WorkerRuntime", () => {
       call(1, "awaiting");
       await waitForEventLoop();
 
-      assert.lengthOf(posted(), 1);
-      assert.equal(posted()[0].type, "raised");
+      assert.lengthOf(answers(), 1);
+      assert.equal(answers()[0].type, "raised");
 
       const [kind, struct] = Type.tupleToArray(
-        Deserializer.deserialize(posted()[0].error),
+        Deserializer.deserialize(answers()[0].error),
       );
 
       const field = (name) => Type.mapGet(struct, Type.atom(name));
@@ -1016,10 +1048,10 @@ describe("WorkerRuntime", () => {
       call(1, "missing", [a, b]);
       await waitForEventLoop();
 
-      assert.lengthOf(posted(), 1);
+      assert.lengthOf(answers(), 1);
 
       const [kind, struct] = Type.tupleToArray(
-        Deserializer.deserialize(posted()[0].error),
+        Deserializer.deserialize(answers()[0].error),
       );
 
       const field = (name) => Type.mapGet(struct, Type.atom(name));
@@ -1079,9 +1111,9 @@ describe("WorkerRuntime", () => {
       call(1, "raising");
       await waitForEventLoop();
 
-      assert.lengthOf(posted(), 1);
-      assert.equal(posted()[0].type, "errored");
-      assert.equal(posted()[0].id, 1);
+      assert.lengthOf(answers(), 1);
+      assert.equal(answers()[0].type, "errored");
+      assert.equal(answers()[0].id, 1);
     });
 
     it("answers a raise whose exception can't be worked out", async () => {
@@ -1112,9 +1144,9 @@ describe("WorkerRuntime", () => {
       handle({type: "call", id: 1, call: "["});
       await waitForEventLoop();
 
-      assert.lengthOf(posted(), 1);
-      assert.equal(posted()[0].type, "errored");
-      assert.equal(posted()[0].name, "SyntaxError");
+      assert.lengthOf(answers(), 1);
+      assert.equal(answers()[0].type, "errored");
+      assert.equal(answers()[0].name, "SyntaxError");
     });
 
     it("finds a function of a script loaded just before", async () => {
@@ -1132,7 +1164,7 @@ describe("WorkerRuntime", () => {
       });
     });
 
-    it("after a failure, answers the started calls and runs no new one", async () => {
+    it("after a failure, which it tells first, answers the started calls and runs no new one", async () => {
       const late = sinon.spy(() => a);
       define("late", 0, late);
 
@@ -1145,12 +1177,30 @@ describe("WorkerRuntime", () => {
       call(2, "late");
       await waitForEventLoop();
 
-      assert.deepStrictEqual(posted(), [
-        {type: "failed", digests: ["BBBBBBBB"], reason: "Error: my_error"},
-        {type: "lost", id: 2, reason: "Error: my_error"},
-      ]);
+      // In this order, so the page knows that the worker failed when it gets the answer.
+      assert.deepStrictEqual(
+        Threads.post.args.map(([slot, body]) => [slot, body]),
+        [
+          [
+            0,
+            {
+              type: "failed",
+              digests: ["BBBBBBBB"],
+              reason: "Error: my_error",
+            },
+          ],
+          [
+            0,
+            {
+              type: "callAnswer",
+              id: 2,
+              answer: {type: "lost", reason: "Error: my_error"},
+            },
+          ],
+        ],
+      );
 
-      globalThis.postMessage.resetHistory();
+      Threads.post.resetHistory();
       resume(paused[0], b);
       await waitForEventLoop();
 

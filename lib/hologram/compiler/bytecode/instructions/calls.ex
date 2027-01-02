@@ -308,7 +308,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when is_tuple(instruction) and elem(instruction, 0) in @no_ops,
       do: {[], context}
 
-  # Pausable code enters a function of the pausable set, or a hand port that waits for a promise,
+  # Pausable code enters a function of the pausable set, or a hand port that can wait,
   # through the scheduler loop, and calls any other function directly. The pausable set can hold a
   # server-only function, since it's worked out from the BEAM files, but no bundle has its entry: a
   # call to one raises in place.

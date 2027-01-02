@@ -246,7 +246,8 @@ defmodule Hologram.Test.BytecodeRunner do
       them to `prepare_other_modules/2` instead (default: none)
     * `:waiting_ports` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules, as a list, also for the `:listed` ones of `:pausable`. The run's
-      `:setup_js` has to define them, with `Interpreter.defineWaitingPort`. A port of one of the
+      `:setup_js` has to define them, with `Interpreter.defineWaitingPort`
+      or `Interpreter.defineAskingPort`. A port of one of the
       run's own modules has to be given in `:ported` too (default: the ones of a build)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
@@ -845,6 +846,41 @@ defmodule Hologram.Test.BytecodeRunner do
           do: {module, name, arity}
 
     [other_modules: other_modules, ported: ported]
+  end
+
+  @doc """
+  Returns the `:setup_js` that gives the client a second thread, for calls that act on processes of
+  another thread. The page stands in for the thread, as for a worker that couldn't start, and
+  reaches its processes with messages, as ones of a worker. `bytecode_runner_js:pick_other_thread/0`
+  has the next spawned process start there. The last call has to be one of
+  `bytecode_runner_js:close_other_thread/0`, or the run ends only after 30 seconds.
+  """
+  @spec other_thread_js() :: String.t()
+  def other_thread_js do
+    # The runner waits for messages only while a timer is pending, and node exits only without open
+    # ports.
+    """
+    const {default: Threads} = await import("#{import_url("assets/js/erts/threads.mjs")}");
+    const {port1, port2} = new MessageChannel();
+
+    ERTS.threads = Threads;
+    Threads.slotStates.set(1, "adopted");
+    Threads.connect(0, 1, port1);
+    Threads.connect(1, 0, port2);
+
+    const pending = setTimeout(() => port1.close(), 30_000);
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "pick_other_thread", 0, () => {
+      Threads.nextSpawnSlot = 1;
+      return Type.atom("ok");
+    });
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "close_other_thread", 0, () => {
+      clearTimeout(pending);
+      port1.close();
+      return Type.atom("ok");
+    });
+    """
   end
 
   @doc """
@@ -1527,7 +1563,7 @@ defmodule Hologram.Test.BytecodeRunner do
     import Scheduler from "#{import_url("assets/js/erts/scheduler.mjs")}";
     import Type from "#{import_url("assets/js/type.mjs")}";
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
-    import {defineWaitingPorts, installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
+    import {defineAskingPorts, defineWaitingPorts, installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     console.error = console.log;
     console.warn = console.log;
@@ -1535,6 +1571,7 @@ defmodule Hologram.Test.BytecodeRunner do
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     defineWaitingPorts(#{Jason.encode!(Enum.map(CallGraph.waiting_ported_mfas(), &mfa_json/1))});
+    defineAskingPorts(#{Jason.encode!(Enum.map(CallGraph.asking_ported_mfas(), &mfa_json/1))});
     ERTS.unicodeLiterals = #{UnicodeLiterals.js()};
     globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
@@ -1711,5 +1748,5 @@ defmodule Hologram.Test.BytecodeRunner do
     do: {:js_term, Map.fetch!(@js_term_types, type), text}
 
   defp waiting_ports(opts),
-    do: Keyword.get_lazy(opts, :waiting_ports, &CallGraph.waiting_ported_mfas/0)
+    do: Keyword.get_lazy(opts, :waiting_ports, &CallGraph.waitable_ported_mfas/0)
 end

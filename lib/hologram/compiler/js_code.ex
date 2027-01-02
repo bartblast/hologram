@@ -143,7 +143,8 @@ defmodule Hologram.Compiler.JsCode do
 
   If the function is implemented (has corresponding JavaScript code), wraps it in `Interpreter.defineErlangFunction`,
   or in `Interpreter.defineWaitingPort` when it's one of the given ports that wait for a promise (by default the ones of
-  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`).
+  `Hologram.Compiler.CallGraph.waiting_ported_mfas/0`), or in `Interpreter.defineAskingPort` when it's one of the given
+  ports that ask another slot (by default the ones of `Hologram.Compiler.CallGraph.asking_ported_mfas/0`).
   If the function is not implemented, generates `Interpreter.defineNotImplementedErlangFunction`.
 
   ## Examples
@@ -154,23 +155,28 @@ defmodule Hologram.Compiler.JsCode do
       iex> encode_erlang_function(:erlang, :not_implemented, 2, "/path/to/erlang")
       "Interpreter.defineNotImplementedErlangFunction(\\"erlang\\", \\"not_implemented\\", 2);"
   """
-  @spec encode_erlang_function(module, atom, integer, String.t(), [mfa]) :: String.t()
+  @spec encode_erlang_function(module, atom, integer, String.t(), [mfa], [mfa]) :: String.t()
   def encode_erlang_function(
         module,
         function,
         arity,
         erlang_js_dir,
-        waiting_ports \\ CallGraph.waiting_ported_mfas()
+        waiting_ports \\ CallGraph.waiting_ported_mfas(),
+        asking_ports \\ CallGraph.asking_ported_mfas()
       ) do
     js_code = Compiler.get_erlang_function_js(module, function, arity, erlang_js_dir)
 
     if js_code do
       normalized_js_code = StringUtils.normalize_newlines(js_code)
 
+      mfa = {module, function, arity}
+
       define =
-        if {module, function, arity} in waiting_ports,
-          do: "defineWaitingPort",
-          else: "defineErlangFunction"
+        cond do
+          mfa in waiting_ports -> "defineWaitingPort"
+          mfa in asking_ports -> "defineAskingPort"
+          true -> "defineErlangFunction"
+        end
 
       ~s/Interpreter.#{define}(#{encode_as_string(module, true)}, #{encode_as_string(Atom.to_string(function), true)}, #{arity}, #{normalized_js_code});/
     else
