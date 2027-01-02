@@ -506,8 +506,23 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       """)
 
     assert_raise RuntimeError,
-                 ":bytecode_runner_test_block.block(:a) didn't finish on the BEAM in 50 ms or was killed",
+                 ":bytecode_runner_test_block.block(:a) didn't finish on the BEAM in 50 ms",
                  fn -> run_beam(binary, [{:block, [:a]}], timeout: 50) end
+
+    refute_receive _message
+  end
+
+  test "run_beam/3 raises naming a call that's killed" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_kill).
+      -export([f/1]).
+      f(_X) -> exit(self(), kill), receive after infinity -> ok end.
+      """)
+
+    assert_raise RuntimeError,
+                 ":bytecode_runner_test_kill.f(:a) was killed on the BEAM",
+                 fn -> run_beam(binary, [{:f, [:a]}]) end
 
     refute_receive _message
   end

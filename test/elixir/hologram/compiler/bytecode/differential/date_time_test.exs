@@ -42,6 +42,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.DateTimeTest do
     run =
       assert_module_runs_like_beam(DateTime, tmp_dir,
         args: time_zone_args(),
+        on_beam_limit: :flunk,
         only: only,
         prepared_other_modules: prepared_other_modules,
         seed: 47

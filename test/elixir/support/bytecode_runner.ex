@@ -1044,9 +1044,12 @@ defmodule Hologram.Test.BytecodeRunner do
         {:ok, result} ->
           result
 
-        :beam_limit ->
+        {:beam_limit, :timeout} ->
           raise "#{Exception.format_mfa(module, name, args)} didn't finish on the BEAM in " <>
-                  "#{timeout} ms or was killed"
+                  "#{timeout} ms"
+
+        {:beam_limit, :killed} ->
+          raise "#{Exception.format_mfa(module, name, args)} was killed on the BEAM"
       end
     end)
   end
@@ -1054,8 +1057,9 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Applies the call to the loaded module in a process of its own, so it starts with an empty mailbox
   and leaves no message in the caller's. Returns `{:ok, result}`, with the result as in
-  `run_beam_with_stacktrace/3`, or `:beam_limit` when the call ran past a limit or was killed.
-  Options:
+  `run_beam_with_stacktrace/3`, `{:beam_limit, :timeout}` when the call ran past the timeout, or
+  `{:beam_limit, :killed}` when it was killed, by the heap limit or by a `:kill` signal, which give
+  the same exit reason. Options:
 
     * `:timeout` - the milliseconds the call may take (default: 30 000)
     * `:max_heap_words` - the words the process's heap may grow to (default: no limit)
@@ -1063,7 +1067,7 @@ defmodule Hologram.Test.BytecodeRunner do
       calls that may reach modules that don't exist (default: none)
   """
   @spec run_beam_call(module, {atom, [term]}, keyword) ::
-          {:ok, result_with_stacktrace} | :beam_limit
+          {:ok, result_with_stacktrace} | {:beam_limit, :timeout | :killed}
   # The worker waits for the go-ahead until its guard is up, so it never runs without one, and
   # exits when it never gets one, like when the caller dies before the guard starts. That exit
   # holds the ref, so a call that never started counts as past the limit, not as its own exit.
@@ -1121,17 +1125,17 @@ defmodule Hologram.Test.BytecodeRunner do
     receive do
       {^ref, _result, run_time} when run_time > timeout ->
         Process.demonitor(monitor, [:flush])
-        :beam_limit
+        {:beam_limit, :timeout}
 
       {^ref, result, _run_time} ->
         Process.demonitor(monitor, [:flush])
         {:ok, result}
 
       {:DOWN, ^monitor, :process, ^pid, :killed} ->
-        :beam_limit
+        {:beam_limit, :killed}
 
       {:DOWN, ^monitor, :process, ^pid, {^ref, :not_started}} ->
-        :beam_limit
+        {:beam_limit, :timeout}
 
       # An exit signal, like from exit(self(), reason), which the call can't catch.
       {:DOWN, ^monitor, :process, ^pid, reason} ->
@@ -1151,7 +1155,7 @@ defmodule Hologram.Test.BytecodeRunner do
           0 -> :ok
         end
 
-        :beam_limit
+        {:beam_limit, :timeout}
     end
   end
 

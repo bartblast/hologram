@@ -734,7 +734,7 @@ defmodule Hologram.Test.DifferentialTest do
 
   test "a module run doesn't skip a function that raised when only the BEAM's limit left calls out",
        %{tmp_dir: tmp_dir} do
-    run = run_part(tmp_dir, [:b, :d])
+    run = run_part(tmp_dir, [:b, :d], on_beam_limit: :drop)
 
     assert run.skipped_functions == %{}
     assert run.skipped_calls == %{beam_limit: 1}
@@ -1169,6 +1169,100 @@ defmodule Hologram.Test.DifferentialTest do
     assert run.skipped_calls == %{beam_limit: 1}
     assert run.skipped_functions == %{{:loop, 1} => {:no_passing_value, %{beam_limit: 1}}}
     assert run.passed == 0
+  end
+
+  test "a module run with on_beam_limit: :flunk flunks at the first call past a limit", %{
+    tmp_dir: tmp_dir
+  } do
+    binary =
+      compile_erlang(
+        """
+        -module(differential_test_limited).
+        -export([f/1]).
+        f(grow) -> length(lists:seq(1, 1000000));
+        f(X) -> differential_test_limited_counter ! {called, X}, X.
+        """,
+        [:debug_info]
+      )
+
+    Process.register(self(), :differential_test_limited_counter)
+
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        run_module(binary, tmp_dir,
+          args: %{{:f, 1} => [[1], [:grow], [2]]},
+          on_beam_limit: :flunk,
+          only: [f: 1],
+          # Raises another error when the JS runs.
+          setup_js: ~s'throw new Error("planted");'
+        )
+      end
+
+    assert error.message == beam_limit_message(:differential_test_limited, {:f, [:grow]}, :killed)
+
+    assert_received {:called, 1}
+    refute_received {:called, 2}
+  end
+
+  test "a module run with on_beam_limit: :flunk gives a BEAM call more than 1 s", %{
+    tmp_dir: tmp_dir
+  } do
+    binary =
+      compile_erlang(
+        """
+        -module(differential_test_slow).
+        -export([f/1]).
+        f(X) -> timer:sleep(1200), X.
+        """,
+        [:debug_info]
+      )
+
+    setup_js = """
+    Interpreter.defineErlangFunction("differential_test_slow", "f", 1, (x) => x);
+    """
+
+    opts = [args: %{{:f, 1} => [[1]]}, calls: 0, setup_js: setup_js]
+
+    assert run_module(binary, tmp_dir, [{:on_beam_limit, :flunk} | opts]).passed == 1
+
+    assert run_module(binary, tmp_dir, [{:on_beam_limit, :drop} | opts]).limited_calls == [
+             {:f, [1]}
+           ]
+  end
+
+  test "a module run with calls: 0 flunks at a call past a limit by default", %{tmp_dir: tmp_dir} do
+    assert_raise ExUnit.AssertionError, ~r/it was killed, .*grow\(:ok\)/s, fn ->
+      run_module(run_binary(), tmp_dir,
+        args: %{{:grow, 1} => [[:ok]]},
+        calls: 0,
+        only: [grow: 1]
+      )
+    end
+  end
+
+  # The module doesn't exist, so running anything first would raise another error.
+  test "a module run raises on an unknown :on_beam_limit value", %{tmp_dir: tmp_dir} do
+    for value <- [:skip, nil] do
+      assert_raise ArgumentError,
+                   ":on_beam_limit must be :drop or :flunk, got: #{inspect(value)}",
+                   fn ->
+                     run_module(:differential_test_absent, tmp_dir, on_beam_limit: value)
+                   end
+    end
+  end
+
+  test "beam_limit_message/3 names the call in full and the limit" do
+    list = Enum.to_list(1001..1300)
+    call = {:f, [list, MadeFun.build(0, {{:value, 1}})]}
+    call_text = "f([#{Enum.join(list, ", ")}], MadeFun.build(0, {{:value, 1}}))"
+
+    assert beam_limit_message(:my_module, call, :timeout) ==
+             ":my_module: a call went over a limit on the BEAM, where it took longer than 20000 ms:" <>
+               "\n\n  #{call_text}"
+
+    assert beam_limit_message(:my_module, call, :killed) ==
+             ":my_module: a call went over a limit on the BEAM, where it was killed, by growing " <>
+               "its heap past 1000000 words or by a :kill signal:\n\n  #{call_text}"
   end
 
   test "a module run gives a BEAM call killed by an exit signal an exit result", %{
