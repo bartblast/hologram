@@ -39,11 +39,12 @@ defmodule :hologram_logger do
   end
 
   @doc """
-  Returns the text of the report of a gen_server that ended. The server's state and whether its client is
-  alive are in it only when the given primary level is `:debug`. Implemented in JavaScript.
+  Returns the text of the report of a gen_server, a gen_statem or a gen_event handler that ended. Its state
+  and whether its client is alive are in it only when the given primary level is `:debug`. Implemented in
+  JavaScript.
   """
-  @spec format_gen_server_terminate(map, :logger.level() | :all | :none) :: String.t()
-  def format_gen_server_terminate(_report, _primary_level), do: :erlang.nif_error(:client_only)
+  @spec format_terminate(map, :logger.level() | :all | :none) :: String.t()
+  def format_terminate(_report, _primary_level), do: :erlang.nif_error(:client_only)
 
   @doc """
   Prints the message to the browser console, with the text the config's formatter gives. Catches the
@@ -145,7 +146,8 @@ defmodule :hologram_logger do
 
   defp with_level(level, text), do: ["[", Atom.to_string(level), "] ", text]
 
-  # Logger's translator gives this report its text on the server, whatever its callback is.
+  # Logger's translator gives the next three reports their texts on the server, whatever their callbacks
+  # are.
   defp format_message(
          {:report,
           %{
@@ -157,12 +159,39 @@ defmodule :hologram_logger do
             state: _state
           } = report},
          _meta
-       ) do
-    # The level Logger's translator takes too, which can differ from the one set for a module.
-    %{level: primary_level} = :logger.get_primary_config()
+       ),
+       do: format_terminate_report(report)
 
-    format_gen_server_terminate(report, primary_level)
-  end
+  defp format_message(
+         {:report,
+          %{
+            label: {:gen_statem, :terminate},
+            callback_mode: _callback_mode,
+            client_info: _client_info,
+            name: _name,
+            postponed: _postponed,
+            queue: _queue,
+            reason: {_kind, _reason, _stacktrace},
+            state: _state,
+            state_enter: _state_enter
+          } = report},
+         _meta
+       ),
+       do: format_terminate_report(report)
+
+  defp format_message(
+         {:report,
+          %{
+            label: {:gen_event, :terminate},
+            handler: _handler,
+            last_message: _last_message,
+            name: _name,
+            reason: _reason,
+            state: _state
+          } = report},
+         _meta
+       ),
+       do: format_terminate_report(report)
 
   defp format_message({:report, report}, %{report_cb: callback} = meta) do
     cond do
@@ -214,6 +243,13 @@ defmodule :hologram_logger do
   end
 
   defp format_report(report), do: inspect(report)
+
+  # The level Logger's translator takes too, which can differ from the one set for a module.
+  defp format_terminate_report(report) do
+    %{level: primary_level} = :logger.get_primary_config()
+
+    format_terminate(report, primary_level)
+  end
 
   # The first part of the chardata that Logger refuses. It takes any integer from 0 up.
   defp find_invalid([head | tail]) do

@@ -1450,6 +1450,84 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
+  describe "gen_statem" do
+    test "a crashing server prints its report", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_statem_crash).
+      -behaviour(gen_statem).
+      -export([f/0, printed/0, init/1, callback_mode/0, my_state/3]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        Name = otp_servers_test_statem_crash,
+        {ok, Pid} = gen_statem:start({local, Name}, Name, my_data, []),
+        Ref = monitor(process, Pid),
+        gen_statem:cast(Pid, crash),
+        receive {'DOWN', Ref, process, Pid, {Reason, [{M, F, _, _} | _]}} -> {Reason, M, F} end.
+      init(Data) -> {ok, my_state, Data}.
+      callback_mode() -> state_functions.
+      my_state(cast, crash, Data) -> {keep_state, Data + 1}.
+      """
+
+      binary = compile_erlang(source)
+
+      {results, printed} =
+        run_js_with_console(binary, [f: []], tmp_dir, otp_modules: [:erts_internal, :gen_statem])
+
+      # The server prints its report to the log.
+      {beam_results, _log} = with_log(fn -> run_beam(binary, f: []) end)
+      assert results == beam_results
+
+      assert printed == [
+               error:
+                 "[error] :gen_statem :otp_servers_test_statem_crash terminating\n" <>
+                   "** (ArithmeticError) bad argument in arithmetic expression\n" <>
+                   "    :erlang.+(:my_data, 1)\n" <>
+                   "Queue: [cast: :crash]\nPostponed: []\nState: {:my_state, :my_data}\n" <>
+                   "Callback mode: :state_functions, state_enter: false"
+             ]
+    end
+  end
+
+  describe "gen_event" do
+    test "a crashing handler prints its report", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_event_crash).
+      -behaviour(gen_event).
+      -export([f/0, printed/0, init/1, handle_call/2, handle_event/2]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        Name = otp_servers_test_event_manager,
+        {ok, Pid} = gen_event:start({local, Name}),
+        ok = gen_event:add_handler(Pid, otp_servers_test_event_crash, my_state),
+        ok = gen_event:sync_notify(Pid, crash),
+        Handlers = gen_event:which_handlers(Pid),
+        ok = gen_event:stop(Pid),
+        Handlers.
+      init(State) -> {ok, State}.
+      handle_call(_Request, State) -> {ok, ok, State}.
+      handle_event(crash, State) -> {ok, State + 1}.
+      """
+
+      binary = compile_erlang(source)
+
+      {results, printed} =
+        run_js_with_console(binary, [f: []], tmp_dir, otp_modules: [:gen_event])
+
+      # The manager prints the report to the log.
+      {beam_results, _log} = with_log(fn -> run_beam(binary, f: []) end)
+      assert results == beam_results
+
+      assert printed == [
+               error:
+                 "[error] :gen_event handler :otp_servers_test_event_crash installed in " <>
+                   ":otp_servers_test_event_manager terminating\n" <>
+                   "** (ArithmeticError) bad argument in arithmetic expression\n" <>
+                   "    :erlang.+(:my_state, 1)\n" <>
+                   "Last message: :crash\nState: :my_state"
+             ]
+    end
+  end
+
   # The expected results are written out instead of taken from the BEAM, where this would end the test
   # VM's own server.
   describe "elixir_config" do

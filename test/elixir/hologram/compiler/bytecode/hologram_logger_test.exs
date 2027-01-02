@@ -146,6 +146,55 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
     assert run(calls, tmp_dir) == expected
   end
 
+  # Checks the texts of the report of a server that ended, with each of the changes, at the levels where
+  # they differ. The texts of the client reports are checked with a client that is alive.
+  defp assert_formats_reports_like_translator(report, changes, client_reports, tmp_dir) do
+    # The text has the state and whether the client is alive only at the debug level.
+    levels = [:debug, :info, :warning]
+
+    cases = for level <- levels, change <- changes, do: {level, Map.merge(report, change)}
+
+    # The report's own callback isn't used.
+    calls =
+      for {level, report} <- cases do
+        meta = %{report_cb: callback(:raises, 1)}
+        {:format_at_level, [level, {{:report, report}, meta}]}
+      end
+
+    # What Logger's filter leaves of an event, which is translated already.
+    translated_calls =
+      for {level, report} <- cases do
+        report = Map.put(report, :elixir_translation, "my translation")
+        meta = %{report_cb: &Logger.Utils.translated_cb/1}
+        {:format_at_level, [level, {{:report, report}, meta}]}
+      end
+
+    client_cases = for level <- levels, report <- client_reports, do: {level, report}
+
+    # A PID can't be given to the client, so the callback puts the client in the report.
+    client_calls =
+      for {level, report} <- client_cases do
+        {:format_with_client, [level, :my_client, [@frame], report]}
+      end
+
+    expected = for {level, report} <- cases, do: translator_text(level, report)
+
+    client_expected =
+      for {level, report} <- client_cases do
+        translator_text(level, %{report | client_info: {self(), {:my_client, [@frame]}}})
+      end
+
+    assert run(calls ++ translated_calls ++ client_calls, tmp_dir) ==
+             expected ++ expected ++ client_expected
+  end
+
+  defp translator_text(level, report) do
+    {:ok, chardata, _metadata} =
+      Logger.Translator.translate(level, :error, :report, {:logger, report})
+
+    {:ok, "[error] " <> IO.chardata_to_string(chardata)}
+  end
+
   # Returns what the calls print to the browser console.
   defp printed(events, formatter, tmp_dir) do
     calls = for event <- events, do: {:log, [event, formatter]}
@@ -240,63 +289,97 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
         process_label: :undefined
       }
 
-      reports =
-        for changes <- [
-              %{},
-              %{reason: {:my_reason, [@frame]}},
-              %{reason: :my_reason},
-              %{reason: {:badarith, [{:my_module, :my_fun, [:a, 1], []}]}},
-              %{reason: {%{__exception__: true}, [@frame]}},
-              %{reason: {%{__struct__: :my_struct}, [@frame]}},
-              %{reason: %{__struct__: :my_struct}},
-              %{reason: {{:bad_return_value, :oops}, [@frame]}},
-              %{reason: {:my_reason, [{:a, :b, :c, []}]}},
-              %{reason: {:badarith, [1]}},
-              %{process_label: :my_label}
-            ] do
-          Map.merge(report, changes)
-        end
+      changes = [
+        %{},
+        %{reason: {:my_reason, [@frame]}},
+        %{reason: :my_reason},
+        %{reason: {:badarith, [{:my_module, :my_fun, [:a, 1], []}]}},
+        %{reason: {%{__exception__: true}, [@frame]}},
+        %{reason: {%{__struct__: :my_struct}, [@frame]}},
+        %{reason: %{__struct__: :my_struct}},
+        %{reason: {{:bad_return_value, :oops}, [@frame]}},
+        %{reason: {:my_reason, [{:a, :b, :c, []}]}},
+        %{reason: {:badarith, [1]}},
+        %{process_label: :my_label}
+      ]
 
-      # Its own callback isn't used.
-      meta = %{report_cb: callback(:raises, 1)}
-
-      # The text has the state and whether the client is alive only at the debug level.
-      levels = [:debug, :info, :warning]
-
-      calls =
-        for level <- levels, report <- reports do
-          {:format_at_level, [level, {{:report, report}, meta}]}
-        end
-
-      # A PID can't be given to the client, so the callback puts the client in the report.
-      client_calls =
-        for level <- levels do
-          {:format_with_client, [level, :my_client, [@frame], report]}
-        end
-
-      client_report = %{report | client_info: {self(), {:my_client, [@frame]}}}
-
-      server_text = fn level, report ->
-        {:ok, chardata, _metadata} =
-          Logger.Translator.translate(level, :error, :report, {:logger, report})
-
-        {:ok, "[error] " <> IO.chardata_to_string(chardata)}
-      end
-
-      expected = for level <- levels, report <- reports, do: server_text.(level, report)
-      client_expected = for level <- levels, do: server_text.(level, client_report)
-
-      assert run(calls ++ client_calls, tmp_dir) == expected ++ client_expected
+      assert_formats_reports_like_translator(report, changes, [report], tmp_dir)
     end
 
-    test "a report with the label of a gen_server that ended, but without its keys", %{
+    test "the report of a gen_statem that ended", %{tmp_dir: tmp_dir} do
+      report = %{
+        label: {:gen_statem, :terminate},
+        name: :my_statem,
+        queue: [{:cast, :my_message}, {:info, "x"}],
+        postponed: [{:info, :postponed}],
+        modules: [:my_module],
+        callback_mode: :state_functions,
+        state_enter: false,
+        state: {:my_state, %{a: 1}},
+        timeouts: {0, []},
+        log: [],
+        reason: {:error, :badarith, [@frame]},
+        client_info: :undefined,
+        process_label: :undefined
+      }
+
+      changes = [
+        %{},
+        %{reason: {:error, {:my_reason, 1}, [@frame]}},
+        %{reason: {:error, %RuntimeError{message: "my message"}, [@frame]}},
+        %{reason: {:exit, :my_reason, [@frame]}},
+        %{reason: {:exit, {:bad_return_from_state_function, :oops}, [@frame]}},
+        %{reason: {:throw, :my_value, [@frame]}},
+        %{name: {:my_name, :my_node}, queue: [], postponed: []},
+        %{callback_mode: :handle_event_function, state_enter: true},
+        %{process_label: {:my_label, 1}}
+      ]
+
+      client_report = %{report | queue: [], reason: {:exit, :my_reason, [@frame]}}
+
+      assert_formats_reports_like_translator(report, changes, [client_report], tmp_dir)
+    end
+
+    test "the report of a gen_event handler that ended", %{tmp_dir: tmp_dir} do
+      report = %{
+        label: {:gen_event, :terminate},
+        handler: :my_handler,
+        name: :my_manager,
+        last_message: :my_message,
+        state: 123,
+        reason: {:EXIT, {:badarith, [@frame]}},
+        process_label: :undefined
+      }
+
+      changes = [
+        %{},
+        %{reason: {:EXIT, :my_reason}},
+        %{reason: {:EXIT, {:my_reason, [@frame]}}},
+        %{reason: {:EXIT, {{:nocatch, :my_value}, [@frame]}}},
+        # What a handler that returns a wrong value gets.
+        %{reason: :my_value},
+        %{reason: {:my_value, 1}},
+        %{reason: {:my_value, []}},
+        %{reason: {:badarg, []}},
+        %{handler: {:my_handler, :my_id}},
+        %{process_label: :my_label}
+      ]
+
+      assert_formats_reports_like_translator(report, changes, [], tmp_dir)
+    end
+
+    test "a report with the label of a server that ended, but without its keys", %{
       tmp_dir: tmp_dir
     } do
-      msg = {:report, %{label: {:gen_server, :terminate}}}
+      labels = [:gen_event, :gen_server, :gen_statem]
 
-      assert run([format: [:error, {msg, %{}}]], tmp_dir) == [
-               ok: "[error] [label: {:gen_server, :terminate}]"
-             ]
+      calls =
+        for label <- labels do
+          {:format, [:error, {{:report, %{label: {label, :terminate}}}, %{}}]}
+        end
+
+      assert run(calls, tmp_dir) ==
+               Enum.map(labels, &{:ok, "[error] [label: {#{inspect(&1)}, :terminate}]"})
     end
 
     test "values in a format don't use the app's default inspect function", %{tmp_dir: tmp_dir} do

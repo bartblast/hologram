@@ -88,16 +88,16 @@ describe("Erlang_Hologram_Logger", () => {
     });
   });
 
-  describe("format_gen_server_terminate/2", () => {
+  describe("format_terminate/2", () => {
     const format = (report, primaryLevel = "debug") =>
       Bitstring.toText(
-        Erlang_Hologram_Logger["format_gen_server_terminate/2"](
+        Erlang_Hologram_Logger["format_terminate/2"](
           report,
           atom(primaryLevel),
         ),
       );
 
-    it("inspects a report with values that gen_server never puts in it", () => {
+    it("inspects a report with values that OTP never puts in it", () => {
       const report = terminateReport({
         client_info: tuple([int(1), tuple([atom("my_client")])]),
       });
@@ -289,6 +289,50 @@ describe("Erlang_Hologram_Logger", () => {
             `\nLast message (from ${pidText}): :my_message\nState: 123\n` +
               `Client ${pidText} is dead`,
           ),
+        );
+      });
+
+      // The server's stacktraces are never off.
+      it("crash of a gen_event handler with stacktraces off", () => {
+        const report = keyedMap({
+          label: tuple([atom("gen_event"), atom("terminate")]),
+          handler: atom("my_handler"),
+          name: atom("my_manager"),
+          last_message: atom("my_message"),
+          state: int(123),
+          reason: tuple([atom("EXIT"), tuple([atom("badarith"), Type.list()])]),
+          process_label: atom("undefined"),
+        });
+
+        assert.equal(
+          format(report),
+          ":gen_event handler :my_handler installed in :my_manager terminating\n" +
+            `${banner}\nLast message: :my_message\nState: 123`,
+        );
+      });
+
+      it("dead client of a gen_statem", () => {
+        const pid = Type.pid("client", [0, 11, 0], "client");
+
+        const report = keyedMap({
+          label: tuple([atom("gen_statem"), atom("terminate")]),
+          name: atom("my_statem"),
+          queue: Type.list(),
+          postponed: Type.list(),
+          callback_mode: atom("state_functions"),
+          state_enter: Type.boolean(true),
+          state: int(123),
+          reason: tuple([atom("error"), atom("badarith"), Type.list([frame])]),
+          client_info: tuple([pid, atom("dead")]),
+          process_label: atom("undefined"),
+        });
+
+        assert.equal(
+          format(report),
+          `:gen_statem :my_statem terminating\n${banner}\n${frameLine}\n` +
+            "Queue: []\nPostponed: []\nState: 123\n" +
+            "Callback mode: :state_functions, state_enter: true\n" +
+            `Client ${Interpreter.inspect(pid)} is dead`,
         );
       });
 

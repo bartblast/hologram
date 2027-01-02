@@ -13,12 +13,163 @@ import Type from "../type.mjs";
 // The functions of the client's log handler that need JS. The rest of the module is compiled from
 // lib/hologram/logger.ex.
 const Erlang_Hologram_Logger = {
-  // The text (a JS string) Elixir's Logger gives for the reason in the report of a gen_server that
-  // ended: a term, or {Reason, Stacktrace} for a crash. The message of an undefined function can have
+  // The text (a JS string) Elixir's Logger gives for the report of a gen_server, a gen_statem or a
+  // gen_event handler that ended, when the primary level is the given one. Mirrors the functions of
+  // Logger.Translator for the three reports: only the debug level shows the state and whether the
+  // client is alive. A value that can't be inspected leaves the rest of the report as it is.
+  // Start _format_terminate/2
+  "_format_terminate/2": (report, primaryLevel) => {
+    const get = (key) => Type.mapGet(report, Type.atom(key));
+    const inspect = (key) => HologramBoxedError.safeInspect(get(key));
+
+    const isAtomNamed = (term, name) =>
+      Type.isAtom(term) && Type.atomToString(term) === name;
+
+    const isDebug = isAtomNamed(primaryLevel, "debug");
+    const label = Type.tupleToArray(get("label"));
+
+    let reason = get("reason");
+    let canLackStacktrace = true;
+    let title, details, debugDetails;
+
+    switch (Type.atomToString(label[0])) {
+      case "gen_event": {
+        title = `:gen_event handler ${inspect("handler")} installed in ${inspect("name")}`;
+
+        // A handler that failed has {'EXIT', Reason}, and one that returned a wrong value has the value.
+        const [tag, exitReason] =
+          Type.isTuple(reason) && Type.tupleSize(reason) === 2
+            ? Type.tupleToArray(reason)
+            : [];
+
+        if (tag !== undefined && isAtomNamed(tag, "EXIT")) {
+          reason = exitReason;
+        } else {
+          canLackStacktrace = false;
+        }
+
+        details = [`Last message: ${inspect("last_message")}`];
+        debugDetails = [];
+        break;
+      }
+
+      case "gen_statem": {
+        title = `:gen_statem ${inspect("name")}`;
+
+        const [kind, value, stacktrace] = Type.tupleToArray(reason);
+
+        reason = Type.tuple([
+          isAtomNamed(kind, "throw")
+            ? Type.tuple([Type.atom("nocatch"), value])
+            : value,
+          stacktrace,
+        ]);
+
+        details = [
+          `Queue: ${inspect("queue")}`,
+          `Postponed: ${inspect("postponed")}`,
+        ];
+
+        const {status} = Erlang_Hologram_Logger["_format_terminate_client/2"](
+          get("client_info"),
+          isDebug,
+        );
+
+        debugDetails = [
+          `Callback mode: ${inspect("callback_mode")}, state_enter: ${inspect("state_enter")}`,
+          ...status,
+        ];
+
+        break;
+      }
+
+      default: {
+        title = `GenServer ${inspect("name")}`;
+
+        const {sender, status} = Erlang_Hologram_Logger[
+          "_format_terminate_client/2"
+        ](get("client_info"), isDebug);
+
+        details = [`Last message${sender}: ${inspect("last_message")}`];
+        debugDetails = status;
+      }
+    }
+
+    const lines = [
+      `${title} terminating`,
+      Erlang_Hologram_Logger["_format_terminate_reason/2"](
+        reason,
+        canLackStacktrace,
+      ),
+    ];
+
+    const processLabel = get("process_label");
+
+    if (processLabel !== undefined && !isAtomNamed(processLabel, "undefined")) {
+      lines.push(`Process Label: ${inspect("process_label")}`);
+    }
+
+    lines.push(...details);
+
+    if (isDebug) {
+      lines.push(`State: ${inspect("state")}`, ...debugDetails);
+    }
+
+    return lines.join("\n");
+  },
+  // End _format_terminate/2
+  // Deps: [:hologram_logger._format_terminate_client/2, :hologram_logger._format_terminate_reason/2]
+
+  // The texts (JS strings) about the client in the report of a server that ended: the sender of the last
+  // message, and the lines that say whether the client is alive. A client's stacktrace is worked out
+  // only when withStacktrace is true, and left out when it can't be formatted.
+  // Start _format_terminate_client/2
+  "_format_terminate_client/2": (client, withStacktrace) => {
+    // The client is {Pid, {Name, Stacktrace}} or {Pid, dead}, or undefined when the last message
+    // wasn't a call. It's never on another node.
+    if (!Type.isTuple(client)) {
+      return {sender: "", status: []};
+    }
+
+    const [pid, info] = Type.tupleToArray(client);
+
+    if (!Type.isTuple(info)) {
+      const inspectedPid = HologramBoxedError.safeInspect(pid);
+
+      return {
+        sender: ` (from ${inspectedPid})`,
+        status: [`Client ${inspectedPid} is dead`],
+      };
+    }
+
+    const [name, stacktrace] = Type.tupleToArray(info);
+    const inspectedName = HologramBoxedError.safeInspect(name);
+    let line = `Client ${inspectedName} is alive`;
+
+    if (withStacktrace && !Type.isEmptyList(stacktrace)) {
+      try {
+        const stacktraceText = Bitstring.toText(
+          Elixir_Exception["format_stacktrace/1"](stacktrace),
+        );
+
+        line += `\n\n${stacktraceText.slice(0, -1)}`;
+      } catch (error) {
+        if (Interpreter.isProcessExit(error)) throw error;
+      }
+    }
+
+    return {sender: ` (from ${inspectedName})`, status: [line]};
+  },
+  // End _format_terminate_client/2
+  // Deps: [Exception.format_stacktrace/1]
+
+  // The text (a JS string) Elixir's Logger gives for the reason in the report of a server that ended: a
+  // term, or {Reason, Stacktrace} for a crash. The message of an undefined function can have
   // the hint the client adds to it (see Interpreter.normalizeError()). When the text can't be worked
-  // out, the reason is printed in its raw form, which names the failure.
-  // Start _format_gen_server_reason/1
-  "_format_gen_server_reason/1": (reason) => {
+  // out, the reason is printed in its raw form, which names the failure. An empty stacktrace is the one
+  // of a crash with client stacktraces off, unless canLackStacktrace is false.
+  // Start _format_terminate_reason/2
+  "_format_terminate_reason/2": (reason, canLackStacktrace) => {
     const formatExit = (term) => {
       try {
         return Bitstring.toDisplayText(Elixir_Exception["format_exit/1"](term));
@@ -72,7 +223,8 @@ const Erlang_Hologram_Logger = {
 
     if (
       !Type.isProperList(stacktrace) ||
-      !Type.listToArray(stacktrace).every(isFrame)
+      !Type.listToArray(stacktrace).every(isFrame) ||
+      (Type.isEmptyList(stacktrace) && !canLackStacktrace)
     ) {
       return `** (stop) ${formatExit(reason)}`;
     }
@@ -121,86 +273,8 @@ const Erlang_Hologram_Logger = {
       return `** (${type}) ${text}`;
     }
   },
-  // End _format_gen_server_reason/1
+  // End _format_terminate_reason/2
   // Deps: [Exception.format_exit/1]
-
-  // The text (a JS string) Elixir's Logger gives for the report of a gen_server that ended, when the
-  // primary level is the given one. Mirrors report_gen_server_terminate/2 in Logger.Translator: only
-  // the debug level shows the state and whether the client is alive. A value that can't be inspected
-  // leaves the rest of the report as it is, and a client's stacktrace that can't be formatted is left
-  // out.
-  // Start _format_gen_server_terminate/2
-  "_format_gen_server_terminate/2": (report, primaryLevel) => {
-    const get = (key) => Type.mapGet(report, Type.atom(key));
-
-    const isAtomNamed = (term, name) =>
-      Type.isAtom(term) && Type.atomToString(term) === name;
-
-    const lines = [
-      `GenServer ${HologramBoxedError.safeInspect(get("name"))} terminating`,
-      Erlang_Hologram_Logger["_format_gen_server_reason/1"](get("reason")),
-    ];
-
-    const processLabel = get("process_label");
-
-    if (processLabel !== undefined && !isAtomNamed(processLabel, "undefined")) {
-      lines.push(
-        `Process Label: ${HologramBoxedError.safeInspect(processLabel)}`,
-      );
-    }
-
-    const isDebug = isAtomNamed(primaryLevel, "debug");
-    const client = get("client_info");
-    let clientLine = null;
-    let sender = "";
-
-    // The client is {Pid, {Name, Stacktrace}} or {Pid, dead}, or undefined when the last message
-    // wasn't a call. It's never on another node.
-    if (Type.isTuple(client)) {
-      const [pid, status] = Type.tupleToArray(client);
-
-      if (Type.isTuple(status)) {
-        const [name, stacktrace] = Type.tupleToArray(status);
-        const inspectedName = HologramBoxedError.safeInspect(name);
-
-        sender = ` (from ${inspectedName})`;
-        clientLine = `Client ${inspectedName} is alive`;
-
-        if (isDebug && !Type.isEmptyList(stacktrace)) {
-          try {
-            const stacktraceText = Bitstring.toText(
-              Elixir_Exception["format_stacktrace/1"](stacktrace),
-            );
-
-            clientLine += `\n\n${stacktraceText.slice(0, -1)}`;
-          } catch (error) {
-            if (Interpreter.isProcessExit(error)) throw error;
-          }
-        }
-      } else {
-        const inspectedPid = HologramBoxedError.safeInspect(pid);
-
-        sender = ` (from ${inspectedPid})`;
-        clientLine = `Client ${inspectedPid} is dead`;
-      }
-    }
-
-    lines.push(
-      `Last message${sender}: ${HologramBoxedError.safeInspect(get("last_message"))}`,
-    );
-
-    if (isDebug) {
-      lines.push(`State: ${HologramBoxedError.safeInspect(get("state"))}`);
-
-      if (clientLine !== null) {
-        lines.push(clientLine);
-      }
-    }
-
-    return lines.join("\n");
-  },
-  // End _format_gen_server_terminate/2
-  // Deps: [:hologram_logger._format_gen_server_reason/1, Exception.format_stacktrace/1]
 
   // Without the scheduler spawn/3 throws an error that compiled code can't catch.
   // Start can_spawn/0
@@ -208,9 +282,9 @@ const Erlang_Hologram_Logger = {
   // End can_spawn/0
   // Deps: []
 
-  // The text of the report of a gen_server that ended, as a binary.
-  // Start format_gen_server_terminate/2
-  "format_gen_server_terminate/2": (report, primaryLevel) => {
+  // The text of the report of a gen_server, a gen_statem or a gen_event handler that ended, as a binary.
+  // Start format_terminate/2
+  "format_terminate/2": (report, primaryLevel) => {
     const previous = HologramBoxedError.deferring;
 
     // Nobody reads the report of an error raised while the text is worked out, and only a ProcessExit,
@@ -219,22 +293,19 @@ const Erlang_Hologram_Logger = {
 
     try {
       return Type.bitstring(
-        Erlang_Hologram_Logger["_format_gen_server_terminate/2"](
-          report,
-          primaryLevel,
-        ),
+        Erlang_Hologram_Logger["_format_terminate/2"](report, primaryLevel),
       );
     } catch (error) {
       if (Interpreter.isProcessExit(error)) throw error;
 
-      // An app can log a report with the same label, and values that gen_server never puts in it.
+      // An app can log a report with the same label, and values that OTP never puts in it.
       return Type.bitstring(HologramBoxedError.safeInspect(report));
     } finally {
       HologramBoxedError.deferring = previous;
     }
   },
-  // End format_gen_server_terminate/2
-  // Deps: [:hologram_logger._format_gen_server_terminate/2]
+  // End format_terminate/2
+  // Deps: [:hologram_logger._format_terminate/2]
 
   // Prints the text, a binary with valid UTF-8, with the console method for the level.
   // Start print/2

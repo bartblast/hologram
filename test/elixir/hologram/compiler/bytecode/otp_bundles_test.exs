@@ -280,7 +280,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:hologram_logger, :can_spawn, 0},
       {:hologram_logger, :check_config, 1},
       {:hologram_logger, :format, 2},
-      {:hologram_logger, :format_gen_server_terminate, 2},
+      {:hologram_logger, :format_terminate, 2},
       {:hologram_logger, :log, 2},
       {:hologram_logger, :print, 2},
       {:hologram_logger, :process_level, 2},

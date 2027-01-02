@@ -1843,7 +1843,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(
                call_graph,
-               {:hologram_logger, :_format_gen_server_reason, 1},
+               {:hologram_logger, :_format_terminate_reason, 2},
                {Exception, :format_exit, 1}
              )
     end
