@@ -14,11 +14,7 @@ const inspect = (term, opts) => {
     ? Type.mapGet(term, Type.atom("opts"))
     : undefined;
 
-  if (
-    regexOpts === undefined ||
-    !Type.isList(regexOpts) ||
-    !Type.isStruct(opts, "Inspect.Opts")
-  ) {
+  if (regexOpts === undefined || !Type.isList(regexOpts)) {
     Interpreter.raiseFunctionClauseError("Inspect.Regex", "inspect", 2, [
       Inspector.boxedTerm(term),
       Inspector.boxedTerm(opts),

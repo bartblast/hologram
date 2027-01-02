@@ -27,11 +27,7 @@ defmodule Hologram.Conformance.Elixir.ProtocolTest do
            :"test derives protocol explicitly with options",
            :"test errors cannot derive without any implementation",
            :"test protocol documentation and deprecated",
-           :"test protocols always keep debug_info"
-         ]},
-        {"call ExUnit's capture server, which the page doesn't start, and past that define a " <>
-           "module, which the client can't do yet (#3287)",
-         [
+           :"test protocols always keep debug_info",
            :"test warnings when @callbacks and friends are defined inside a protocol",
            :"test warnings when deriving after struct",
            :"test warnings when deriving with no struct",

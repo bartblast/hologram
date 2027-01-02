@@ -532,6 +532,7 @@ describe("Erlang", () => {
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
 
+  // Client-only: a private function of the port.
   describe("_convert_native_time/2", () => {
     const convertNativeTime = Erlang["_convert_native_time/2"];
 
@@ -587,6 +588,7 @@ describe("Erlang", () => {
   });
 
   // The expected bytes are what :erlang.term_to_binary/1,2 gives on OTP 29.2.
+  // Client-only: a private function of the port.
   describe("_encode_external_term/2", () => {
     const decode = (bytes) =>
       Erlang["binary_to_term/1"](Bitstring.fromBytes(bytes));
@@ -1718,19 +1720,7 @@ describe("Erlang", () => {
           ERTS.nodeTable.clientCreation,
         ]);
 
-        assertEncodedLocal(term, [
-          88,
-          106,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          2,
-          ...clientCreationBytes,
-        ]);
+        assertEncodedLocal(term, [88, 106, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]);
       });
 
       it("own port", () => {
@@ -1739,19 +1729,10 @@ describe("Erlang", () => {
           ERTS.nodeTable.clientCreation,
         ]);
 
-        assertEncodedLocal(term, [
-          120,
-          106,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          0,
-          5,
-          ...clientCreationBytes,
-        ]);
+        assertEncodedLocal(
+          term,
+          [120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0],
+        );
       });
 
       it("own reference", () => {
@@ -1761,21 +1742,10 @@ describe("Erlang", () => {
           [1, 2],
         );
 
-        assertEncodedLocal(term, [
-          90,
-          0,
-          2,
-          106,
-          ...clientCreationBytes,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          2,
-        ]);
+        assertEncodedLocal(
+          term,
+          [90, 0, 2, 106, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2],
+        );
       });
 
       it("identifiers of another node", () => {
@@ -1850,12 +1820,7 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(
           creatorBytes,
-          Uint8Array.from([
-            88,
-            106,
-            ...new Array(8).fill(0),
-            ...clientCreationBytes,
-          ]),
+          Uint8Array.from([88, 106, ...new Array(12).fill(0)]),
         );
 
         // The size covers everything after the tag.
@@ -1904,6 +1869,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_existing_atom/1", () => {
     const existingAtom = Erlang["_existing_atom/1"];
 
@@ -2037,6 +2003,7 @@ describe("Erlang", () => {
   });
 
   // The accepted options and their errors are covered by the term_to_binary/2 tests.
+  // Client-only: a private function of the port.
   describe("_external_term_options/1", () => {
     const externalTermOptions = Erlang["_external_term_options/1"];
 
@@ -2078,6 +2045,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_local_term_hash/1", () => {
     const localTermHash = Erlang["_local_term_hash/1"];
     const seed = ERTS.localTermHashSeed;
@@ -2112,6 +2080,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_heap_sizes/0", () => {
     it("gives the heap sizes, smallest first", () => {
       const sizes = Erlang["_heap_sizes/0"]();
@@ -2131,6 +2100,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_next_heap_size/1", () => {
     const nextHeapSize = Erlang["_next_heap_size/1"];
 
@@ -2163,6 +2133,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_parse_datetime/2", () => {
     const parseDatetime = Erlang["_parse_datetime/2"];
 
@@ -2305,6 +2276,7 @@ describe("Erlang", () => {
     });
   });
 
+  // Client-only: a private function of the port.
   describe("_text_to_float/1", () => {
     const textToFloat = Erlang["_text_to_float/1"];
 
@@ -2784,7 +2756,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
     it("shares a proper right list as the tail of the result", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
       const right = Type.list([Type.integer(3), Type.integer(4)]);
@@ -2794,7 +2765,6 @@ describe("Erlang", () => {
       assert.strictEqual(Type.listDrop(result, 2), right);
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
     it("shares an improper right list as the tail of the result", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
       const right = Type.improperList([Type.integer(3), Type.integer(4)]);
@@ -2804,7 +2774,6 @@ describe("Erlang", () => {
       assert.strictEqual(Type.listDrop(result, 2), right);
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
     it("returns the left list itself when the right list is empty", () => {
       const left = Type.list([Type.integer(1), Type.integer(2)]);
 
@@ -3079,7 +3048,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(testedFun(left, right), left);
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
+    // Client-only: the BEAM copies the rest of a left list with up to 16 items.
     it("shares the rest of the left list after the last removal", () => {
       const left = Type.list([
         Type.integer(1),
@@ -3101,10 +3070,9 @@ describe("Erlang", () => {
       assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
     it("shares the rest of the left list after the last removal when only the right list is short", () => {
       const left = Type.list(
-        Array.from({length: 12}, (_, idx) => Type.integer(idx + 1)),
+        Array.from({length: 20}, (_, idx) => Type.integer(idx + 1)),
       );
 
       const right = Type.list([Type.integer(3), Type.integer(1)]);
@@ -3115,14 +3083,13 @@ describe("Erlang", () => {
         result,
         Type.list([
           Type.integer(2),
-          ...Array.from({length: 9}, (_, idx) => Type.integer(idx + 4)),
+          ...Array.from({length: 17}, (_, idx) => Type.integer(idx + 4)),
         ]),
       );
 
       assert.strictEqual(Type.listDrop(result, 1), Type.listDrop(left, 3));
     });
 
-    // Client-only, with no Elixir consistency twin - object identity isn't observable on the server.
     it("shares the rest of the left list after the last removal when both lists are long", () => {
       const left = Type.list(
         Array.from({length: 20}, (_, idx) => Type.integer(idx + 1)),
@@ -3657,19 +3624,19 @@ describe("Erlang", () => {
     const testedFun = Erlang["</2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedTrue(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -3678,7 +3645,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -4234,19 +4201,19 @@ describe("Erlang", () => {
     const testedFun = Erlang["=</2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedTrue(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -4255,7 +4222,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -4620,19 +4587,19 @@ describe("Erlang", () => {
     const testedFun = Erlang[">/2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedFalse(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -4641,7 +4608,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -4823,19 +4790,19 @@ describe("Erlang", () => {
     const testedFun = Erlang[">=/2"];
 
     describe("integers on both sides of 2^53", () => {
-      it("MAX_SAFE_INTEGER number vs 2^53 BigInt", () => {
+      it("2^53 - 1 vs 2^53", () => {
         assertBoxedFalse(
           testedFun(Type.integer(2 ** 53 - 1), Type.integer(2n ** 53n)),
         );
       });
 
-      it("2^53 BigInt vs MAX_SAFE_INTEGER number", () => {
+      it("2^53 vs 2^53 - 1", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 53n), Type.integer(2 ** 53 - 1)),
         );
       });
 
-      it("-(2^53) BigInt vs MIN_SAFE_INTEGER number", () => {
+      it("-(2^53) vs -(2^53) + 1", () => {
         assertBoxedFalse(
           testedFun(
             Type.integer(-(2n ** 53n)),
@@ -4844,7 +4811,7 @@ describe("Erlang", () => {
         );
       });
 
-      it("equal BigInts", () => {
+      it("equal integers above 2^53", () => {
         assertBoxedTrue(
           testedFun(Type.integer(2n ** 60n), Type.integer(2n ** 60n)),
         );
@@ -5435,7 +5402,7 @@ describe("Erlang", () => {
       assert.strictEqual(countDelivered(options("reply", "priority")), 1);
     });
 
-    // Client-only
+    // Client-only: the server gives no way to read it.
     it("keeps whether priority was given", () => {
       assert.isTrue(Scheduler.lookupAlias(alias(options("priority"))).priority);
 
@@ -5479,7 +5446,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -5810,7 +5777,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only, with no Elixir consistency twin - nothing on the server waits.
+    // Client-only: nothing on the server waits.
     it("raises when the fun waits", () => {
       const fun = waitingFunFixture(["elem"]);
 
@@ -5819,7 +5786,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    // Client-only: the trace is the BEAM's own on the server.
     describe("frames", () => {
       afterEach(() => {
         globalThis.Hologram.config.stacktraces = false;
@@ -5992,7 +5959,7 @@ describe("Erlang", () => {
       });
     });
 
-    // Client-only, with no Elixir consistency twin - on the server a fun has no pending code.
+    // Client-only: on the server a fun has no pending code.
     it("calls a compiled fun whose code is registered after it was restored", () => {
       const fun = pendingFunFixture("apply_test_registered");
       defineLambdaFixture("apply_test_registered", 12345);
@@ -6003,7 +5970,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only, like the test above.
+    // Client-only: on the server a fun has no pending code.
     it("raises BadArityError when a compiled fun without code gets the wrong number of args", () => {
       const fun = pendingFunFixture("apply_test_no_module");
 
@@ -6253,7 +6220,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Frame tests are client-only: the trace is the BEAM's own on the server.
+    // Client-only: the trace is the BEAM's own on the server.
     describe("frames", () => {
       afterEach(() => {
         globalThis.Hologram.config.stacktraces = false;
@@ -6633,8 +6600,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(Erlang["-/2"](integer, result), integer1);
     });
 
-    // The BEAM gives a broken term here instead of raising, so there's no consistency test for it
-    // or for the error frame below.
+    // Client-only: the BEAM gives a broken term here instead of raising.
     it("raises SystemLimitError if the result is at the integer size limit", () => {
       const min = Type.integer(1n - 2n ** 4_194_240n);
       const power = Type.integer(-(2n ** 4_194_239n));
@@ -6677,6 +6643,8 @@ describe("Erlang", () => {
     });
 
     // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    //
+    // Client-only: the BEAM gives a broken term here instead of raising.
     it("error frame carries args and error_info if the result is too large", () => {
       const min = Type.integer(1n - 2n ** 4_194_240n);
       const power = Type.integer(-(2n ** 4_194_239n));
@@ -6706,7 +6674,7 @@ describe("Erlang", () => {
     });
   });
 
-  // Private in OTP, so it has no Elixir consistency tests.
+  // Client-only: a private function in OTP.
   describe("big_binary_to_int/2", () => {
     const big_binary_to_int = Erlang["big_binary_to_int/2"];
 
@@ -7147,6 +7115,7 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     describe("client-only behaviour", () => {
       it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
         // The lone surrogate takes 3 bytes.
@@ -7187,7 +7156,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("\uFEFFa"));
     });
 
-    // Client-only, Elixir can't build a string holding a lone surrogate
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     it("takes a lone surrogate as U+FFFD", () => {
       const result = binary_to_atom(Type.bitstring("a\uD83D"), encoding);
 
@@ -9995,6 +9964,7 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(1, "invalid external representation of a term"),
         );
       });
+
       it("raises ArgumentError for NEW_REFERENCE_EXT without ID words", () => {
         // NEW_REFERENCE_EXT (114), Len=0, Node=ATOM "n", Creation=0
         const binary = Bitstring.fromBytes([131, 114, 0, 0, 100, 0, 1, 110, 0]);
@@ -10034,16 +10004,16 @@ describe("Erlang", () => {
       it("decodes NEWER_REFERENCE_EXT into a reference equal to the one the server sends", () => {
         const binary = Bitstring.fromBytes([
           131, 90, 0, 3, 119, 13, 110, 111, 110, 111, 100, 101, 64, 110, 111,
-          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3,
+          104, 111, 115, 116, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 3,
         ]);
 
         const result = binary_to_term(binary);
-        const expected = Type.reference("nonode@nohost", 0, [1, 2, 3]);
+        const expected = Type.reference("nonode@nohost", 0, [2, 1, 3]);
 
         assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
       });
 
-      // Client-only mechanics, no Elixir consistency test counterpart
+      // Client-only: the BEAM has no native JS objects.
       it("keeps the native object of a decoded reference after the first reference is gone", async () => {
         // Term to binary, by hand: 131 - VERSION_NUMBER, 90 - NEWER_REFERENCE_EXT, 0, 3 - number of
         // ID words, 119 - SMALL_ATOM_UTF8_EXT, node name length, node name, creation (4 bytes), ID
@@ -10232,6 +10202,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the BEAM makes a new reference from the binary.
       it("gives the original object for the reference of an ETS table", () => {
         const ref = ERTS.etsTables.create({
           heir: null,
@@ -10394,6 +10365,8 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the BEAM the tests run on isn't distributed, so its creation is 0 and this is
+      // its own PID.
       it("decodes PID_EXT with the client's node and an ID over 28 bits, as the PID of another creation", () => {
         const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
 
@@ -11165,8 +11138,7 @@ describe("Erlang", () => {
         );
       });
 
-      // Client only from here: the BEAM's funs of loaded modules are in the funs_test run tests.
-
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("decodes NEW_FUN_EXT of a fun whose code the page holds", () => {
         Interpreter.defineCompiledLambda(
           "erlang_test_fun_registered",
@@ -11195,6 +11167,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("decodes NEW_FUN_EXT with another old index and old uniq as the fun of the code the page holds", () => {
         const lambda = (x) => x;
 
@@ -11231,6 +11204,7 @@ describe("Erlang", () => {
         assert.isTrue(Interpreter.isStrictlyEqual(fun, original));
       });
 
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("keeps the old index and old uniq of a decoded fun whose code the page gets later", () => {
         const binary = newFunBinary("erlang_test_fun_registered_later", 21, {
           oldIndex: [97, 9],
@@ -11258,6 +11232,7 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(funInfoItem(fun, "uniq"), Type.integer(124));
       });
 
+      // Client-only: the test registers the lambda by hand, the way the code of a page does.
       it("decodes NEW_FUN_EXT of another version of a module the page holds", () => {
         Interpreter.defineCompiledLambda(
           "erlang_test_fun_other_version",
@@ -11405,6 +11380,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the definition objects of records are internal to the client.
       it("decodes records of one type into records that share a definition", () => {
         // [#my_mod:my_rec{x = 1}, #my_mod:my_rec{x = 2}]
         const binary = Bitstring.fromBytes([
@@ -11422,6 +11398,7 @@ describe("Erlang", () => {
         );
       });
 
+      // Client-only: the definition objects of records are internal to the client.
       it("decodes a record into one that shares its definition with a record from the server's JSON", () => {
         const fromJson = Deserializer.deserialize(
           '[4,{"t":"nr","m":"amy_mod","n":"amy_rec","e":"atrue","d":[["ax","i1"]]}]',
@@ -11766,6 +11743,7 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(result, expectedList);
       });
 
+      // Client-only: the BEAM has no promises.
       it("returns the term, not a promise", () => {
         // :erlang.term_to_binary(String.duplicate("hello", 100), [compressed: 9])
         const binary = Bitstring.fromBytes([
@@ -11942,10 +11920,17 @@ describe("Erlang", () => {
           Type.map([[atomA, Type.list([integer1, Type.bitstring("abc")])]]),
         ]);
 
-        const bytes = Erlang["_encode_external_term/2"](term, {local: true});
-        const result = binary_to_term(Bitstring.fromBytes(bytes));
+        const binary = Erlang["term_to_binary/2"](
+          term,
+          Type.list([Type.atom("local")]),
+        );
 
-        assertBoxedStrictEqual(result, term);
+        assert.deepStrictEqual(
+          [...Bitstring.toBytes(binary).slice(0, 2)],
+          [131, 121],
+        );
+
+        assertBoxedStrictEqual(binary_to_term(binary), term);
       });
 
       it("reads an omitted node in every identifier format", () => {
@@ -12053,7 +12038,7 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(result, Type.tuple([ownPid]));
       });
 
-      it("nested more deeply than the JS stack allows", () => {
+      it("deeply nested", () => {
         // Only the innermost hash is checked, so the outer ones can be 0
         const opening = Array(DEEP_NESTING).fill([121, 0, 0, 0, 0]);
 
@@ -12080,6 +12065,7 @@ describe("Erlang", () => {
         }
       });
 
+      // Client-only: the seed of the hash is internal to the client.
       it("raises ArgumentError for a term another page load encoded", () => {
         const bytes = local(ownPidBytes);
         const seed = ERTS.localTermHashSeed;
@@ -12093,6 +12079,7 @@ describe("Erlang", () => {
         }
       });
 
+      // Client-only: the BEAM decodes the local form of its own node.
       it("raises ArgumentError for a term the BEAM encoded", () => {
         const seed = ERTS.localTermHashSeed;
         ERTS.localTermHashSeed = 0;
@@ -12132,7 +12119,10 @@ describe("Erlang", () => {
       });
 
       it("raises ArgumentError for compressed data inside a local form", () => {
-        assertRaises(local([80, 0, 0, 0, 2]));
+        // <<97, 1>> compressed with :zlib.compress/1
+        assertRaises(
+          local([80, 0, 0, 0, 2, 120, 156, 75, 100, 4, 0, 0, 197, 0, 99]),
+        );
       });
     });
 
@@ -12392,7 +12382,8 @@ describe("Erlang", () => {
         assertRefused([131, 113, ...known, ...unknown, 97, 2]);
       });
 
-      // The BEAM refuses it, as no such function exists.
+      // Client-only: the BEAM refuses a function that no loaded module exports, the client accepts it
+      // until #3306 is fixed.
       it("accepts an external fun of atoms that exist, whose function doesn't exist", () => {
         Type.atom("lists");
         Type.atom("map");
@@ -12423,19 +12414,25 @@ describe("Erlang", () => {
         assertRefused([131, 90, 0, 1, ...node, 0, 0, 0, 5, 0, 0, 0, 1]);
       });
 
-      it("accepts a PID of the client itself", () => {
+      it("accepts a PID and a reference of this node", () => {
         const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
           1,
           0,
           ERTS.nodeTable.clientCreation,
         ]);
 
-        const binary = Erlang["term_to_binary/1"](pid);
+        for (const term of [pid, ERTS.uniqueReference()]) {
+          const binary = Erlang["term_to_binary/1"](term);
 
-        assertBoxedStrictEqual(binary_to_term(binary, Type.list([safe])), pid);
+          assertBoxedStrictEqual(
+            binary_to_term(binary, Type.list([safe])),
+            term,
+          );
+        }
       });
 
       // The bytes are written by hand, as term_to_binary/1 would make the node's atom.
+      // Client-only: on the BEAM the node of an identifier is an atom that exists.
       it("accepts a PID, port or reference whose node the client knows only from an identifier", () => {
         const node1 = `${freshAtomName()}@host`;
         const node2 = `${freshAtomName()}@host`;
@@ -13548,7 +13545,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2));
     });
 
-    it("part of a text-backed binary starting off a byte boundary", () => {
+    it("part of a binary starting off a byte boundary", () => {
       const bitstring = Bitstring.takeChunk(Type.bitstring("abc"), 4, 16);
       const result = byte_size(bitstring);
 
@@ -13708,7 +13705,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -13720,7 +13717,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -13964,7 +13961,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -14621,6 +14618,7 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(result, Type.tupleGet(before, 0));
     });
 
+    // Client-only: the BEAM's clock can't be set, and its time zone is shared by all tests.
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -15267,7 +15265,7 @@ describe("Erlang", () => {
       assertRows(rows);
     });
 
-    // Client-only, since these inputs give the cut line on OTP older than 28.5.0.11 and 29.2.1
+    // Client-only: these inputs give the cut line on OTP older than 28.5.0.11 and 29.2.1.
     it("gives an error for a line over packet_size when line_length is not over packet_size", () => {
       const both = (packetSize, lineLength) => [
         ["packet_size", packetSize],
@@ -17317,7 +17315,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -17329,7 +17327,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -17480,6 +17478,8 @@ describe("Erlang", () => {
       assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
     });
 
+    // Client-only: on the BEAM a reference gets its marker when it's made, so no message that holds it
+    // is older than the marker.
     it("with flush, skips the messages older than the marker of the reference", () => {
       const ref = ERTS.uniqueReference();
       const older = madeUpMessage(ref);
@@ -17495,7 +17495,6 @@ describe("Erlang", () => {
 
       const messages = mailbox();
 
-      // The two messages are equal, so only their identity tells which one is left.
       assert.strictEqual(messages.length, 1);
       assert.strictEqual(messages[0], older);
     });
@@ -17630,7 +17629,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -18487,8 +18486,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
-    // Client-only test with no Elixir consistency twin - a stacktrace doesn't
-    // show the site.
+    // Client-only: a stacktrace doesn't show the site.
     it("keeps the caller's site on the raising frame", () => {
       CallStack.push({...buildCallerFrame(), site: 3});
 
@@ -18503,8 +18501,7 @@ describe("Erlang", () => {
       assert.equal(caught.stacktrace[0].site, 3);
     });
 
-    // Client-only test with no Elixir consistency twin - the raiser is an extra
-    // argument that only compiled code passes.
+    // Client-only: the raiser is an extra argument that only compiled code passes.
     it("names the raising frame after the raiser when the call stack is empty", () => {
       let caught;
 
@@ -18549,8 +18546,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only test with no Elixir consistency twin - the raiser is an extra
-    // argument that only compiled code passes.
+    // Client-only: the raiser is an extra argument that only compiled code passes.
     it("names the raising frame after the raiser when the call stack is empty", () => {
       const args = Type.list([Type.integer(1), Type.integer(2)]);
 
@@ -19008,9 +19004,8 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only test with no Elixir consistency twin - a server stacktrace
-    // is never empty, while the client call stack is empty whenever frame
-    // tracking is disabled.
+    // Client-only: a server stacktrace is never empty, while the client call stack is empty
+    // whenever frame tracking is disabled.
     it("attaches a nameless raising frame with arity 0 when the call stack is empty", () => {
       let caught;
 
@@ -19034,8 +19029,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only test with no Elixir consistency twin - the raiser is an extra
-    // argument that only compiled code passes.
+    // Client-only: the raiser is an extra argument that only compiled code passes.
     it("names the raising frame after the raiser when the call stack is empty", () => {
       let caught;
 
@@ -19052,8 +19046,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [buildRaiserFrame()]);
     });
 
-    // Client-only test with no Elixir consistency twin - the raiser is an extra
-    // argument that only compiled code passes.
+    // Client-only: the raiser is an extra argument that only compiled code passes.
     it("replaces the raiser's arity with args given as a list", () => {
       const args = Type.list([Type.integer(1), Type.integer(2)]);
 
@@ -19074,8 +19067,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only test with no Elixir consistency twin - the raiser is an extra
-    // argument that only compiled code passes.
+    // Client-only: the raiser is an extra argument that only compiled code passes.
     it("prefers the caller frame over the raiser", () => {
       CallStack.push(buildCallerFrame());
 
@@ -19094,6 +19086,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
+    // Client-only: the trace is the BEAM's own on the server.
     it("leaves a caller that a tail call hid out of the trace", () => {
       const callerFrame = buildFrame("my_module", "my_fun", true);
 
@@ -19112,6 +19105,7 @@ describe("Erlang", () => {
       assert.isTrue(callerFrame.hidden);
     });
 
+    // Client-only: the trace is the BEAM's own on the server.
     it("copies whether the caller's module is named by its atom text", () => {
       const caught = raiseWithFrames(() => {
         CallStack.push({...buildCallerFrame(), moduleIsAtom: true});
@@ -19142,6 +19136,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.value, reason);
     });
 
+    // Client-only: the trace is the BEAM's own on the server.
     it("leaves out its own frame", () => {
       const callerFrame = buildFrame("my_module", "my_fun");
 
@@ -19153,6 +19148,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.stacktrace, [callerFrame]);
     });
 
+    // Client-only: the trace is the BEAM's own on the server.
     it("leaves a caller that a tail call hid out of the trace", () => {
       const callerFrame = buildFrame("my_module", "my_fun", true);
       const outerFrame = buildFrame("my_module", "my_outer_fun");
@@ -19532,7 +19528,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -19544,7 +19540,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -19667,7 +19663,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -19679,7 +19675,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -19745,7 +19741,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -19757,7 +19753,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -19878,7 +19874,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -19890,7 +19886,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -21677,6 +21673,7 @@ describe("Erlang", () => {
         type: Type.atom("external"),
       });
 
+    // Client-only: only a page has web workers.
     it("gives and encodes the page's root process as the PID of a local fun in a web worker too", () => {
       const originalScheduler = ERTS.scheduler;
 
@@ -21910,6 +21907,7 @@ describe("Erlang", () => {
       });
     });
 
+    // Client-only: the test registers the lambda by hand, the way the code of a page does.
     it("compiled fun made before its code was known, once the code is there", () => {
       const fun = Type.compiledFunction(
         Type.atom("fun_info_test_late_code"),
@@ -21935,6 +21933,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(name, Type.atom("-a/1-fun-0-"));
     });
 
+    // Client-only: every local fun has a new uniq on the BEAM.
     it("compiled fun with a new uniq, new_uniq item", () => {
       const newUniq = Type.bitstring("0123456789abcdef");
 
@@ -22180,7 +22179,7 @@ describe("Erlang", () => {
         ),
       );
 
-    it("compiled fun", () => {
+    it("local function", () => {
       const fun = Type.compiledFunction(
         Type.atom("u"),
         "-a/1-fun-0-",
@@ -22627,6 +22626,26 @@ describe("Erlang", () => {
 
         assertBoxedFalse(result);
       });
+
+      it("returns false for the highest small integer arity", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("abs"),
+          Type.integer(2n ** 59n - 1n),
+        );
+
+        assertBoxedFalse(result);
+      });
+
+      it("returns false for the lowest small integer arity", () => {
+        const result = function_exported(
+          Type.atom("erlang"),
+          Type.atom("abs"),
+          Type.integer(-(2n ** 59n)),
+        );
+
+        assertBoxedFalse(result);
+      });
     });
 
     describe("errors", () => {
@@ -22666,6 +22685,45 @@ describe("Erlang", () => {
             ),
           "ArgumentError",
           buildArgumentErrorMsg(3, "not an integer"),
+        );
+      });
+
+      it("raises ArgumentError if arity is above the small integer range", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("erlang"),
+              Type.atom("abs"),
+              Type.integer(2n ** 59n),
+            ),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+
+      it("raises ArgumentError if arity is below the small integer range", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("erlang"),
+              Type.atom("abs"),
+              Type.integer(-(2n ** 59n) - 1n),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "out of range"),
+        );
+      });
+
+      it("raises ArgumentError for such an arity if the module doesn't exist", () => {
+        assertBoxedError(
+          () =>
+            function_exported(
+              Type.atom("nonexistent_module"),
+              Type.atom("foo"),
+              Type.integer(2n ** 59n),
+            ),
+          "ArgumentError",
+          "argument error",
         );
       });
     });
@@ -22987,7 +23045,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the server has no bundles.
     it("raises UndefinedFunctionError if the module's info isn't in a loaded bundle", () => {
       assertBoxedError(
         () => get_module_info(Type.atom("erlang")),
@@ -23101,7 +23159,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the server has no bundles.
     it("answers the items that are the same for every module if the module's info isn't in a loaded bundle", () => {
       const module = Type.atom("erlang");
 
@@ -23118,7 +23176,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the server has no bundles.
     it("raises UndefinedFunctionError if the module's info isn't in a loaded bundle", () => {
       for (const item of [
         "attributes",
@@ -23136,7 +23194,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the server has no bundles.
     it("raises ArgumentError for an unknown item if the module's info isn't in a loaded bundle", () => {
       assertBoxedError(
         () => get_module_info(Type.atom("erlang"), Type.atom("abc")),
@@ -23209,7 +23267,7 @@ describe("Erlang", () => {
       assert.isTrue(Type.isPid(group_leader()));
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("returns the user device by default, with and without the scheduler", () => {
       assert.strictEqual(group_leader(), StandardDevices.userPid);
 
@@ -23217,7 +23275,7 @@ describe("Erlang", () => {
       assert.strictEqual(group_leader(), StandardDevices.userPid);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("returns the group leader that was set, with and without the scheduler", () => {
       ERTS.groupLeader = ERTS.INIT_PID;
       assert.strictEqual(group_leader(), ERTS.INIT_PID);
@@ -23230,7 +23288,8 @@ describe("Erlang", () => {
       assert.strictEqual(group_leader(), ERTS.INIT_PID);
     });
 
-    // Client-only
+    // Client-only: it sets the group leader in the client's scheduler. The group_leader/2 tests
+    // cover the behavior.
     it("returns the group leader of the spawned process that calls it", () => {
       ERTS.scheduler = Scheduler;
 
@@ -23994,6 +24053,7 @@ describe("Erlang", () => {
     });
 
     describe("client-only behaviour", () => {
+      // Client-only: the BEAM has no JavaScript failures.
       it("passes on a JavaScript failure", () => {
         const failure = new RangeError("Array buffer allocation failed");
         const stub = sinon.stub(Bitstring, "concat").throws(failure);
@@ -24010,6 +24070,7 @@ describe("Erlang", () => {
         assert.strictEqual(caught, failure);
       });
 
+      // Client-only: Elixir can't build a string holding a lone surrogate.
       it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
         const result = iolist_to_binary(
           Type.list([Bitstring.fromText("a\ud800")]),
@@ -24107,6 +24168,7 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: the BEAM has no JavaScript failures.
     describe("client-only behaviour", () => {
       it("passes on a JavaScript failure", () => {
         const failure = new RangeError("Array buffer allocation failed");
@@ -24403,6 +24465,20 @@ describe("Erlang", () => {
         buildArgumentErrorMsg(1, "not an integer"),
       );
     });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_integer(integer5, integer1, atomA);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("is_integer", Type.list([integer5, integer1, atomA])),
+      ]);
+    });
   });
 
   describe("is_list/1", () => {
@@ -24588,7 +24664,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only, with no Elixir consistency twin - the server always has a scheduler.
+    // Client-only: the BEAM always has a scheduler.
     it("only the root process is alive when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -24600,7 +24676,7 @@ describe("Erlang", () => {
       assertBoxedFalse(is_process_alive(Scheduler.pidFor(1)));
     });
 
-    // Client-only, with no Elixir consistency twin - the server always has a scheduler.
+    // Client-only: the BEAM always has a scheduler.
     it("raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -25108,12 +25184,12 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace("erlang", Erlang, "link", [atomA], "_link", 2);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -25357,7 +25433,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -25369,7 +25445,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -25893,6 +25969,7 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     describe("client-only behaviour", () => {
       it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
         const result = list_to_binary(
@@ -26937,6 +27014,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, ERTS.INIT_PID);
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("textual representation of a server node PID", () => {
       ERTS.nodeTable.getLocalIncarnationId("server1", 5);
 
@@ -26946,6 +27024,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("reads back what pid_to_list/1 writes for a server node PID", () => {
       const pid = Type.pid("server1", [11, 222, 5]);
       const result = fun(Erlang["pid_to_list/1"](pid));
@@ -26990,6 +27069,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("largest numbers of a server node PID", () => {
       ERTS.nodeTable.getLocalIncarnationId("server1", 5);
 
@@ -26999,6 +27079,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("numbers of a server node PID that wrap around at 32 bits", () => {
       ERTS.nodeTable.getLocalIncarnationId("server1", 5);
 
@@ -27169,6 +27250,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("textual representation of a server node port", () => {
       ERTS.nodeTable.getLocalIncarnationId("server1", 5);
 
@@ -27178,6 +27260,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("reads back what port_to_list/1 writes for a server node port", () => {
       // The client's node with another creation counts as another node.
       const nodes = [
@@ -27263,6 +27346,7 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("ID over 60 bits of a server node port", () => {
       ERTS.nodeTable.getLocalIncarnationId("server1", 5);
 
@@ -27418,6 +27502,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("valid textual representation of reference for remote node", () => {
       // First create a server node mapping
       ERTS.nodeTable.getLocalIncarnationId("server1", 5);
@@ -27564,7 +27649,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only mechanics, no Elixir consistency test counterpart
+    // Client-only: the worker pool is the client's own.
     it("own reference with a scheduler ID, with the worker pool", () => {
       const workerPool = ERTS.workerPool;
       ERTS.workerPool = {maxSize: 8};
@@ -27619,6 +27704,7 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("reads back what ref_to_list/1 writes for each number of ID words of another node", () => {
       // The client's node with another creation counts as another node.
       const nodes = [
@@ -27661,6 +27747,7 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: the BEAM makes a new reference from the text.
     it("gives the original object for the reference of an ETS table", () => {
       const ref = ERTS.etsTables.create({
         heir: null,
@@ -27687,6 +27774,7 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: the BEAM knows the node only while it's connected to it.
     it("reference of a server node with 5 ID words", () => {
       ERTS.nodeTable.getLocalIncarnationId("server1", 5);
 
@@ -27711,7 +27799,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only mechanics, no Elixir consistency test counterpart
+    // Client-only: the BEAM has no native JavaScript objects.
     it("keeps the native object after the first reference is gone", async () => {
       const copy = (() =>
         list_to_ref(
@@ -27959,6 +28047,7 @@ describe("Erlang", () => {
       assert.isAtMost(Type.integerToBigInt(second), 59n);
     });
 
+    // Client-only: the BEAM's clock can't be set, and its time zone is shared by all tests.
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -28263,6 +28352,7 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: the time zone is set for the whole BEAM, so setting it would affect other tests.
     describe("client-only behaviour", () => {
       const withTimeZone = (timeZone, fun) => {
         const originalTimeZone = process.env.TZ;
@@ -28894,11 +28984,18 @@ describe("Erlang", () => {
   describe("make_ref/0", () => {
     const make_ref = Erlang["make_ref/0"];
 
-    it("generates a new reference", () => {
+    it("returns a reference", () => {
       const result = make_ref();
 
       assert.isTrue(Type.isReference(result));
       assert.strictEqual(result.node, ERTS.nodeTable.CLIENT_NODE);
+    });
+
+    it("consecutive calls return unique references", () => {
+      const ref1 = make_ref();
+      const ref2 = make_ref();
+
+      assert.isFalse(Interpreter.isStrictlyEqual(ref1, ref2));
     });
   });
 
@@ -30559,8 +30656,7 @@ describe("Erlang", () => {
         }
       });
 
-      // The server prints numbers of its own for these, so they can't be mirrored by the consistency
-      // tests.
+      // Client-only: the server prints numbers of its own for these.
       it("prints PIDs, ports, references and local funs in errors", () => {
         const clientNode = ERTS.nodeTable.CLIENT_NODE;
         const clientCreation = ERTS.nodeTable.clientCreation;
@@ -30814,8 +30910,7 @@ describe("Erlang", () => {
           );
         });
 
-        // The server prints the fields in the order of its atom table, so this can't be mirrored by
-        // the consistency tests.
+        // Client-only: the server prints the fields in the order of its atom table.
         it("prints the fields of a native record in declaration order", () => {
           const printed = buildRecord({y: integer1, x: integer2});
 
@@ -31652,8 +31747,7 @@ describe("Erlang", () => {
           }
         });
 
-        // The limit is the client's own, since the server's depends on its C stack, so these can't be
-        // mirrored by the consistency tests.
+        // Client-only: the limit is the client's own, since the server's depends on its C stack.
         it("builds terms up to 8,000 levels deep", () => {
           const maxDepth = 8000;
 
@@ -31674,7 +31768,7 @@ describe("Erlang", () => {
           }
         });
 
-        // The limit is the client's own here too.
+        // Client-only: the limit is the client's own, since the server's depends on its C stack.
         it("returns an error for a term 8,001 levels deep", () => {
           const tooDeep = 8001;
 
@@ -31715,7 +31809,7 @@ describe("Erlang", () => {
       );
     });
 
-    // The server answers this, so it can't be mirrored by the consistency tests.
+    // Client-only: the server answers this.
     describe("what Hologram doesn't implement yet", () => {
       it("throws for the trace dialect", () => {
         const spec = Type.list([
@@ -31955,7 +32049,7 @@ describe("Erlang", () => {
       );
     });
 
-    // JS only: no MD5 function makes such a context, and the BEAM reads out of bounds on it.
+    // Client-only: no MD5 function makes such a context, and the BEAM reads out of bounds on it.
     it("raises ArgumentError if the pending byte count is above 64", () => {
       const context = Bitstring.fromHex(
         "0123456789abcdeffedcba9876543210" +
@@ -32174,7 +32268,7 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(context, expected);
     });
 
-    // JS only: no MD5 function makes such a context, and the BEAM writes out of bounds on it.
+    // Client-only: no MD5 function makes such a context, and the BEAM writes out of bounds on it.
     it("raises ArgumentError if the pending byte count is above 64", () => {
       const context = Bitstring.fromHex(
         "0123456789abcdeffedcba9876543210" +
@@ -32413,7 +32507,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only, since the BEAM takes nonode@nohost for its own node
+    // Client-only: the BEAM takes nonode@nohost for its own node.
     it("sends DOWN with noconnection at once for a name on nonode@nohost, also one a process has here", () => {
       const item = Type.tuple([name, Type.atom("nonode@nohost")]);
 
@@ -32586,7 +32680,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only, since the BEAM takes nonode@nohost for its own node
+    // Client-only: the BEAM takes nonode@nohost for its own node.
     it("raises ArgumentError if a port item is a name on nonode@nohost", () => {
       assertBoxedError(
         () => monitor(port, Type.tuple([name, Type.atom("nonode@nohost")])),
@@ -32629,7 +32723,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -32641,7 +32735,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -32959,7 +33053,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the server gives no way to read it.
     it("keeps whether priority was given, on the monitor and not on its alias", () => {
       const {pid} = spawnWaiting();
       const alias = aliasOption("demonitor");
@@ -33042,7 +33136,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -33325,6 +33419,7 @@ describe("Erlang", () => {
       assert.isTrue(t2 >= t1);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       it("uses fast path for small values (< 9_007_199_254 ms / ~104 days)", () => {
         const originalNow = performance.now;
@@ -34106,6 +34201,7 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const lastMicroseconds = 1_712_345_678_999_999n;
 
@@ -34356,7 +34452,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - the BEAM opens a port here.
+    // Client-only: the BEAM opens a port here.
     it("command", () => {
       assertBoxedError(
         () =>
@@ -34369,7 +34465,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only, with no Elixir consistency twin - the BEAM opens a port here.
+    // Client-only: the BEAM opens a port here.
     it("file descriptors", () => {
       assertBoxedError(
         () =>
@@ -34845,7 +34941,8 @@ describe("Erlang", () => {
       ]);
     });
 
-    // These have no Elixir consistency twins.
+    // Client-only: how a binary is held, the code of a compiled fun and the order of a native
+    // record's fields are given by hand, which the server can't do.
     describe("client-only behaviour", () => {
       it("binary held as bytes", () => {
         assertHash(Bitstring.fromBytes([104, 101, 108, 108, 111]), 476327964);
@@ -35293,7 +35390,8 @@ describe("Erlang", () => {
       ]);
     });
 
-    // These have no Elixir consistency twins.
+    // Client-only: how a binary is held, the code of a compiled fun and the order of a native
+    // record's fields are given by hand, which the server can't do.
     describe("client-only behaviour", () => {
       it("binary held as bytes", () => {
         assertHash(Bitstring.fromBytes([104, 101, 108, 108, 111]), 1658093459);
@@ -36803,7 +36901,7 @@ describe("Erlang", () => {
       assert.isNull(Scheduler.current().flags);
     });
 
-    // Client-only
+    // Client-only: the BEAM crashes there.
     it("raises ArgumentError if a heap size is past the largest one", () => {
       for (const name of ["min_bin_vheap_size", "min_heap_size"]) {
         assertBoxedError(
@@ -36830,7 +36928,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the names of the counters are internal to the client.
     it("raises ArgumentError if the flag is the name of a monitor_nodes counter", () => {
       process_flag(
         Type.tuple([Type.atom("monitor_nodes"), Type.map()]),
@@ -36887,7 +36985,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid flag", () => {
       ERTS.scheduler = null;
 
@@ -36905,18 +37003,42 @@ describe("Erlang", () => {
     const process_info = Erlang["process_info/2"];
 
     const itemNames = [
+      "async_dist",
+      "backtrace",
+      "binary",
+      "catchlevel",
       "current_function",
+      "current_location",
       "current_stacktrace",
       "dictionary",
+      "error_handler",
+      "fullsweep_after",
+      "garbage_collection",
+      "group_leader",
       "heap_size",
       "initial_call",
+      "label",
+      "last_calls",
       "links",
+      "magic_ref",
+      "max_heap_size",
+      "message_queue_data",
       "message_queue_len",
       "messages",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "monitored_by",
+      "monitors",
+      "parent",
+      "priority",
+      "priority_messages",
       "reductions",
       "registered_name",
+      "sequential_trace_token",
       "stack_size",
       "status",
+      "suspending",
+      "trace",
       "trap_exit",
     ];
 
@@ -36990,17 +37112,235 @@ describe("Erlang", () => {
       );
     }
 
-    describe("current_function, heap_size, initial_call, reductions and stack_size", () => {
-      function assertInfos(pid) {
-        assertInfo(pid, "current_function", Type.atom("undefined"));
-        assertInfo(pid, "heap_size", integer0);
+    describe("the flag items and garbage_collection", () => {
+      const sizeLimit = (size) =>
+        Type.map([
+          [Type.atom("size"), Type.integer(size)],
+          [Type.atom("error_logger"), Type.boolean(true)],
+          [Type.atom("include_shared_binaries"), Type.boolean(false)],
+          [Type.atom("kill"), Type.boolean(true)],
+        ]);
 
-        assertInfo(
-          pid,
-          "initial_call",
-          Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
+      // Each flag's default and another value
+      const flags = [
+        ["async_dist", Type.boolean(false), Type.boolean(true)],
+        ["error_handler", Type.atom("error_handler"), atomA],
+        ["fullsweep_after", Type.integer(65535), Type.integer(3)],
+        ["max_heap_size", sizeLimit(0), sizeLimit(9000000)],
+        ["message_queue_data", Type.atom("on_heap"), Type.atom("off_heap")],
+        ["min_bin_vheap_size", Type.integer(46422), Type.integer(75113)],
+        ["min_heap_size", Type.integer(233), Type.integer(376)],
+        ["priority", Type.atom("normal"), Type.atom("high")],
+      ];
+
+      const garbageCollection = (values) =>
+        Type.keywordList([
+          [Type.atom("max_heap_size"), values.max_heap_size],
+          [Type.atom("min_bin_vheap_size"), values.min_bin_vheap_size],
+          [Type.atom("min_heap_size"), values.min_heap_size],
+          [Type.atom("fullsweep_after"), values.fullsweep_after],
+          [Type.atom("minor_gcs"), integer0],
+        ]);
+
+      function assertValues(pid, values) {
+        for (const [name, value] of Object.entries(values)) {
+          assertInfo(pid, name, value);
+        }
+
+        assertInfo(pid, "garbage_collection", garbageCollection(values));
+      }
+
+      const defaults = Object.fromEntries(
+        flags.map(([name, value]) => [name, value]),
+      );
+
+      const others = Object.fromEntries(
+        flags.map(([name, _default, value]) => [name, value]),
+      );
+
+      function setOthers() {
+        for (const [name, value] of Object.entries(others)) {
+          Erlang["process_flag/2"](Type.atom(name), value);
+        }
+      }
+
+      it("the process itself", () => {
+        assertValues(ERTS.INIT_PID, defaults);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertValues(pid, defaults);
+
+          setOthers();
+          assertValues(pid, others);
+        });
+
+        assertValues(ERTS.INIT_PID, defaults);
+      });
+
+      it("a waiting process", () => {
+        assertValues(spawnWaiting().pid, defaults);
+
+        const process = Scheduler.spawn(() => {
+          setOthers();
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertValues(process.pid, others);
+      });
+
+      // Client-only: the Elixir tests can't change the system flags of the node they run on.
+      it("give a default changed by a system flag only for a process spawned after the change", () => {
+        const before = spawnWaiting();
+
+        ERTS.systemFlags.setProcessDefault("min_heap_size", Type.integer(1598));
+
+        assertValues(before.pid, defaults);
+
+        assertValues(spawnWaiting().pid, {
+          ...defaults,
+          min_heap_size: Type.integer(1598),
+        });
+      });
+    });
+
+    describe("group_leader", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "group_leader", StandardDevices.userPid);
+
+        const leader = spawnWaiting().pid;
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertInfo(pid, "group_leader", StandardDevices.userPid);
+
+          ERTS.groupLeader = leader;
+          assertInfo(pid, "group_leader", leader);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        assertInfo(process.pid, "group_leader", StandardDevices.userPid);
+
+        const leader = spawnWaiting().pid;
+        process.groupLeader = leader;
+
+        assertInfo(process.pid, "group_leader", leader);
+        assertInfo(ERTS.INIT_PID, "group_leader", StandardDevices.userPid);
+      });
+    });
+
+    describe("label", () => {
+      const key = Type.atom("$process_label");
+
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "label", Type.atom("undefined"));
+
+        ERTS.processDictionary.put(key, atomA);
+        assertInfo(ERTS.INIT_PID, "label", atomA);
+      });
+
+      it("a waiting process", () => {
+        ERTS.processDictionary.put(key, atomA);
+        assertInfo(spawnWaiting().pid, "label", Type.atom("undefined"));
+
+        const process = Scheduler.spawn(() => {
+          ERTS.processDictionary.put(key, atomB);
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertInfo(process.pid, "label", atomB);
+      });
+    });
+
+    describe("last_calls", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "last_calls", Type.boolean(false));
+      });
+
+      it("a waiting process", () => {
+        assertInfo(spawnWaiting().pid, "last_calls", Type.boolean(false));
+      });
+
+      // Client-only: the BEAM gives the list of the saved calls.
+      it("is false also with the save_calls flag set", () => {
+        Erlang["process_flag/2"](Type.atom("save_calls"), Type.integer(10));
+
+        assertInfo(ERTS.INIT_PID, "last_calls", Type.boolean(false));
+      });
+    });
+
+    describe("binary, magic_ref, sequential_trace_token and trace", () => {
+      function assertConstants(pid) {
+        assertInfo(pid, "binary", Type.list());
+        assertInfo(pid, "magic_ref", Type.list());
+        assertInfo(pid, "sequential_trace_token", Type.list());
+        assertInfo(pid, "trace", integer0);
+      }
+
+      it("the process itself", () => {
+        assertConstants(ERTS.INIT_PID);
+        runInProcess(() => assertConstants(Scheduler.current().pid));
+      });
+
+      it("a waiting process", () => {
+        assertConstants(spawnWaiting().pid);
+      });
+    });
+
+    describe("catchlevel", () => {
+      // Calls the function from one that catches errors.
+      const callInCatch = (fun) => (stack) => {
+        const catcher = (stack) => stack.pop();
+        catcher.catches = true;
+        stack.push(catcher);
+
+        return fun(stack);
+      };
+
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "catchlevel", integer0);
+
+        const levels = [];
+
+        const logLevel = (stack) => {
+          const {pid} = Scheduler.current();
+          levels.push(process_info(pid, Type.atom("catchlevel")));
+
+          return stack.pop();
+        };
+
+        Scheduler.spawn(logLevel, []);
+        Scheduler.spawn(callInCatch(logLevel), []);
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          levels,
+          [integer0, integer1].map((level) =>
+            Type.tuple([Type.atom("catchlevel"), level]),
+          ),
+        );
+      });
+
+      it("a waiting process", () => {
+        assertInfo(spawnWaiting().pid, "catchlevel", integer0);
+
+        const process = Scheduler.spawn(
+          callInCatch(() => Scheduler.pause(() => null)),
+          [],
         );
 
+        Scheduler.run();
+        assertInfo(process.pid, "catchlevel", integer1);
+      });
+    });
+
+    describe("heap_size, reductions and stack_size", () => {
+      function assertInfos(pid) {
+        assertInfo(pid, "heap_size", integer0);
         assertInfo(pid, "reductions", integer0);
         assertInfo(pid, "stack_size", integer0);
       }
@@ -37014,9 +37354,324 @@ describe("Erlang", () => {
         assertInfos(spawnWaiting().pid);
       });
 
-      // Client-only
+      // Client-only: the root process is the client's own.
       it("the root process while another process runs", () => {
         runInProcess(() => assertInfos(ERTS.INIT_PID));
+      });
+    });
+
+    describe("initial_call", () => {
+      const call = (module, fun, arity) =>
+        Type.tuple([Type.atom(module), Type.atom(fun), Type.integer(arity)]);
+
+      it("the process itself", () => {
+        runInProcess(() =>
+          assertInfo(
+            Scheduler.current().pid,
+            "initial_call",
+            call("erlang", "apply", 2),
+          ),
+        );
+      });
+
+      it("a process spawned with a fun", () => {
+        assertInfo(
+          spawnWaiting().pid,
+          "initial_call",
+          call("erlang", "apply", 2),
+        );
+      });
+
+      it("a process spawned with a module, a function and args", () => {
+        const args = [atomA, atomB, Type.list([integer1])];
+        const expected = call("a", "b", 1);
+
+        assertInfo(Erlang["spawn/3"](...args), "initial_call", expected);
+
+        assertInfo(
+          Erlang["spawn_opt/4"](...args, Type.list()),
+          "initial_call",
+          expected,
+        );
+      });
+
+      // Client-only: the process of an Elixir test isn't init.
+      it("the root process, also while another process runs", () => {
+        const expected = call("erl_init", "start", 2);
+
+        assertInfo(ERTS.INIT_PID, "initial_call", expected);
+
+        runInProcess(() => assertInfo(ERTS.INIT_PID, "initial_call", expected));
+      });
+
+      // Client-only: on the BEAM the device is a process with an initial call of its own.
+      it("a standard output device", () => {
+        assertInfo(
+          StandardDevices.userPid,
+          "initial_call",
+          call("erlang", "apply", 2),
+        );
+      });
+    });
+
+    describe("parent", () => {
+      it("the process itself", () => {
+        runInProcess(() =>
+          assertInfo(Scheduler.current().pid, "parent", ERTS.INIT_PID),
+        );
+      });
+
+      it("a process spawned by another one that ended", () => {
+        let parentPid = null;
+        let childPid = null;
+
+        runInProcess(() => {
+          parentPid = Scheduler.current().pid;
+          childPid = Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
+        });
+
+        assertInfo(childPid, "parent", parentPid);
+      });
+
+      // Client-only: the process of an Elixir test has a parent.
+      it("the root process and a standard output device, which have none", () => {
+        for (const pid of [ERTS.INIT_PID, StandardDevices.userPid]) {
+          assertInfo(pid, "parent", Type.atom("undefined"));
+        }
+      });
+    });
+
+    describe("current_function, current_location and backtrace", () => {
+      const undefinedAtom = Type.atom("undefined");
+
+      function buildFrame(functionName, location = {}) {
+        return {
+          ...CallStack.newFrame("my_module", functionName, 1),
+          file: "my_module.erl",
+          line: 3,
+          ...location,
+        };
+      }
+
+      const frames = [
+        buildFrame("outer"),
+        {...buildFrame("tail_caller"), hidden: true},
+        buildFrame("inner", {line: 5}),
+      ];
+
+      const backtrace =
+        "Program counter: (my_module:inner/1 at my_module.erl:5)\n\n" +
+        "Return addr (my_module:outer/1 at my_module.erl:3)\n";
+
+      // The call is the module, the function and the arity, or null.
+      function assertCall(pid, call, location, backtrace) {
+        const mfa =
+          call === null
+            ? null
+            : [Type.atom(call[0]), Type.atom(call[1]), Type.integer(call[2])];
+
+        assertInfo(
+          pid,
+          "current_function",
+          mfa === null ? undefinedAtom : Type.tuple(mfa),
+        );
+
+        assertInfo(
+          pid,
+          "current_location",
+          mfa === null ? undefinedAtom : Type.tuple([...mfa, location]),
+        );
+
+        assertInfo(pid, "backtrace", Type.bitstring(backtrace));
+      }
+
+      function assertInner(pid) {
+        assertCall(
+          pid,
+          ["my_module", "inner", 1],
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+            Type.tuple([Type.atom("line"), Type.integer(5)]),
+          ]),
+          backtrace,
+        );
+      }
+
+      // Defines functions whose stacks are like the ones of the compiled code: wait/1 waits in itself,
+      // and outer/0 calls it.
+      function defineWaiting() {
+        const wait = Interpreter.definePausableFunction(
+          "process_info_test",
+          "wait",
+          1,
+          (stack) => {
+            stack.push(wait.code);
+            return Scheduler.pause(() => null);
+          },
+        );
+
+        wait.code = wait.entry;
+
+        const code = (stack) => {
+          stack.push(code, 2);
+          return wait.entry;
+        };
+
+        return Interpreter.definePausableFunction(
+          "process_info_test",
+          "outer",
+          0,
+          code,
+        );
+      }
+
+      afterEach(() => {
+        delete globalThis.Erlang_Process_Info_Test;
+      });
+
+      it("the process itself", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+        assertInner(ERTS.INIT_PID);
+
+        runInProcess(() => {
+          const {pid} = Scheduler.current();
+          assertCall(pid, null, null, "");
+
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          assertInner(pid);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = Scheduler.spawn(() => {
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertInner(process.pid);
+      });
+
+      // Client-only: on the BEAM it can start running at once.
+      it("a process that hasn't run yet", () => {
+        assertCall(
+          Erlang["spawn/3"](atomA, atomB, Type.list([integer1])),
+          ["a", "b", 1],
+          Type.list(),
+          "Program counter: (a:b/1)\n",
+        );
+
+        assertCall(
+          Scheduler.spawn(() => null, []).pid,
+          ["erlang", "apply", 2],
+          Type.list(),
+          "Program counter: (erlang:apply/2)\n",
+        );
+      });
+
+      it("a process that hibernates with a function to wake up in", () => {
+        const process = Scheduler.spawn(() => {
+          ["erlang", "self", Type.list()].forEach((arg, index) => {
+            Scheduler.state.x[index] =
+              typeof arg === "string" ? Type.atom(arg) : arg;
+          });
+
+          return Scheduler.hibernate;
+        }, []);
+
+        Scheduler.run();
+
+        assertCall(
+          process.pid,
+          ["erlang", "hibernate", 3],
+          Type.list(),
+          "Program counter: (unknown function)\n",
+        );
+      });
+
+      // Client-only: the BEAM always has a stacktrace.
+      it("a waiting process without frames, whose functions are on its stack", () => {
+        const process = Scheduler.spawn(defineWaiting().entry, []);
+        Scheduler.run();
+
+        assertCall(
+          process.pid,
+          ["process_info_test", "wait", 1],
+          Type.list(),
+          "Program counter: (process_info_test:wait/1)\n\n" +
+            "Return addr (process_info_test:outer/0)\n",
+        );
+      });
+
+      // Client-only: the BEAM always has a stacktrace.
+      it("the process itself without frames, whose callers are on its stack", () => {
+        let assertInfos = null;
+
+        const inner = () => {
+          assertInfos();
+          return Scheduler.state.stack.pop();
+        };
+
+        const code = (stack, label) => {
+          if (label === 2) return stack.pop();
+
+          stack.push(code, 2);
+          return inner;
+        };
+
+        const outer = Interpreter.definePausableFunction(
+          "process_info_test",
+          "outer",
+          0,
+          code,
+        );
+
+        assertInfos = () =>
+          assertCall(
+            Scheduler.current().pid,
+            null,
+            null,
+            "Program counter: (unknown function)\n\n" +
+              "Return addr (process_info_test:outer/0)\n",
+          );
+
+        const process = Scheduler.spawn(outer.entry, []);
+        Scheduler.run();
+
+        assert.strictEqual(process.error, null);
+        assert.strictEqual(process.status, "done");
+      });
+
+      // Client-only: the root process is the client's own.
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertCall(ERTS.INIT_PID, null, null, ""));
+
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+        runInProcess(() => assertInner(ERTS.INIT_PID));
+      });
+
+      // Client-only: on the BEAM the device is a process with a stacktrace of its own.
+      it("a standard output device", () => {
+        assertCall(StandardDevices.userPid, null, null, "");
+      });
+
+      // Client-only: the Elixir tests can't change the depth of the node they run on.
+      it("aren't limited by the backtrace_depth", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+        CallStack.backtraceDepth = 0;
+
+        assertInner(ERTS.INIT_PID);
+      });
+
+      // Client-only: the text has the BEAM's addresses and values there.
+      it("backtrace gives no location for a frame without one, and quotes the names", () => {
+        ERTS.callStack.push(CallStack.newFrame("Elixir.My.Module", "a b", 0));
+
+        assertInfo(
+          ERTS.INIT_PID,
+          "backtrace",
+          Type.bitstring("Program counter: ('Elixir.My.Module':'a b'/0)\n"),
+        );
       });
     });
 
@@ -37079,14 +37734,14 @@ describe("Erlang", () => {
         assertInfo(process.pid, "current_stacktrace", stacktrace);
       });
 
-      // Client-only
+      // Client-only: on the BEAM it can start running at once.
       it("a process that hasn't run yet", () => {
         const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
 
         assertInfo(process.pid, "current_stacktrace", Type.list());
       });
 
-      // Client-only
+      // Client-only: on the BEAM the device is a process with a stacktrace of its own.
       it("a standard output device", () => {
         assertInfo(StandardDevices.userPid, "current_stacktrace", Type.list());
       });
@@ -37099,7 +37754,7 @@ describe("Erlang", () => {
         assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace);
       });
 
-      // Client-only
+      // Client-only: ExUnit raises the limit of the node.
       it("gives at most 8 entries, the innermost ones", () => {
         for (let i = 1; i <= 10; ++i) {
           ERTS.callStack.push(buildFrame(`fun_${i}`));
@@ -37128,7 +37783,7 @@ describe("Erlang", () => {
         assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list());
       });
 
-      // Client-only
+      // Client-only: the frame is the one of the client's port.
       it("leaves out the frame of process_info/2 itself", () => {
         const item = Type.atom("current_stacktrace");
         frames.forEach((frame) => ERTS.callStack.push(frame));
@@ -37148,7 +37803,7 @@ describe("Erlang", () => {
         }
       });
 
-      // Client-only
+      // Client-only: the root process is the client's own.
       it("the root process while another process runs", () => {
         runInProcess(() =>
           assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list()),
@@ -37221,7 +37876,7 @@ describe("Erlang", () => {
         );
       });
 
-      // Client-only
+      // Client-only: the root process is the client's own.
       it("the root process while another process runs", () => {
         runInProcess(() => assertEmpty(ERTS.INIT_PID));
 
@@ -37259,6 +37914,139 @@ describe("Erlang", () => {
           "links",
           Type.list([process2.pid, process3.pid]),
         );
+      });
+
+      // Client-only: only the client has web workers.
+      it("leave out a process in a web worker that is being unlinked", () => {
+        const process = spawnWaiting();
+        const otherNumber = ProcessNumber.encode(1, 1, 3);
+        const otherPid = Scheduler.pidFor(otherNumber);
+
+        Scheduler.handleLink(process.id, otherNumber);
+        assertInfo(process.pid, "links", Type.list([otherPid]));
+
+        // The unlink waits for the answer of the other side.
+        process.links.get(Type.encodeMapKey(otherPid)).unlinkId = 1;
+        assertInfo(process.pid, "links", Type.list());
+      });
+    });
+
+    describe("monitors and monitored_by", () => {
+      const monitorItem = (process) =>
+        Type.tuple([Type.atom("process"), process.pid]);
+
+      function monitor(owner, target, item = target.pid) {
+        const ref = ERTS.uniqueReference();
+        Scheduler.monitor(owner, target, ref, Type.atom("process"), item);
+
+        return ref;
+      }
+
+      it("the process itself", () => {
+        const process = spawnWaiting();
+        const root = Scheduler.current();
+
+        assertInfo(root.pid, "monitors", Type.list());
+        assertInfo(root.pid, "monitored_by", Type.list());
+
+        const ref = monitor(root, process);
+        const ref2 = monitor(process, root);
+
+        assertInfo(root.pid, "monitors", Type.list([monitorItem(process)]));
+        assertInfo(root.pid, "monitored_by", Type.list([process.pid]));
+
+        Scheduler.demonitor(root, ref);
+        Scheduler.demonitor(process, ref2);
+
+        assertInfo(root.pid, "monitors", Type.list());
+        assertInfo(root.pid, "monitored_by", Type.list());
+      });
+
+      it("a waiting process with many monitors", () => {
+        const process = spawnWaiting();
+        const process2 = spawnWaiting();
+        const process3 = spawnWaiting();
+
+        monitor(process, process2);
+        monitor(process, process3);
+        monitor(process, process2);
+        monitor(process3, process2);
+
+        assertInfo(
+          process.pid,
+          "monitors",
+          Type.list([process2, process3, process2].map(monitorItem)),
+        );
+
+        assertInfo(process.pid, "monitored_by", Type.list());
+
+        assertInfo(
+          process2.pid,
+          "monitored_by",
+          Type.list([process.pid, process.pid, process3.pid]),
+        );
+      });
+
+      it("a monitor made with a registered name", () => {
+        const name = Type.atom("my_process_info_name");
+        const process = spawnWaiting();
+        Scheduler.register(name, process);
+
+        Erlang["monitor/2"](Type.atom("process"), name);
+
+        assertInfo(
+          ERTS.INIT_PID,
+          "monitors",
+          Type.list([
+            Type.tuple([
+              Type.atom("process"),
+              Type.tuple([name, Erlang["node/0"]()]),
+            ]),
+          ]),
+        );
+
+        assertInfo(process.pid, "monitored_by", Type.list([ERTS.INIT_PID]));
+      });
+
+      it("a monitor of the time offset", () => {
+        const type = Type.atom("time_offset");
+        const item = Type.atom("clock_service");
+
+        Erlang["monitor/2"](type, item);
+
+        assertInfo(
+          ERTS.INIT_PID,
+          "monitors",
+          Type.list([Type.tuple([type, item])]),
+        );
+      });
+
+      // Client-only: only the client has web workers.
+      it("a monitor of a process in a web worker", () => {
+        const process = spawnWaiting();
+        const owner = spawnWaiting();
+        const remoteNumber = ProcessNumber.encode(1, 1, 3);
+
+        Scheduler.handleMonitor(
+          process.id,
+          remoteNumber,
+          Type.encodeMapKey(ERTS.uniqueReference()),
+        );
+
+        monitor(owner, process);
+
+        assertInfo(
+          process.pid,
+          "monitored_by",
+          Type.list([Scheduler.pidFor(remoteNumber), owner.pid]),
+        );
+      });
+
+      it("leave out a monitor of the process itself", () => {
+        Erlang["monitor/2"](Type.atom("process"), ERTS.INIT_PID);
+
+        assertInfo(ERTS.INIT_PID, "monitors", Type.list());
+        assertInfo(ERTS.INIT_PID, "monitored_by", Type.list());
       });
     });
 
@@ -37303,6 +38091,40 @@ describe("Erlang", () => {
       });
     });
 
+    describe("priority_messages", () => {
+      const priority = Type.list([Type.atom("priority")]);
+
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "priority_messages", Type.boolean(false));
+
+        const ref = Erlang["alias/1"](priority);
+        assertInfo(ERTS.INIT_PID, "priority_messages", Type.boolean(true));
+
+        Erlang["unalias/1"](ref);
+        assertInfo(ERTS.INIT_PID, "priority_messages", Type.boolean(false));
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        const process2 = spawnWaiting();
+        Scheduler.link(process, process2, true);
+
+        assertInfo(process.pid, "priority_messages", Type.boolean(true));
+        assertInfo(process2.pid, "priority_messages", Type.boolean(false));
+      });
+
+      it("a process with a priority monitor", () => {
+        const {pid} = spawnWaiting();
+        const ref = Erlang["monitor/3"](Type.atom("process"), pid, priority);
+
+        assertInfo(ERTS.INIT_PID, "priority_messages", Type.boolean(true));
+        assertInfo(pid, "priority_messages", Type.boolean(false));
+
+        Erlang["demonitor/1"](ref);
+        assertInfo(ERTS.INIT_PID, "priority_messages", Type.boolean(false));
+      });
+    });
+
     describe("registered_name", () => {
       const item = Type.atom("registered_name");
       const name = Type.atom("my_process_info_name");
@@ -37338,6 +38160,96 @@ describe("Erlang", () => {
       });
     });
 
+    describe("the items of a sensitive process", () => {
+      const keyItem = Type.tuple([Type.atom("dictionary"), atomA]);
+      const labelKey = Type.atom("$process_label");
+      const labelKeyItem = Type.tuple([Type.atom("dictionary"), labelKey]);
+
+      function makeSensitive() {
+        ERTS.processDictionary.put(atomA, integer1);
+        ERTS.processDictionary.put(labelKey, atomB);
+        ERTS.callStack.push(CallStack.newFrame("my_module", "my_fun", 1));
+
+        Erlang["process_flag/2"](Type.atom("sensitive"), Type.boolean(true));
+      }
+
+      function assertHidden(pid) {
+        Scheduler.send(pid, atomA);
+
+        assertInfo(pid, "messages", Type.list());
+        assertInfo(pid, "dictionary", Type.list());
+        assertInfo(pid, keyItem, Type.atom("undefined"));
+        assertInfo(pid, labelKeyItem, Type.atom("undefined"));
+        assertInfo(pid, "backtrace", Type.bitstring(""));
+
+        // The other items stay, like these ones
+        assertInfo(
+          pid,
+          "current_function",
+          Type.tuple([Type.atom("my_module"), Type.atom("my_fun"), integer1]),
+        );
+
+        assertInfo(pid, "label", atomB);
+        assertInfo(pid, "message_queue_len", integer1);
+      }
+
+      it("the process itself", () => {
+        runInProcess(() => {
+          makeSensitive();
+          assertHidden(Scheduler.current().pid);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = Scheduler.spawn(() => {
+          makeSensitive();
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertHidden(process.pid);
+      });
+
+      it("has a message_queue_len of 0 only in a list with messages", () => {
+        const names = ["message_queue_len", "messages", "links"];
+
+        const [length, messages, links] = names.map((name) => Type.atom(name));
+        const emptyMessages = Type.tuple([messages, Type.list()]);
+        const lengthInfo = (value) => Type.tuple([length, value]);
+        const linksInfo = Type.tuple([links, Type.list()]);
+
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        makeSensitive();
+
+        for (const [items, expected] of [
+          [
+            [length, messages],
+            [lengthInfo(integer0), emptyMessages],
+          ],
+          [
+            [messages, length],
+            [emptyMessages, lengthInfo(integer0)],
+          ],
+          [
+            [length, links],
+            [lengthInfo(integer1), linksInfo],
+          ],
+        ]) {
+          assert.deepStrictEqual(
+            process_info(ERTS.INIT_PID, Type.list(items)),
+            Type.list(expected),
+          );
+        }
+      });
+
+      it("come back once the flag is off", () => {
+        makeSensitive();
+        Erlang["process_flag/2"](Type.atom("sensitive"), Type.boolean(false));
+
+        assertInfo(ERTS.INIT_PID, keyItem, integer1);
+      });
+    });
+
     describe("status", () => {
       it("the process itself", () => {
         assertInfo(ERTS.INIT_PID, "status", Type.atom("running"));
@@ -37349,6 +38261,15 @@ describe("Erlang", () => {
 
       it("a waiting process", () => {
         assertInfo(spawnWaiting().pid, "status", Type.atom("waiting"));
+      });
+
+      // Client-only: only the client has resident processes.
+      it("a resident process between turns", () => {
+        assertInfo(
+          Scheduler.createResident(() => {}).pid,
+          "status",
+          Type.atom("waiting"),
+        );
       });
 
       it("a process that is ready to run", () => {
@@ -37384,11 +38305,56 @@ describe("Erlang", () => {
         );
       });
 
-      // Client-only
+      // Client-only: the root process is the client's own.
       it("the root process while another process runs", () => {
         runInProcess(() =>
           assertInfo(ERTS.INIT_PID, "status", Type.atom("waiting")),
         );
+      });
+    });
+
+    describe("suspending", () => {
+      const suspendInfo = (process, count) =>
+        Type.tuple([process.pid, Type.integer(count), integer0]);
+
+      it("the process itself", () => {
+        const process = spawnWaiting();
+        const process2 = spawnWaiting();
+        const root = Scheduler.current();
+        assertInfo(root.pid, "suspending", Type.list());
+
+        Scheduler.suspend(root, process);
+        Scheduler.suspend(root, process);
+        Scheduler.suspend(root, process2);
+
+        assertInfo(
+          root.pid,
+          "suspending",
+          Type.list([suspendInfo(process, 2), suspendInfo(process2, 1)]),
+        );
+
+        Scheduler.unsuspend(root, process);
+        Scheduler.unsuspend(root, process2);
+
+        assertInfo(
+          root.pid,
+          "suspending",
+          Type.list([suspendInfo(process, 1)]),
+        );
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        const process2 = spawnWaiting();
+        Scheduler.suspend(process, process2);
+
+        assertInfo(
+          process.pid,
+          "suspending",
+          Type.list([suspendInfo(process2, 1)]),
+        );
+
+        assertInfo(process2.pid, "suspending", Type.list());
       });
     });
 
@@ -37507,36 +38473,12 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the server has these items.
     it("throws the error of a function that isn't ported for the other valid items", () => {
       const items = [
-        "async_dist",
-        "backtrace",
-        "binary",
-        "catchlevel",
-        "current_location",
-        "error_handler",
-        "fullsweep_after",
-        "garbage_collection",
         "garbage_collection_info",
-        "group_leader",
-        "label",
-        "last_calls",
-        "magic_ref",
-        "max_heap_size",
         "memory",
-        "message_queue_data",
-        "min_bin_vheap_size",
-        "min_heap_size",
-        "monitored_by",
-        "monitors",
-        "parent",
-        "priority",
-        "priority_messages",
-        "sequential_trace_token",
-        "suspending",
         "total_heap_size",
-        "trace",
       ].map((name) => Type.atom(name));
 
       for (const item of items) {
@@ -37550,13 +38492,13 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     describe("when the build doesn't ship the scheduler", () => {
       beforeEach(() => {
         ERTS.scheduler = null;
       });
 
-      it("gives the current stacktrace of the root process", () => {
+      it("gives the current function, location, stacktrace and backtrace of the root process", () => {
         ERTS.callStack.push({
           module: "my_module",
           moduleIsAtom: true,
@@ -37568,21 +38510,28 @@ describe("Erlang", () => {
           hidden: false,
         });
 
+        const mfa = [Type.atom("my_module"), Type.atom("my_fun"), integer1];
+
+        const location = Type.tuple([
+          ...mfa,
+          Type.list([
+            Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+            Type.tuple([Type.atom("line"), integer3]),
+          ]),
+        ]);
+
+        assertInfo(ERTS.INIT_PID, "current_function", Type.tuple(mfa));
+        assertInfo(ERTS.INIT_PID, "current_location", location);
+
         assertInfo(
           ERTS.INIT_PID,
-          "current_stacktrace",
-          Type.list([
-            Type.tuple([
-              Type.atom("my_module"),
-              Type.atom("my_fun"),
-              integer1,
-              Type.list([
-                Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
-                Type.tuple([Type.atom("line"), integer3]),
-              ]),
-            ]),
-          ]),
+          "backtrace",
+          Type.bitstring(
+            "Program counter: (my_module:my_fun/1 at my_module.erl:3)\n",
+          ),
         );
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list([location]));
       });
 
       it("gives the dictionary of the root process", () => {
@@ -37604,20 +38553,66 @@ describe("Erlang", () => {
         );
       });
 
+      it("gives the label of the root process", () => {
+        ERTS.processDictionary.put(Type.atom("$process_label"), atomA);
+
+        assertInfo(ERTS.INIT_PID, "label", atomA);
+      });
+
       it("gives the other items of the root process", () => {
+        const maxHeapSize = Type.map([
+          [Type.atom("size"), integer0],
+          [Type.atom("error_logger"), Type.boolean(true)],
+          [Type.atom("include_shared_binaries"), Type.boolean(false)],
+          [Type.atom("kill"), Type.boolean(true)],
+        ]);
+
         for (const [name, expected] of [
+          ["async_dist", Type.boolean(false)],
+          ["backtrace", Type.bitstring("")],
+          ["binary", Type.list()],
+          ["catchlevel", integer0],
           ["current_function", Type.atom("undefined")],
+          ["current_location", Type.atom("undefined")],
+          ["error_handler", Type.atom("error_handler")],
+          ["fullsweep_after", Type.integer(65535)],
+          [
+            "garbage_collection",
+            Type.keywordList([
+              [Type.atom("max_heap_size"), maxHeapSize],
+              [Type.atom("min_bin_vheap_size"), Type.integer(46422)],
+              [Type.atom("min_heap_size"), Type.integer(233)],
+              [Type.atom("fullsweep_after"), Type.integer(65535)],
+              [Type.atom("minor_gcs"), integer0],
+            ]),
+          ],
+          ["group_leader", StandardDevices.userPid],
           ["heap_size", integer0],
           [
             "initial_call",
-            Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
+            Type.tuple([Type.atom("erl_init"), Type.atom("start"), integer2]),
           ],
+          ["label", Type.atom("undefined")],
+          ["last_calls", Type.boolean(false)],
           ["links", Type.list()],
+          ["magic_ref", Type.list()],
+          ["max_heap_size", maxHeapSize],
+          ["message_queue_data", Type.atom("on_heap")],
           ["message_queue_len", integer0],
           ["messages", Type.list()],
+          ["min_bin_vheap_size", Type.integer(46422)],
+          ["min_heap_size", Type.integer(233)],
+          ["monitored_by", Type.list()],
+          ["monitors", Type.list()],
+          ["parent", Type.atom("undefined")],
+          ["priority", Type.atom("normal")],
+          ["priority_messages", Type.boolean(false)],
           ["reductions", integer0],
+          ["sequential_trace_token", Type.list()],
           ["stack_size", integer0],
           ["status", Type.atom("running")],
+          ["suspending", Type.list()],
+          ["trace", integer0],
           ["trap_exit", Type.boolean(false)],
         ]) {
           assertInfo(ERTS.INIT_PID, name, expected);
@@ -37690,6 +38685,69 @@ describe("Erlang", () => {
           "Function :erlang.process_info/2 is not yet ported for the :memory item.\n",
         );
       });
+    });
+  });
+
+  describe("processes/0", () => {
+    const processes = Erlang["processes/0"];
+
+    const spawnWaiting = () => Scheduler.spawn(() => Scheduler.pause(null), []);
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("lists the process that asks and another one", () => {
+      const {pid} = spawnWaiting();
+      Scheduler.run();
+
+      const result = processes();
+
+      assert.isTrue(Type.isProperList(result));
+      assert.deepInclude(Type.listToArray(result), Erlang["self/0"]());
+      assert.deepInclude(Type.listToArray(result), pid);
+    });
+
+    it("leaves out a process that has ended", () => {
+      const process = spawnWaiting();
+      Scheduler.run();
+      assert.deepInclude(Type.listToArray(processes()), process.pid);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.notDeepInclude(Type.listToArray(processes()), process.pid);
+    });
+
+    // Client-only: on the server, other tests start and end processes between the two calls.
+    it("has as many PIDs as the process count", () => {
+      spawnWaiting();
+      spawnWaiting();
+      Scheduler.run();
+
+      const count = Erlang["system_info/1"](Type.atom("process_count"));
+
+      assert.deepStrictEqual(count, Type.integer(5));
+      assert.deepStrictEqual(Erlang["length/1"](processes()), count);
+    });
+
+    // Client-only: the server always has a scheduler.
+    it("lists the root process and the standard output devices without a scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.deepStrictEqual(
+        processes(),
+        Type.list([
+          ERTS.INIT_PID,
+          StandardDevices.userPid,
+          StandardDevices.standardErrorPid,
+        ]),
+      );
     });
   });
 
@@ -37837,7 +38895,7 @@ describe("Erlang", () => {
       assert.equal(caught.stacktrace, stacktrace);
     });
 
-    // Client-only
+    // Client-only: ExUnit raises the limit of the node.
     it("cuts the given stacktrace to 8 entries, keeping equal ones", () => {
       const entries = [1, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((line) =>
         Type.tuple([
@@ -37859,7 +38917,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, Type.list(entries.slice(0, 8)));
     });
 
-    // Client-only
+    // Client-only: the Elixir tests can't change the depth of the node they run on.
     it("cuts the given stacktrace to the backtrace depth", () => {
       const entries = [1, 2, 3, 4].map((line) =>
         Type.tuple([
@@ -37910,6 +38968,7 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: the message of the JavaScript error is the client's own.
     it("renders the message of a throw with the given stacktrace", () => {
       const stacktrace = Type.list([
         Type.tuple([
@@ -38173,7 +39232,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: ExUnit raises the limit of the node.
     it("completes and cuts to 8 entries a stacktrace of entries with no location", () => {
       const arities = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
@@ -38448,7 +39507,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -38573,7 +39632,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -38812,6 +39871,7 @@ describe("Erlang", () => {
       assert.strictEqual(whereis(deviceName), pid);
     });
 
+    // Client-only: only a page has web workers.
     it("raises ArgumentError if a standard output device of the page has the name, in a web worker", () => {
       const pid = waitingPid();
 
@@ -38898,7 +39958,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -38995,7 +40055,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("returns only the standard output devices when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -39220,7 +40280,7 @@ describe("Erlang", () => {
       assertInvalid(atomA, buildArgumentErrorMsg(1, "not a pid"));
     });
 
-    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, after checking the argument", () => {
       ERTS.scheduler = null;
 
@@ -39682,7 +40742,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid destination", () => {
       const expectedMessage =
         "client processes need pausable execution, which is off";
@@ -39935,7 +40995,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -40158,7 +41218,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -40170,7 +41230,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -40285,6 +41345,7 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: the BEAM's clock offset can't be set.
     describe("with a clock offset", () => {
       beforeEach(() => {
         ERTS.clockOffset = 500.5;
@@ -40475,7 +41536,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -40511,7 +41572,8 @@ describe("Erlang", () => {
       );
     });
 
-    // On the server it's the local node's name, so the "local node" test there covers it
+    // Client-only: on the server it's the local node's name, so the "local node" test there covers
+    // it.
     it("nonode@nohost", () => {
       assertBoxedError(
         () => set_cookie(Type.atom("nonode@nohost"), cookie),
@@ -40807,7 +41869,7 @@ describe("Erlang", () => {
       assert.strictEqual(calls, 1);
     });
 
-    // Client-only, like the test above.
+    // Client-only: on the BEAM the order of two processes isn't defined.
     it("runs the fun after the current process when called from inside a process", () => {
       const events = [];
 
@@ -40976,7 +42038,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       const fun = syncFunFixture([], (_context) => atomA);
 
@@ -41233,7 +42295,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -41360,7 +42422,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the port calls a private function, whose frame the BEAM doesn't have.
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
         "erlang",
@@ -41372,7 +42434,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -42155,7 +43217,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -42437,7 +43499,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -42547,7 +43609,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -42604,7 +43666,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(0));
     });
 
-    // Client-only
+    // Client-only: the Elixir tests can't change the depth of the node they run on.
     it("changes how many entries a raised error's stacktrace has", () => {
       const raiseNested = (count) => {
         CallStack.push({
@@ -42640,8 +43702,7 @@ describe("Erlang", () => {
       assert.equal(entryCount(), 1);
     });
 
-    // Note: Elixir test is named "returns the previous schedulers_online"
-    it("returns 1 for a schedulers_online of 1", () => {
+    it("returns the previous schedulers_online", () => {
       const result = system_flag(
         Type.atom("schedulers_online"),
         Type.integer(1),
@@ -42775,8 +43836,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Note: Elixir test is named "returns the previous dirty_cpu_schedulers_online"
-    it("returns 1 for a dirty_cpu_schedulers_online of 1", () => {
+    it("returns the previous dirty_cpu_schedulers_online", () => {
       const result = system_flag(
         Type.atom("dirty_cpu_schedulers_online"),
         Type.integer(1),
@@ -42921,7 +43981,7 @@ describe("Erlang", () => {
         }
       });
 
-      // Client-only
+      // Client-only: it checks a call inside the client's port.
       it("passes a cpu_topology on to :erlang.set_cpu_topology/1", () => {
         const result = system_flag(Type.atom("cpu_topology"), atomB);
 
@@ -43500,7 +44560,7 @@ describe("Erlang", () => {
         assert.deepStrictEqual(system_info(systemLogger), logger);
       });
 
-      // Client-only
+      // Client-only: the BEAM always has a scheduler.
       it("work without a scheduler", () => {
         ERTS.scheduler = null;
 
@@ -43774,8 +44834,7 @@ describe("Erlang", () => {
       assert.deepEqual(result, Type.integer(4000));
     });
 
-    // Note: Elixir test is named "returns the CPU topology"
-    it("returns no CPU topology when none was set", () => {
+    it("returns the CPU topology", () => {
       const item = Type.atom("cpu_topology");
 
       for (const term of [
@@ -43788,7 +44847,7 @@ describe("Erlang", () => {
       }
     });
 
-    it("returns the creation of the client's own identifiers", () => {
+    it("returns the creation", () => {
       const result = system_info(Type.atom("creation"));
 
       assert.deepStrictEqual(
@@ -43808,8 +44867,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.boolean(false));
     });
 
-    // Note: Elixir test is named "returns the number of online dirty CPU schedulers"
-    it("returns one online dirty CPU scheduler", () => {
+    it("returns the number of online dirty CPU schedulers", () => {
       const result = system_info(Type.atom("dirty_cpu_schedulers_online"));
 
       assert.deepStrictEqual(result, Type.integer(1));
@@ -43850,6 +44908,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(system_info(item), Type.integer(count));
     });
 
+    // Client-only: the server describes its thread library.
     it("returns no details of a thread library", () => {
       const result = system_info(Type.atom("ethread_info"));
 
@@ -44020,6 +45079,7 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: the client's OS is the web.
     it("returns the OS type", () => {
       const result = system_info(Type.atom("os_type"));
 
@@ -44029,6 +45089,7 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: the client's OS is the web.
     it("returns the OS version", () => {
       const result = system_info(Type.atom("os_version"));
 
@@ -44038,7 +45099,7 @@ describe("Erlang", () => {
       );
     });
 
-    it("returns the emulated OTP release", () => {
+    it("returns the OTP release", () => {
       const result = system_info(Type.atom("otp_release"));
 
       assert.deepEqual(result, Type.charlist("29"));
@@ -44050,8 +45111,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.atom("enabled"));
     });
 
-    // Note: Elixir test is named "returns the multi-scheduling blockers"
-    it("returns no multi-scheduling blockers, also while blocked", () => {
+    it("returns the multi-scheduling blockers", () => {
       const items = [
         Type.atom("multi_scheduling_blockers"),
         Type.atom("normal_multi_scheduling_blockers"),
@@ -44077,8 +45137,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2));
     });
 
-    // Note: Elixir test is named "returns the port count"
-    it("returns no ports", () => {
+    it("returns the port count", () => {
       const result = system_info(Type.atom("port_count"));
 
       assert.deepStrictEqual(result, Type.integer(0));
@@ -44107,7 +45166,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only
+    // Client-only: on the server there's always a scheduler.
     it("returns the same process count without a scheduler", () => {
       assert.isNull(ERTS.scheduler);
 
@@ -44131,13 +45190,13 @@ describe("Erlang", () => {
       );
     });
 
-    it("returns one scheduler", () => {
+    it("returns the number of schedulers", () => {
       const result = system_info(Type.atom("schedulers"));
 
       assert.deepStrictEqual(result, Type.integer(1));
     });
 
-    it("returns one online scheduler", () => {
+    it("returns the number of online schedulers", () => {
       const result = system_info(Type.atom("schedulers_online"));
 
       assert.deepStrictEqual(result, Type.integer(1));
@@ -44164,8 +45223,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(0));
     });
 
-    // Note: Elixir test is named "returns the system logger"
-    it("returns the default system logger", () => {
+    it("returns the system logger", () => {
       const result = system_info(Type.atom("system_logger"));
 
       assert.deepStrictEqual(result, Type.atom("logger"));
@@ -44270,7 +45328,7 @@ describe("Erlang", () => {
         port_parallelism: isFalse,
         port_tasks: isTrue,
         process_limit: defaultLimit,
-        // Client-only, since a BEAM with one scheduler crashes on it
+        // Not in the Elixir test, since a BEAM with one scheduler crashes on it
         reader_groups_map: emptyList,
         run_queues: one,
         scheduler_id: one,
@@ -44343,7 +45401,7 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only, since the Elixir test can't tell the reference
+    // Client-only: on the BEAM the frame of get_alloc_info/2 is in the trace twice.
     it("error frame for an invalid allocator carries the item with a reference", () => {
       const port = wrapPort("system_info", 1);
 
@@ -44466,8 +45524,8 @@ describe("Erlang", () => {
       const refText = (ref) => `#Ref<0.${ref.idWords.toReversed().join(".")}>`;
 
       const deviceEntries =
-        "=proc:<0.1.0>\nState: Waiting\nName: user\nMessage queue length: 0\nReductions: 0\n" +
-        "=proc:<0.2.0>\nState: Waiting\nName: standard_error\nMessage queue length: 0\nReductions: 0\n";
+        "=proc:<0.1.0>\nState: Waiting\nName: user\nSpawned as: erlang:apply/2\nMessage queue length: 0\nReductions: 0\n" +
+        "=proc:<0.2.0>\nState: Waiting\nName: standard_error\nSpawned as: erlang:apply/2\nMessage queue length: 0\nReductions: 0\n";
 
       afterEach(() => {
         CodeTable.reset();
@@ -44495,7 +45553,7 @@ describe("Erlang", () => {
         );
       });
 
-      // Client-only
+      // Client-only: on the server other tests can register names at the same time.
       it("counts the names of the spawned processes", () => {
         withScheduler(() => {
           const process = Scheduler.spawn(() => null, []);
@@ -44535,7 +45593,7 @@ describe("Erlang", () => {
         );
       });
 
-      // Client-only
+      // Client-only: on the server there's always a code table.
       it("returns the loaded modules and their count without the code table", () => {
         const names = Interpreter.loadedModuleNames();
 
@@ -44556,11 +45614,11 @@ describe("Erlang", () => {
         );
       });
 
-      // Client-only
+      // Client-only: on the server there's always a scheduler.
       it("returns the root process and the devices without a scheduler", () => {
         assert.strictEqual(
           report("procs"),
-          `=proc:${root}\nState: Running\nMessage queue length: 0\nReductions: 0\n` +
+          `=proc:${root}\nState: Running\nSpawned as: erl_init:start/2\nMessage queue length: 0\nReductions: 0\n` +
             deviceEntries,
         );
       });
@@ -44577,15 +45635,30 @@ describe("Erlang", () => {
 
           assert.strictEqual(
             report("procs"),
-            `=proc:${root}\nState: Running\nMessage queue length: 0\nLink list: []\nReductions: 0\n` +
+            `=proc:${root}\nState: Running\nSpawned as: erl_init:start/2\nMessage queue length: 0\nLink list: []\nReductions: 0\n` +
               deviceEntries +
-              `=proc:${pidText(runnable.pid)}\nState: Scheduled\nName: 'my name'\nMessage queue length: 2\nReductions: 0\n` +
-              `=proc:${pidText(suspended.pid)}\nState: Suspended\nMessage queue length: 0\nLink list: []\nReductions: 0\n`,
+              `=proc:${pidText(runnable.pid)}\nState: Scheduled\nName: 'my name'\nSpawned as: erlang:apply/2\nMessage queue length: 2\nReductions: 0\n` +
+              `=proc:${pidText(suspended.pid)}\nState: Suspended\nSpawned as: erlang:apply/2\nMessage queue length: 0\nLink list: []\nReductions: 0\n`,
           );
         });
       });
 
-      // Client-only
+      it("returns the call a process was spawned with", () => {
+        withScheduler(() => {
+          Erlang["spawn/3"](
+            Type.alias("My.Module"),
+            Type.atom("my fun"),
+            Type.list([atomA]),
+          );
+
+          assert.include(
+            report("procs"),
+            "State: Scheduled\nSpawned as: 'Elixir.My.Module':'my fun'/1\nMessage queue length: 0\n",
+          );
+        });
+      });
+
+      // Client-only: the server has no root process.
       it("returns the root process as waiting while another process runs", () => {
         withScheduler(() => {
           let text = null;
@@ -44667,6 +45740,7 @@ describe("Erlang", () => {
         });
       });
 
+      // Client-only: only a page has web workers.
       it("returns the links and the monitors from processes in web workers", () => {
         withScheduler(() => {
           const process = Scheduler.spawn(() => null, []);
@@ -44696,7 +45770,7 @@ describe("Erlang", () => {
       });
     });
 
-    // Client-only
+    // Client-only: the server has all the items.
     it("throws on an item that the client doesn't have yet", () => {
       const items = [
         [Type.atom("beam_jump_table"), ":beam_jump_table"],
@@ -44777,8 +45851,7 @@ describe("Erlang", () => {
   describe("system_time/0", () => {
     const system_time = Erlang["system_time/0"];
 
-    // Note: Elixir test is named "returns current system time in native time unit (nanoseconds)"
-    it("delegates to :os.system_time/0", () => {
+    it("returns current system time in native time unit (nanoseconds)", () => {
       const beforeNs = Erlang_Os["system_time/0"]();
       const result = system_time();
       const afterNs = Erlang_Os["system_time/0"]();
@@ -44799,8 +45872,7 @@ describe("Erlang", () => {
   describe("system_time/1", () => {
     const system_time = Erlang["system_time/1"];
 
-    // Note: Elixir test is named "returns current system time in the given time unit"
-    it("delegates to :os.system_time/1", () => {
+    it("returns current system time in the given time unit", () => {
       const unit = Type.atom("microsecond");
       const beforeUs = Erlang_Os["system_time/1"](unit);
       const result = system_time(unit);
@@ -44832,6 +45904,7 @@ describe("Erlang", () => {
       assertRoundTrip(integer1);
     });
 
+    // Client-only: the BEAM has no page loads.
     it("identifiers of this page load", () => {
       const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
 
@@ -44841,6 +45914,7 @@ describe("Erlang", () => {
       assertRoundTrip(ERTS.uniqueReference());
     });
 
+    // Client-only: the BEAM has no page loads.
     describe("a PID saved by an earlier page load", () => {
       const clientCreation = ERTS.nodeTable.clientCreation;
 
@@ -45066,6 +46140,8 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(term_to_binary(fun), expected);
     });
 
+    // Client-only: the BEAM has a fun of a module that isn't loaded only when it decodes one, which
+    // the binary_to_term/1 tests cover.
     it("compiled fun with a new uniq", () => {
       // fun(X) -> {X, A} end in a(A) of the Erlang module u
       const fun = Type.compiledFunction(
@@ -45190,6 +46266,7 @@ describe("Erlang", () => {
       226,
     ];
 
+    // Client-only: the BEAM has no page loads.
     it("local, with identifiers of this page load", () => {
       const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
 
@@ -45210,15 +46287,39 @@ describe("Erlang", () => {
     });
 
     describe("compressed", () => {
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       it("uses level 6 by default", () => {
         assertBytes(compressible, [compressed], compressedBytes(156));
       });
 
       it("gives a term that decodes back", () => {
         const result = term_to_binary(compressible, Type.list([compressed]));
+
+        assert.deepStrictEqual(
+          [...Bitstring.toBytes(result).slice(0, 6)],
+          [131, 80, 0, 0, 0, 71],
+        );
+
         assertBoxedStrictEqual(binary_to_term(result), compressible);
       });
 
+      it("gives a term that decodes back at each level", () => {
+        for (let value = 1; value <= 9; value++) {
+          const result = term_to_binary(
+            compressible,
+            Type.list([level(value)]),
+          );
+
+          assert.deepStrictEqual(
+            [...Bitstring.toBytes(result).slice(0, 6)],
+            [131, 80, 0, 0, 0, 71],
+          );
+
+          assertBoxedStrictEqual(binary_to_term(result), compressible);
+        }
+      });
+
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       for (const [value, secondByte] of [
         [1, 1],
         [2, 94],
@@ -45236,6 +46337,7 @@ describe("Erlang", () => {
         });
       }
 
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       describe("on a term whose levels 7 and 9 differ", () => {
         // 2000 bytes of "a" and "b" in a fixed pseudo-random order.
         const chars = [];
@@ -45278,12 +46380,25 @@ describe("Erlang", () => {
 
       it("keeps the uncompressed form when the compressed one would be larger", () => {
         assertBytes(
+          Type.bitstring("abcdefghijklmn"),
+          [compressed],
+          [
+            131, 109, 0, 0, 0, 14, 97, 98, 99, 100, 101, 102, 103, 104, 105,
+            106, 107, 108, 109, 110,
+          ],
+        );
+      });
+
+      // Client-only: how long the BEAM's compressed form is depends on the zlib it's linked to.
+      it("keeps the uncompressed form when the compressed one would be one byte larger", () => {
+        assertBytes(
           Type.bitstring("a".repeat(14)),
           [compressed],
           [131, 109, 0, 0, 0, 14, ...new Array(14).fill(97)],
         );
       });
 
+      // Client-only: how long the BEAM's compressed form is depends on the zlib it's linked to.
       it("uses the compressed form when both are equally long", () => {
         assertBytes(
           Type.bitstring("a".repeat(15)),
@@ -45354,6 +46469,26 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(binary_to_term(result), term);
       });
 
+      it("leaves out the node of its own PID", () => {
+        const ownPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          5,
+          6,
+          ERTS.nodeTable.clientCreation,
+        ]);
+
+        const bytes = Bitstring.toBytes(
+          term_to_binary(ownPid, Type.list([local])),
+        );
+
+        assert.deepStrictEqual([...bytes.slice(0, 2)], [131, 121]);
+
+        // The 4 bytes in between are the hash.
+        assert.deepStrictEqual(
+          [...bytes.slice(6)],
+          [88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 0],
+        );
+      });
+
       it("together with compressed, decodes back", () => {
         const term = Type.list([ERTS.INIT_PID, compressible]);
         const result = term_to_binary(term, Type.list([local, compressed]));
@@ -45364,6 +46499,7 @@ describe("Erlang", () => {
     });
 
     describe("repeated options", () => {
+      // Client-only: the bytes the BEAM gives depend on the zlib it's linked to.
       it("the last compression level wins", () => {
         assertBytes(compressible, [level(1), level(9)], compressedBytes(218));
       });
@@ -45373,6 +46509,21 @@ describe("Erlang", () => {
       });
 
       it("compressed after level 0", () => {
+        const result = term_to_binary(
+          compressible,
+          Type.list([level(0), compressed]),
+        );
+
+        assert.deepStrictEqual(
+          [...Bitstring.toBytes(result).slice(0, 6)],
+          [131, 80, 0, 0, 0, 71],
+        );
+
+        assertBoxedStrictEqual(binary_to_term(result), compressible);
+      });
+
+      // Client-only: what the BEAM compresses to depends on the zlib it's linked to.
+      it("compressed after level 0 compresses at the default level", () => {
         assertBytes(compressible, [level(0), compressed], compressedBytes(156));
       });
 
@@ -45462,8 +46613,7 @@ describe("Erlang", () => {
       );
     });
 
-    // The BEAM gives several binaries here.
-    // Client-only
+    // Client-only: the BEAM gives several binaries here.
     it("gives one binary for a term with a large binary", () => {
       const term = Type.tuple([integer1, Type.bitstring("a".repeat(200))]);
 
@@ -45583,6 +46733,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.value, value);
     });
 
+    // Client-only: the trace is the BEAM's own on the server.
     it("leaves out its own frame", () => {
       const callerFrame = buildFrame("my_module", "my_fun");
 
@@ -45594,6 +46745,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(error.stacktrace, [callerFrame]);
     });
 
+    // Client-only: the trace is the BEAM's own on the server.
     it("leaves a caller that a tail call hid out of the trace", () => {
       const callerFrame = buildFrame("my_module", "my_fun", true);
       const outerFrame = buildFrame("my_module", "my_outer_fun");
@@ -45639,6 +46791,7 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(result, Type.tupleGet(before, 1));
     });
 
+    // Client-only: the BEAM's clock can't be set, and its time zone is shared by all tests.
     describe("client-only behaviour", () => {
       const withClock = (nanoseconds, timeZone, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -45723,6 +46876,7 @@ describe("Erlang", () => {
       assert.isAtMost(offsets.size, 2);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const offset = 1_712_345_678_000_000_000n;
       const limit = 10_000_000n;
@@ -45927,6 +47081,7 @@ describe("Erlang", () => {
       assert.isTrue(seconds >= before && seconds <= after);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const withSystemTime = (nanoseconds, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -46034,22 +47189,20 @@ describe("Erlang", () => {
       });
     });
 
-    describe("errors", () => {
-      it("raises ArgumentError if the argument is an empty boxed list", () => {
-        assertBoxedError(
-          () => tl(Type.list()),
-          "ArgumentError",
-          buildArgumentErrorMsg(1, "not a nonempty list"),
-        );
-      });
+    it("raises ArgumentError if the argument is an empty list", () => {
+      assertBoxedError(
+        () => tl(Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a nonempty list"),
+      );
+    });
 
-      it("raises ArgumentError if the argument is not a boxed list", () => {
-        assertBoxedError(
-          () => tl(Type.integer(123)),
-          "ArgumentError",
-          buildArgumentErrorMsg(1, "not a nonempty list"),
-        );
-      });
+    it("raises ArgumentError if the argument is not a list", () => {
+      assertBoxedError(
+        () => tl(Type.integer(123)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a nonempty list"),
+      );
     });
 
     it("error frame carries args and error_info", () => {
@@ -46300,7 +47453,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -46327,6 +47480,7 @@ describe("Erlang", () => {
       assert.isFalse(Interpreter.isEqual(integer1, integer2));
     });
 
+    // Client-only: the counter is the client's own.
     describe("client-only behaviour", () => {
       afterEach(() => {
         Threads.reset();
@@ -46483,6 +47637,7 @@ describe("Erlang", () => {
       assert.isTrue(seconds >= before && seconds <= after);
     });
 
+    // Client-only: the BEAM's clock can't be set.
     describe("client-only behaviour", () => {
       const withSystemTime = (nanoseconds, fun) => {
         const originalSystemTime = Erlang_Os["system_time/0"];
@@ -46684,6 +47839,7 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: the time zone is set for the whole BEAM, so setting it would affect other tests.
     describe("client-only behaviour", () => {
       const withTimeZone = (timeZone, fun) => {
         const originalTimeZone = process.env.TZ;
@@ -47074,7 +48230,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -47111,6 +48267,7 @@ describe("Erlang", () => {
       ERTS.scheduler = null;
     });
 
+    // Client-only: only a page has web workers.
     it("raises ArgumentError for a standard output device of the page in a web worker", () => {
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
@@ -47193,7 +48350,7 @@ describe("Erlang", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -47242,6 +48399,7 @@ describe("Erlang", () => {
       assert.strictEqual(whereis(name), process.pid);
     });
 
+    // Client-only: only a page has web workers.
     it("returns the PID of a standard output device of the page in a web worker", () => {
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
@@ -47329,7 +48487,7 @@ describe("Erlang", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("finds only the standard output devices when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
@@ -47338,7 +48496,7 @@ describe("Erlang", () => {
       assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("raises ArgumentError for a non-atom also when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 

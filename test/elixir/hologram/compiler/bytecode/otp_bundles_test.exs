@@ -3,12 +3,30 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   use Hologram.Test.BasicCase, async: true
 
   import Hologram.Test.BytecodeRunner,
-    only: [compile_erlang: 1, run_beam: 2, run_js: 4]
+    only: [
+      compile_erlang: 1,
+      console_js: 0,
+      ported_functions_js: 0,
+      run_beam: 2,
+      run_js: 4
+    ]
 
   import Hologram.Test.OtpModules
 
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
+
+  # The Elixir modules the client's log handler uses.
+  @logger_elixir_modules [
+    Enum,
+    Inspect.Algebra,
+    Inspect.Opts,
+    Kernel,
+    Logger,
+    Logger.Utils,
+    Map,
+    Process
+  ]
 
   @moduletag :tmp_dir
 
@@ -64,29 +82,16 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       start: [[:"foo@bar.com", :longnames]]
     ]
 
-    setup_js = """
-    const printed = [];
-
-    for (const method of ["debug", "error", "info", "warn"]) {
-      console[method] = (text) => printed.push([method, text]);
-    }
-
-    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
-      Type.list(
-        printed.map(([method, text]) =>
-          Type.tuple([Type.atom(method), Type.bitstring(text)]),
-        ),
-      ),
-    );
-    """
-
     results =
       source
       |> compile_erlang()
       |> run_js(calls ++ [stop: [], printed: []], tmp_dir,
-        other_modules: reached_modules([{:net_kernel, :start, 1}, {:net_kernel, :stop, 0}]),
+        other_modules:
+          reached_modules([{:net_kernel, :start, 1}, {:net_kernel, :stop, 0}],
+            elixir_modules: @logger_elixir_modules
+          ),
         pausable: :all,
-        setup_js: setup_js
+        setup_js: ported_functions_js() <> console_js()
       )
 
     expected_starts =
@@ -157,7 +162,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     ports = [
       {:erlang, :process_info, 2},
       {:erts_internal, :garbage_collect, 1},
-      {:logger, :log_allowed, 4}
+      {:hologram_logger, :print, 2},
+      {:logger, :log_remote, 4}
     ]
 
     assert ports -- reached_mfas([{:net_kernel, :stop, 0}]) == []
@@ -168,7 +174,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:erlang, :process_flag, 2},
       {:inet_config, :do_load_resolv, 2},
       {:init, :get_argument, 1},
-      {:logger, :log_allowed, 4},
+      {:hologram_logger, :print, 2},
+      {:logger, :log_remote, 4},
       {:re, :compile, 2},
       {:re, :run, 2}
     ]
@@ -227,7 +234,17 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:global, :sync, 0}
     ]
 
-    assert run_js_on_reached(source, mfas, tmp_dir) == [ok: {:ok, [], [], true}]
+    # The unexpected cast is logged, so the run needs what the log handler uses.
+    results =
+      source
+      |> compile_erlang()
+      |> run_js([f: []], tmp_dir,
+        other_modules: reached_modules(mfas, elixir_modules: @logger_elixir_modules),
+        pausable: :all,
+        setup_js: ported_functions_js()
+      )
+
+    assert results == [ok: {:ok, [], [], true}]
   end
 
   # A run has every port, so it doesn't show whether the ports among these are reached.
@@ -250,6 +267,40 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   # register_name/2 it's also reached through the default resolver.
   test "the logger is reached from the port that registers a global name" do
     assert {:logger, :log, 3} in reached_mfas([{:global, :register_name, 3}])
+  end
+
+  # Logging reads the settings of the logger and never starts its server. Only the needed gated calls
+  # are followed, like in a build. A message that can't be formatted has its error logged by a function
+  # of the server's module, which runs without the server.
+  test "a page that only logs has the log handler without the code of the logger's server" do
+    reached_mfas = reached_mfas([{:logger, :error, 1}], gated_calls: :needed)
+
+    needed_mfas = [
+      {:erlang, :spawn, 3},
+      {:hologram_logger, :can_spawn, 0},
+      {:hologram_logger, :check_config, 1},
+      {:hologram_logger, :format, 2},
+      {:hologram_logger, :format_gen_server_terminate, 2},
+      {:hologram_logger, :log, 2},
+      {:hologram_logger, :print, 2},
+      {:hologram_logger, :process_level, 2},
+      {:hologram_logger, :translate, 2},
+      {:logger, :log_remote, 4},
+      {:logger, :macro_log, 4},
+      {:logger_backend, :log_allowed, 3},
+      {:logger_simple_h, :log, 2}
+    ]
+
+    assert needed_mfas -- reached_mfas == []
+
+    server_modules = [:gen_server, :logger_olp, :logger_proxy, :logger_server]
+
+    server_mfas = Enum.filter(reached_mfas, &(elem(&1, 0) in server_modules))
+
+    assert Enum.sort(server_mfas) == [
+             {:logger_server, :do_internal_log, 4},
+             {:logger_server, :do_internal_log, 5}
+           ]
   end
 
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do
@@ -760,6 +811,77 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
                ok: {[], {:error, :badcall}, :normal, :shutdown}
              ]
     end
+  end
+
+  # PartitionSupervisor keeps its table in a registry, which it starts under elixir_sup.
+  # A build finds that registry's child_spec/1 in the code that lists the child (see
+  # Hologram.Compiler.OtpChildren). The walk reads only BEAM files, so it's given here.
+  # Before Elixir 1.20 PartitionSupervisor's own count_children/1 and stop/1 take only an atom.
+  test "PartitionSupervisor with a via name", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(otp_bundles_test_partition_supervisor).
+    -export([f/0]).
+    f() ->
+      {ok, _} = 'Elixir.Registry':start_link([{keys, unique}, {name, my_registry}]),
+      Name = {via, 'Elixir.Registry', {my_registry, my_name}},
+      Spec = {'Elixir.Agent', fun() -> my_state end},
+      Opts = [{child_spec, Spec}, {name, Name}, {partitions, 2}],
+      {ok, Pid} = 'Elixir.PartitionSupervisor':start_link(Opts),
+      Call = fun(Key) ->
+        Server = {via, 'Elixir.PartitionSupervisor', {Name, Key}},
+        {gen_server:call(Server, {get, fun(State) -> {State, self()} end}), Key}
+      end,
+      {{State, Agent0}, 0} = Call(0),
+      {{State, Agent1}, 1} = Call(1),
+      {{State, Agent2}, 2} = Call(2),
+      Partitions = 'Elixir.PartitionSupervisor':partitions(Name),
+      Count = 'Elixir.Supervisor':count_children(Name),
+      Stopped = 'Elixir.Supervisor':stop(Name),
+      {State, Agent0 =:= Agent2, Agent0 =:= Agent1, Partitions, Count, Stopped, is_process_alive(Pid)}.
+    """
+
+    mfas = [
+      {Agent, :child_spec, 1},
+      {Agent, :start_link, 1},
+      {PartitionSupervisor, :partitions, 1},
+      {PartitionSupervisor, :start_link, 1},
+      {PartitionSupervisor, :whereis_name, 1},
+      {Registry, :child_spec, 1},
+      {Registry, :register_name, 2},
+      {Registry, :start_link, 1},
+      {Registry, :unregister_name, 1},
+      {Registry, :whereis_name, 1},
+      {Supervisor, :count_children, 1},
+      {Supervisor, :stop, 1},
+      {:gen_server, :call, 2}
+    ]
+
+    elixir_modules = [
+      Access,
+      Agent,
+      Agent.Server,
+      Enum,
+      GenServer,
+      Keyword,
+      Module,
+      PartitionSupervisor,
+      Process,
+      Range,
+      Registry,
+      Registry.Partition,
+      Registry.Supervisor,
+      Supervisor,
+      Supervisor.Default,
+      System
+    ]
+
+    js_results = run_js_on_reached(source, mfas, tmp_dir, elixir_modules: elixir_modules)
+    binary = compile_erlang(source)
+
+    count = %{active: 2, specs: 2, supervisors: 0, workers: 2}
+
+    assert js_results == [ok: {:my_state, true, false, 2, count, :ok, false}]
+    assert js_results == run_beam(binary, f: [])
   end
 
   # Only the functions of the module that starts the servers are given, so the callbacks are there
@@ -1500,6 +1622,14 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
       assert {:kernel_config, :start_link, 0} in start_mfas
       assert Enum.filter(start_mfas, &(&1 in reached_mfas)) == []
+    end
+
+    test "elixir_sup and kernel_sup don't lead to each other" do
+      elixir_sup_starter = {:hologram_kernel, :start_elixir_sup, 0}
+      kernel_sup_starter = {:hologram_kernel, :start_kernel_sup, 0}
+
+      refute kernel_sup_starter in reached_mfas([elixir_sup_starter])
+      refute elixir_sup_starter in reached_mfas([kernel_sup_starter])
     end
   end
 

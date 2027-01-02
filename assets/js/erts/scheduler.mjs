@@ -7,6 +7,7 @@ import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import JsError from "../errors/js_error.mjs";
 import JsInterop from "../js_interop.mjs";
+import Mailbox from "./mailbox.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
@@ -87,12 +88,18 @@ import WaitingCall from "./waiting_call.mjs";
 //    mustn't push before a call that may raise in the same block, since its saved values would stay
 //    on the stack. It asks funEntry(), applyFunEntry() or applyEntry() for the entry block first,
 //    then either pushes and returns the entry, or, with null, makes the plain call.
-// 10. erlang:yield/0 and erlang:hibernate/3 are implemented in C on the BEAM, and can pause the
-//    process. Their entry blocks are Scheduler.yield and Scheduler.hibernate, which compiled code
-//    returns like the entry block of a compiled function. As on the BEAM, a tail call of one leaves
-//    the caller's frame: the function doesn't call dropFrame(). Plain code calls the ports instead,
-//    and the entry blocks call them where blocks run but can't pause. In code that can pause,
-//    Scheduler.hibernate never returns to its caller: it empties the stack down to the exit block.
+// 10. erlang:yield/0 and erlang:hibernate/0,3 can pause the process. Their entry blocks are
+//    Scheduler.yield, Scheduler.hibernateInPlace and Scheduler.hibernate, which compiled code returns
+//    like the entry block of a compiled function. Plain code calls the ports of yield/0 and hibernate/3
+//    instead, and their entry blocks call them where blocks run but can't pause.
+//    hibernate/3 is implemented in C on the BEAM. As there, a tail call of it leaves the caller's frame:
+//    the function doesn't call dropFrame(). In code that can pause, Scheduler.hibernate never returns
+//    to its caller: it empties the stack down to the exit block.
+//    yield/0 and hibernate/0 only call themselves in the BEAM file of erlang, and the BEAM's loader
+//    turns each call of them into an instruction of the caller. So their blocks have no frame, and the
+//    caller stays on the stack also for a tail call, so that stackFrames() finds it. A call through a fun
+//    or an apply isn't such an instruction, so it enters the function itself, which has a frame: for
+//    yield/0 that's the entry block Scheduler.yieldWithFrame, and hibernate/0 is a compiled function.
 // 11. String.replace/3, elixir_erl_pass:no_parens_remote/2, file:format_error/1,
 //    error_handler:undefined_function/3 and error_handler:undefined_lambda/3 are ported by hand and call
 //    a function that can wait. Their entry blocks are Scheduler.replaceString, Scheduler.noParensRemote,
@@ -127,10 +134,10 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // closeProcess() is the only place a process ends. It keeps why the process ended, as the exit reason
 // the BEAM gives, and drops everything that holds the process. A process that failed with an error,
-// a throw or an error of the runtime logs a crash report (see logCrash()). One that returned, failed with an exit
-// or was ended by an exit signal logs nothing. Neither does one made by start(), whose caller gets
-// the error. Only that error has its report built (see HologramBoxedError), as nobody reads the one of
-// any other process.
+// a throw or an error of the runtime logs a crash report (see logCrash()). One that returned, failed
+// with an exit or was ended by an exit signal logs nothing. Neither does one made by start() or a
+// resident one, whose caller gets the error. Only that error has its report built (see
+// HologramBoxedError), as nobody reads the one of any other process.
 //
 // closeProcess() runs no code of the app and sends nothing to a process. It takes the process fully apart,
 // gives its ETS tables to their heirs, and collects what the end sends in a list of signals: what tells the
@@ -231,10 +238,10 @@ import WaitingCall from "./waiting_call.mjs";
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
 // erts/process_number.mjs), and is the table's entry for that number. Numbers 1 and 2 are the standard
-// output devices (see below). An action runs in a process of its own, made by start(). Code that runs
-// outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process: PID
-// ERTS.INIT_PID (#PID<0.0.0>, number 0) in the page, never queued and never ending, with a mailbox but no
-// entry. The root process of a web worker has a PID of its own, made from the worker's slot.
+// output devices (see below). An action runs in its component's process, a resident one (see below). Code
+// that runs outside the loop, like templates, init/2 and BytecodeRunner calls, runs as the root process:
+// PID ERTS.INIT_PID (#PID<0.0.0>, number 0) in the page, never queued and never ending, with a mailbox but
+// no entry. The root process of a web worker has a PID of its own, made from the worker's slot.
 // Its stack is used only by the calls from JS, so it's empty outside them. Scheduler.current() is the
 // running process, or the root process outside the loop, also during a call from JS, when
 // state.process stays null. reset() starts the counter and the table over, makes a new root process,
@@ -263,11 +270,12 @@ import WaitingCall from "./waiting_call.mjs";
 // is the user device unless it was set, and doesn't look there again. The devices have user.
 //
 // Each process has an origin, the page and the user it works for (see erts/process.mjs), or null when it
-// works for none. start() is given it, and a spawned process takes the one its parent has at that time.
-// The root process has none of its own, since it runs code of whatever page is there: what it spawns
-// takes the one ERTS.pageOrigin gives at that time, or none without it, like in a worker. The exception
-// is a callback JavaScript calls: withOrigin() gives the current process the origin of the code that
-// made the callback while it runs. A server started on demand has none, since it serves every page.
+// works for none. start() and runIn() are given it, and a spawned process takes the one its parent has
+// at that time. The root process has none of its own, since it runs code of whatever page is there:
+// what it spawns takes the one ERTS.pageOrigin gives at that time, or none without it, like in a
+// worker. The exception is a callback JavaScript calls: withOrigin() gives the current process the
+// origin of the code that made the callback while it runs. A server started on demand has none, since
+// it serves every page.
 //
 // The standard output devices (erts/standard_devices.mjs) are in the process table under their names,
 // user and standard_error, from the first time something could look for them (see installDevices()).
@@ -290,18 +298,19 @@ import WaitingCall from "./waiting_call.mjs";
 // Some of OTP's and Elixir's servers, the ones in ON_DEMAND_SERVERS, start when something first asks
 // for their name: lookupName() spawns the server, once its code (lib/hologram/kernel.ex) is on the
 // page. Every use of a name but registeredNames() and unregister() goes through lookupName(), so each
-// of them starts it. When it ends, the next ask starts a new one. For kernel_sup, erl_signal_server
-// and global_name_server that's because the BEAM stops the whole node then, which a page can't do. For
-// elixir_config it's because its supervisor on the BEAM starts a new one. While a server lives without
-// its name, nothing starts another. Its group leader is user, whoever asked for it, since on the BEAM
-// its output doesn't go to the asker's group leader either. All of them but elixir_config trap exits
-// from the start, not only once their code sets the flag, since on the BEAM they have set it before any
-// code of the app runs. So an exit signal sent before the first run becomes a message too.
+// of them starts it. When it ends, the next ask starts a new one. For elixir_sup, kernel_sup,
+// erl_signal_server and global_name_server that's because the BEAM stops the whole node then, which a
+// page can't do. For elixir_config it's because its supervisor on the BEAM starts a new one. While a
+// server lives without its name, nothing starts another. Its group leader is user, whoever asked for
+// it, since on the BEAM its output doesn't go to the asker's group leader either. All of them but
+// elixir_config trap exits from the start, not only once their code sets the flag, since on the BEAM
+// they have set it before any code of the app runs. So an exit signal sent before the first run becomes
+// a message too.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
-// that code, and the process goes on with the next. When the signal comes from inside the loop, it's
-// logged with console.error and dropped. Its other links stay in both cases.
+// that code, and the process goes on with the next. When the signal comes from inside the loop, or from
+// stopResident(), it's logged with console.error and dropped. Its other links stay in both cases.
 //
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
@@ -411,7 +420,8 @@ import WaitingCall from "./waiting_call.mjs";
 // run() of a turn posts a message to itself. Until it arrives, every run() shares the limit. Past the
 // limit, the loop stops after the process it runs, and nothing schedules a run() on a microtask: the
 // message runs what is queued. What is spawned or resumed meanwhile is queued behind the others.
-// start() and callEntry() work as at any other time outside the loop, and the limit doesn't stop them.
+// start(), runIn() and callEntry() work as at any other time outside the loop, and the limit doesn't stop
+// them.
 // A process that computes without pausing isn't interrupted.
 //
 // start() is for JS code outside the loop that needs the result of a function that may wait. It makes
@@ -420,14 +430,41 @@ import WaitingCall from "./waiting_call.mjs";
 // Otherwise it returns a promise, which settles once the process has ended. An exit of any kind, also
 // a normal one or one by an exit signal, is an error here. The promise's handlers run in a microtask,
 // so after the loop that ended the process. The promise never settles when reset() drops the process,
-// and may never settle when the loop itself throws while it runs the process.
+// and may never settle when the loop itself throws while it switches the process in or out, which would
+// be a bug of the runtime and leaves a resident process in its turn.
 // The processes that got queued during the call run on a microtask after it. start() raises while the
 // loop runs and during a call from JS (see isBusy()).
 //
 // The caller of start() can give two functions to keep something of its own in step with the process:
 // switchIn, called each time the process is switched in, and switchOut, called each time it's
-// switched out, also when it ends or the loop throws. Scheduler.current() is the process in switchIn
-// and the root process in switchOut. They mustn't throw. The processes it spawns don't get them.
+// switched out, also when it ends. Scheduler.current() is the process in switchIn and the root process
+// in switchOut. A throw of either fails the process, and the caller gets the error. When the process has
+// already failed or exited by then, it keeps that outcome, and the error of switchOut is logged with
+// console.error. The processes it spawns don't get them.
+//
+// A resident process stays between the calls of JS code, like a GenServer without a loop of its own.
+// createResident() makes one that runs nothing yet, and each runIn() runs a function in it as its next
+// turn, with the contract of start(): the function's result or error, or a promise of them. Its status is
+// "idle" between turns. A turn ends when its function returns, which doesn't end the process. What a
+// GenServer keeps between its callbacks stays: the dictionary, links, monitors, aliases, flags, the
+// registered name, the group leader, message timers and ETS tables. The messages left in the mailbox, the
+// receive's timer and the call stack are dropped, and a message that comes between turns is dropped too,
+// since no receive is there to take it. The origin, switchIn and switchOut are given for each turn.
+//
+// The caller of createResident() gives a function that is called with each dropped message: one left at
+// the end of a turn or one that comes between turns, which can also be a DOWN, an EXIT or the message of
+// a timer. It's called in the root process, once the loop has ended or else in a microtask, so it never
+// runs in the middle of a send or of the exit signals of a process that ends. The messages come in the
+// order they were dropped in. An error it throws is logged with console.error. It isn't called for the
+// messages left by a process that an error or an exit ends during a turn.
+//
+// An error, an exit (also a normal one) or an exit signal during a turn ends a resident process like any
+// other, and an exit signal ends it between turns too. stopResident() ends it from outside, whether it
+// traps exits or not, once the turn it's in is over. A turn given to a suspended process waits until its
+// last suspend is gone.
+//
+// The outcome of a call is fixed when the turn or the process ends, so what happens to a resident process
+// between that and the microtask of the promise doesn't change it.
 //
 // Hot state lives in module-level constants and lets rather than static private fields, which
 // esbuild's target turns into WeakMap lookups.
@@ -436,6 +473,7 @@ import WaitingCall from "./waiting_call.mjs";
 // key of the function in the hologram_kernel module that starts each, and whether it traps exits.
 const ON_DEMAND_SERVERS = new Map([
   ["elixir_config", {startKey: "start_elixir_config/0", trapExit: false}],
+  ["elixir_sup", {startKey: "start_elixir_sup/0", trapExit: true}],
   [
     "erl_signal_server",
     {startKey: "start_erl_signal_server/0", trapExit: true},
@@ -519,6 +557,14 @@ const NO_PARENS_REMOTE_FRAME = {
   site: 0,
 };
 
+// The call stack frame of Scheduler.yieldWithFrame.
+const YIELD_FRAME = {
+  ...FORMAT_FILE_ERROR_FRAME,
+  module: "erlang",
+  function: "yield",
+  arityOrArgs: 0,
+};
+
 // For how many milliseconds processes run in one turn of the event loop (see the header).
 const RUN_LIMIT = 5;
 
@@ -581,6 +627,16 @@ let calling = false;
 // A run() is scheduled, on a microtask or at the end of the turn, and hasn't started yet.
 let drainScheduled = false;
 
+// The messages that resident processes dropped and that weren't reported yet, oldest first. An entry is
+// {pid, message, onDroppedMessage}: the PID and the function of the process, which can have ended since,
+// and the message. While there are any, the loop runs, reportDroppedMessages() does, or a microtask is
+// scheduled to call it. Taken from the front like the queue's entries.
+const droppedMessages = [];
+let droppedMessagesHead = 0;
+
+// A reportDroppedMessages() is in progress.
+let reportingDropped = false;
+
 // The channel whose message ends a turn of the event loop. Null before the first turn with a run() and
 // after reset(), and always without the worker pool.
 let turnChannel = null;
@@ -600,11 +656,17 @@ function drain() {
 
 // Adds the message to the mailbox of a live process, and wakes the process when it waits for a
 // message. An ordinary message goes last, and a priority one behind the other priority ones, ahead of
-// the ordinary ones. A native process handles the message at once instead. Terms are immutable, so the
-// message isn't copied.
+// the ordinary ones. A native process handles the message at once instead, and an idle one drops it.
+// Terms are immutable, so the message isn't copied.
 function deliver(process, message, isPriority = false) {
   if (process.handler !== null) {
     process.handler(message);
+    return;
+  }
+
+  // A resident process between turns has no receive that could take it, and the next turn mustn't see it.
+  if (process.status === "idle") {
+    dropMessage(process, message);
     return;
   }
 
@@ -628,6 +690,19 @@ function dropMonitorAlias({owner, key}) {
 
   if (mode === "demonitor" || mode === "reply_demonitor") {
     dropAlias(owner, key);
+  }
+}
+
+// Records a message that a resident process drops, for reportDroppedMessages(). Calls nothing of the
+// process's maker here, since an error of it would reach the sender, or leave the exit signals after the
+// message undelivered.
+function dropMessage(process, message) {
+  const {pid, onDroppedMessage} = process;
+  droppedMessages.push({pid, message, onDroppedMessage});
+
+  // Otherwise endLoop() reports it, the report in progress, or the microtask that is scheduled already.
+  if (!running && !reportingDropped && droppedMessages.length === 1) {
+    queueMicrotask(reportDroppedMessages);
   }
 }
 
@@ -855,6 +930,7 @@ function closeProcess(process, status, reason, signals) {
   process.flags = null;
   process.switchIn = null;
   process.switchOut = null;
+  process.onDroppedMessage = null;
   process.mailbox = null;
   processTable.delete(process.id);
   ERTS.threads?.processStatus.noteEnd(process.id);
@@ -961,7 +1037,12 @@ function closeProcess(process, status, reason, signals) {
     process.suspending = null;
   }
 
-  process.onEnd?.();
+  process.onEnd?.({
+    status,
+    result: process.result,
+    error: process.error,
+    exitReason: reason,
+  });
 }
 
 // Delivers the signals in the list, along with the ones sent by the processes they end, which are added to
@@ -1116,11 +1197,46 @@ function deliverSignal(signal, runningProcess, signals) {
 }
 
 // Ends a process that isn't switched in, with the reason term it ended for, and every process that
-// goes down with it through links.
+// goes down with it through links. Returns the reason the running process has to end with, or null. It's
+// always null between two processes. The root process's code didn't end the process, so an exit signal to
+// the root is only logged.
 function endProcess(process, status, reason) {
   const signals = [];
   closeProcess(process, status, reason, signals);
-  deliverExitSignals(signals);
+
+  return deliverExitSignals(signals, running ? state.process : null);
+}
+
+// Ends the turn of a resident process that isn't switched in, and gives the turn's result to the caller of
+// runIn(). Drops what belongs to the turn: the messages it left, which get reported, with the cursor and
+// the markers, its receive timer and its call stack. Then ends the process when stopResident() asked for it
+// meanwhile.
+function endResidentTurn(process) {
+  const {onEnd, result} = process;
+
+  process.status = "idle";
+  process.next = null;
+  process.x = null;
+  process.waitingForMessage = false;
+  process.awaiting = null;
+  process.result = null;
+
+  for (const message of process.mailbox.toArray()) {
+    dropMessage(process, message);
+  }
+
+  process.mailbox = new Mailbox();
+  dropReceiveTimer(process);
+  process.frames = [];
+  process.onEnd = null;
+  process.switchIn = null;
+  process.switchOut = null;
+
+  onEnd({status: "done", result, error: null, exitReason: null});
+
+  if (process.stopReason !== null) {
+    endProcess(process, "exited", process.stopReason);
+  }
 }
 
 // The block callEntry() puts below everything a call pushes: ends the call, with its result in x[0].
@@ -1135,13 +1251,23 @@ function canPause() {
 
 // Makes a runnable process that runs entry with args in x[0..], without queueing it. The rest is what
 // its parent gives it, by default the current process. Without a number, it gets the next one of the acting
-// slot.
+// slot. initialCall is the frame of the call it's spawned with, by default the one of a fun.
 function createProcess(
   entry,
   args,
-  {number = nextLocalNumber(), flags, groupLeader, origin} = spawnFields(),
+  {
+    number = nextLocalNumber(),
+    flags,
+    groupLeader,
+    initialCall = CallStack.newFrame("erlang", "apply", 2),
+    origin,
+    parent = null,
+  } = spawnFields(),
 ) {
   const process = new Process(Scheduler.pidFor(number), number, entry, args);
+  process.parent = parent;
+  process.initialCall = initialCall;
+  process.restingCall = initialCall;
   process.flags = flags;
   process.groupLeader = groupLeader;
   process.origin = origin;
@@ -1160,9 +1286,23 @@ function describedBlock({type, fun, module, name, args}) {
     : () => Scheduler.apply(module, name, args);
 }
 
+// The call stack frame of the call that a process with the given description is spawned with, for
+// process_info/2. For a fun it's the one of erlang:apply/2, as on the BEAM.
+// eslint-disable-next-line hologram/no-term-field-access -- not a term
+function describedCall({type, module, name, args}) {
+  return type === "fun"
+    ? CallStack.newFrame("erlang", "apply", 2)
+    : CallStack.newFrame(
+        Type.atomToString(module),
+        Type.atomToString(name),
+        Type.listToArray(args).length,
+      );
+}
+
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
 // run, as start() does, or when the loop threw. enqueue() left them to this loop, or run() took over
-// their microtask, so they get a new run() here.
+// their microtask, so they get a new run() here. Then reports the messages dropped meanwhile. Never
+// throws.
 function endLoop() {
   running = false;
   state.process = null;
@@ -1172,6 +1312,8 @@ function endLoop() {
   if (queueHead < queue.length) {
     scheduleDrain();
   }
+
+  reportDroppedMessages();
 }
 
 // Runs when the message of startTurn() arrives. What the last turn left in the queue starts a new one.
@@ -1257,6 +1399,7 @@ function getRootProcess() {
     rootProcess.x = null;
     rootProcess.status = "running";
     rootProcess.frames = null;
+    rootProcess.initialCall = ERTS.initCall();
 
     // Not ERTS.groupLeader, which would ask for the root process again.
     rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
@@ -1320,6 +1463,7 @@ function installDevices() {
     process.status = "waiting";
     process.frames = null;
     process.groupLeader = ERTS.standardDevices.userPid;
+    process.initialCall = CallStack.newFrame("erlang", "apply", 2);
     process.handler = (message) => handleDeviceMessage(pid, message);
 
     processTable.set(process.id, process);
@@ -1332,7 +1476,7 @@ function isInWorker() {
   return ERTS.threads !== null && ERTS.threads.ownSlot !== 0;
 }
 
-// Marks the process done. The loop then ends it.
+// Marks the process done. The loop then ends it, or only its turn when it's a resident one.
 function exitBlock() {
   const process = state.process;
   process.result = state.x[0];
@@ -1358,6 +1502,35 @@ function failProcess(process, error) {
 
   process.status = "failed";
   process.error = error;
+}
+
+// Fails the process, which is switched out, with what its switchOut threw. A process that has already
+// failed or exited keeps its own outcome, and the error is logged. Never throws, also when
+// console.error does, since that would stop the loop before the process is ended.
+function failSwitchOut(process, error) {
+  // It comes before the status is read, since the code it runs can send an exit signal to the process.
+  settleForCaller(process, error);
+
+  if (process.status !== "failed" && process.status !== "exited") {
+    process.result = null;
+    failProcess(process, error);
+
+    return;
+  }
+
+  try {
+    // As in logIgnoredExit(), the deferring flag can be on here. Then the error has no report yet.
+    HologramBoxedError.withoutDeferring(() => {
+      settleForCaller(process, error);
+
+      console.error(
+        `The switchOut of process ${inspectPid(process.pid)} raised an exception\n`,
+        error,
+      );
+    });
+  } catch {
+    // There is nowhere left to report it.
+  }
 }
 
 // The exit reason of a process that failed with a boxed error, as on the BEAM.
@@ -1496,15 +1669,15 @@ function awaitSettled(next, action, subscribe) {
       return;
     }
 
-    process.next = (stack) => {
-      // On the stack while something can throw, so that a continuation that catches errors has its
-      // label, and a frame marker pops its frame.
-      stack.push(next);
-      return finishPlainCall(takeValue());
-    };
+    process.next = () => finishPlainCall(takeValue());
 
     Scheduler.resume(process);
   };
+
+  // On the stack until the process goes on, so that it's there whenever something can throw or ask what
+  // the process is in: a continuation that catches errors gets its label, a frame marker pops its frame,
+  // and stackFrames() reads the label.
+  process.stack.push(next);
 
   // Before the process is marked, so a then() that throws does it while the process still runs.
   try {
@@ -1513,13 +1686,11 @@ function awaitSettled(next, action, subscribe) {
     // As with await in JS, what then() throws after it called back changes nothing. An exit signal
     // and an error of the runtime still go on.
     if (early === null || !HologramBoxedError.is(error)) {
-      // For the same reason as above.
-      process.stack.push(next);
       throw error;
     }
   }
 
-  const paused = Scheduler.pause(next);
+  const paused = Scheduler.pause(returnToCaller);
   process.awaiting = token;
   isWaiting = true;
 
@@ -1620,6 +1791,13 @@ function finishWaitingPort(stack, result) {
     ? enterWaitingCall(stack, result)
     : finishPlainCall(result);
 }
+
+// The continuation of Scheduler.yieldWithFrame. Its frame is for stackFrames().
+function finishYield(stack) {
+  return stack.pop();
+}
+
+finishYield.frame = YIELD_FRAME;
 
 // The continuation of enterWaitingCall() for a port that handles the errors of its call. The
 // WaitingCall is off the stack before its functions run, so what they throw goes on to the caller.
@@ -1786,7 +1964,7 @@ function schedulerEntry(moduleText, key) {
           return Scheduler.hibernate;
 
         case "yield/0":
-          return Scheduler.yield;
+          return Scheduler.yieldWithFrame;
 
         default:
           return null;
@@ -1932,19 +2110,19 @@ function pauseTimers(process) {
   process.receiveTimer?.pause(now);
 }
 
-// The result of a process made by Scheduler.start() that has ended. Throws the error it ended with,
-// which runProcess() has settled. An exit signal gives an exit error with its reason, since a
-// ProcessExit isn't reported when nothing catches it.
-function processOutcome(process) {
-  switch (process.status) {
+// The result of a call that start() or runIn() made, by the outcome its process's onEnd was given. Throws
+// the error it ended with, which runProcess() has settled. An exit signal gives an exit error with its
+// reason, since a ProcessExit isn't reported when nothing catches it.
+function outcomeResult({status, result, error, exitReason}) {
+  switch (status) {
     case "done":
-      return process.result;
+      return result;
 
     case "failed":
-      throw process.error;
+      throw error;
 
     default:
-      throw new HologramBoxedError(process.exitReason, Type.atom("exit"));
+      throw new HologramBoxedError(exitReason, Type.atom("exit"));
   }
 }
 
@@ -1958,6 +2136,103 @@ function raiseCantPause(action) {
 // where an error can get out to the browser without passing through the block.
 function runAppJs(fn) {
   return HologramBoxedError.withoutDeferring(() => JsError.run(fn));
+}
+
+// The first block that runs the JS function with the args in a process, and the values to load for it. A
+// function that can't pause has no entry block, and runs as the process's only block.
+function callBlock(fun, args) {
+  return fun.entry === undefined
+    ? {block: () => finishPlainCall(fun(...args)), values: []}
+    : {block: fun.entry, values: args};
+}
+
+// Runs a process that is ready to run its first block for JS code outside the loop, until it ends, ends its
+// turn or first pauses. Returns the result or throws the error when it's over, and otherwise returns a
+// promise of them. A suspended process isn't run: dropSuspender() queues it later. The options are the ones
+// of Scheduler.start().
+function runForCaller(
+  process,
+  {origin = Scheduler.originForSpawn(), switchIn = null, switchOut = null},
+) {
+  let outcome = null;
+  let isOver = false;
+
+  const ended = new Promise((resolve) => {
+    process.onEnd = (given) => {
+      outcome = given;
+      resolve();
+    };
+  });
+
+  process.origin = origin;
+  process.switchIn = switchIn;
+  process.switchOut = switchOut;
+
+  if (process.suspendedBy === null) {
+    running = true;
+
+    try {
+      // The process can wait, wherever this is called.
+      Interpreter.withNoWaitPlace(null, () => runProcess(process));
+
+      // Read before endLoop(), which can call code that ends a process that paused.
+      isOver = outcome !== null;
+    } finally {
+      endLoop();
+    }
+  }
+
+  // An exit signal can end the process while other code runs, so its error is made only in the promise's
+  // microtask. The error of an exit then has its report built, and no frames of the other code.
+  return isOver
+    ? outcomeResult(outcome)
+    : ended.then(() => outcomeResult(outcome));
+}
+
+// Gives the messages that resident processes dropped to the functions of their makers. Runs outside the
+// loop. Such a function can run the loop itself, and the messages dropped there wait for their turn here,
+// so the order stays. Never throws, also when console.error does.
+function reportDroppedMessages() {
+  if (reportingDropped) {
+    return;
+  }
+
+  reportingDropped = true;
+
+  try {
+    // Read again each time, since a report can add messages, and reset() empties the list.
+    while (droppedMessagesHead < droppedMessages.length) {
+      reportDroppedMessage(takeDroppedMessage());
+    }
+  } finally {
+    reportingDropped = false;
+  }
+}
+
+// Reports one entry of droppedMessages. Never throws.
+function reportDroppedMessage({pid, message, onDroppedMessage}) {
+  try {
+    // As in logIgnoredExit(), the deferring flag can be on here.
+    HologramBoxedError.withoutDeferring(() => {
+      try {
+        onDroppedMessage(message);
+      } catch (error) {
+        // An error can come here without its report also with the flag off.
+        try {
+          HologramBoxedError.settle(error, false);
+        } catch {
+          // JS code changed the error so that it can't be read. It's logged all the same.
+        }
+
+        console.error(
+          `The onDroppedMessage of process ${inspectPid(pid)} raised an exception\n`,
+          error,
+        );
+      }
+    });
+  } catch {
+    // There is nowhere left to report it.
+  }
 }
 
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
@@ -1997,8 +2272,9 @@ function runBlocks(process, block, base) {
   }
 }
 
-// Runs a runnable process that isn't in the queue until it pauses or ends, and ends it then. The loop
-// is running: the caller has set the flag, and calls endLoop() afterwards.
+// Runs a runnable process until it pauses or ends, and ends it then, or only its turn when it's a resident
+// one whose function returned. The loop is running: the caller has set the flag, and calls endLoop()
+// afterwards.
 function runProcess(process) {
   // It holds its call stack and dictionary only while a process is switched in. The dictionary is null
   // also when it's empty, so only root.frames tells whether a process is switched in.
@@ -2013,31 +2289,37 @@ function runProcess(process) {
     process.frames = null;
     root.dictionary = ProcessDictionary.swap(process.dictionary);
     process.dictionary = null;
-    process.switchIn?.();
 
-    const values = process.x;
+    // Everything that runs the process is in here, so what it throws fails the process. The error of a
+    // process run by start() or runIn() gets its report before failProcess(), as code in it can catch
+    // errors only while the process is running, and while the process is switched in, as message/1 can
+    // read what belongs to the process.
+    try {
+      // Code can catch errors only while the process is running, also code that switchIn calls.
+      process.status = "running";
+      process.restingCall = null;
+      process.hibernating = false;
 
-    if (values !== null) {
-      const x = state.x;
+      // It comes before the registers are loaded, since it can change them by calling compiled code.
+      process.switchIn?.();
 
-      for (let i = 0; i < values.length; ++i) {
-        x[i] = values[i];
+      const values = process.x;
+
+      if (values !== null) {
+        const x = state.x;
+
+        for (let i = 0; i < values.length; ++i) {
+          x[i] = values[i];
+        }
+
+        // Drops the higher registers an earlier process left behind.
+        x.length = values.length;
+        process.x = null;
       }
 
-      // Drops the higher registers an earlier process left behind.
-      x.length = values.length;
-      process.x = null;
-    }
+      const block = process.next;
+      process.next = null;
 
-    const block = process.next;
-    process.next = null;
-    process.status = "running";
-
-    // The error of a process made by start() gets its report here, since its caller gets the error. It's
-    // built while the process is switched in, as message/1 can read what belongs to the process, and
-    // before failProcess(), as code in it can catch errors only while the process is running. When
-    // start() was called with the deferring flag on, the code that turned it on builds the report.
-    try {
       const returned = runBlocks(process, block, 0);
 
       if (process.status === "running") {
@@ -2049,14 +2331,7 @@ function runProcess(process) {
         );
       }
     } catch (error) {
-      if (process.onEnd !== null) {
-        try {
-          HologramBoxedError.settleEnding(error, HologramBoxedError.deferring);
-        } catch {
-          // JS code changed the error so that it can't be read. The process has to end all the same.
-        }
-      }
-
+      settleForCaller(process, error);
       failProcess(process, error);
     }
 
@@ -2067,7 +2342,6 @@ function runProcess(process) {
     root.dictionary = null;
     state.process = null;
     state.stack = null;
-    process.switchOut?.();
   } finally {
     // Puts the root process's call stack and dictionary back when something threw with the process
     // switched in.
@@ -2078,18 +2352,25 @@ function runProcess(process) {
       root.dictionary = null;
       state.process = null;
       state.stack = null;
-      process.switchOut?.();
     }
   }
 
-  if (process.status === "done") {
+  try {
+    process.switchOut?.();
+  } catch (error) {
+    failSwitchOut(process, error);
+  }
+
+  if (process.status === "done" && process.isResident) {
+    endResidentTurn(process);
+  } else if (process.status === "done") {
     endProcess(process, "done", Type.atom("normal"));
   } else if (process.status === "exited") {
     endProcess(process, "exited", process.exitReason);
   } else if (process.status === "failed") {
     endProcess(process, "failed", failureReason(process.error));
 
-    // The caller of start() reports the error itself.
+    // The caller of start() or runIn() reports the error itself.
     if (process.onEnd === null) {
       logCrash(process, process.error);
     }
@@ -2208,6 +2489,21 @@ function sendReply(dest, reply) {
   }
 }
 
+// Builds the report of an error that is about to end the process, when the process runs for the caller of
+// start() or runIn(), who gets the error. When the call was made with the deferring flag on, the code
+// that turned it on builds the report.
+function settleForCaller(process, error) {
+  if (process.onEnd === null) {
+    return;
+  }
+
+  try {
+    HologramBoxedError.settleEnding(error, HologramBoxedError.deferring);
+  } catch {
+    // JS code changed the error so that it can't be read. The process has to end all the same.
+  }
+}
+
 // The reason the exit signal ends its process with, or null when it doesn't end it.
 function signalEndReason({from, process, reason, kind}) {
   if (kind !== "link" && isAtomNamed(reason, "kill")) {
@@ -2236,6 +2532,7 @@ function spawnFields() {
     flags: ERTS.systemFlags.changedProcessFlags(),
     groupLeader: Scheduler.current().groupLeader,
     origin: Scheduler.originForSpawn(),
+    parent: Scheduler.current().pid,
   };
 }
 
@@ -2383,6 +2680,22 @@ function tellRemoteTimers(remoteTimers, homeSlot, event) {
   }
 }
 
+function takeDroppedMessage() {
+  const entry = droppedMessages[droppedMessagesHead];
+  droppedMessages[droppedMessagesHead] = undefined;
+  ++droppedMessagesHead;
+
+  if (droppedMessagesHead === droppedMessages.length) {
+    droppedMessages.length = 0;
+    droppedMessagesHead = 0;
+  } else if (droppedMessagesHead * 2 > droppedMessages.length) {
+    droppedMessages.splice(0, droppedMessagesHead);
+    droppedMessagesHead = 0;
+  }
+
+  return entry;
+}
+
 function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
@@ -2398,6 +2711,11 @@ function takeFromQueue() {
   }
 
   return process;
+}
+
+// The block that goes on at the continuation on top of the stack, with x as it is.
+function returnToCaller(stack) {
+  return stack.pop();
 }
 
 // Pops the running process's stack down to the nearest function above base that catches errors, along
@@ -2889,10 +3207,44 @@ export default class Scheduler {
     return canPause();
   }
 
+  // The number of functions on the live process's stack that can handle the errors of the function they
+  // called. The runtime's own one isn't counted. The BEAM counts the active catches instead, so this
+  // misses a try of the running function itself, which isn't on the stack, and counts a function with
+  // a try also when it made the call outside it.
+  static catchLevel(process) {
+    return process.stack.filter(
+      (entry) =>
+        typeof entry === "function" &&
+        entry.catches === true &&
+        entry !== settleWaitingCall,
+    ).length;
+  }
+
   // For receive: drops the current process's marker of the reference, if it has one
   // (recv_marker_clear).
   static clearMarker(ref) {
     Scheduler.current().mailbox.clearMarker(ref);
+  }
+
+  // For JS code outside the loop: makes a resident process, which runs nothing until runIn(), and returns
+  // it. onDroppedMessage is called with each message it drops (see the header). Raises when isBusy().
+  static createResident(onDroppedMessage) {
+    if (Scheduler.isBusy()) {
+      throw new HologramInterpreterError(
+        "can't make a resident process while other code of the scheduler runs",
+      );
+    }
+
+    const process = createProcess(null, []);
+    process.isResident = true;
+    process.onDroppedMessage = onDroppedMessage;
+    process.status = "idle";
+    process.x = null;
+
+    // runIn() puts the exit block there for each turn.
+    process.stack.length = 0;
+
+    return process;
   }
 
   // The running process, or the root process outside the loop.
@@ -3309,13 +3661,35 @@ export default class Scheduler {
     stack.push(exitBlock);
     CallStack.reset();
 
+    const process = Scheduler.current();
     const next = () => Scheduler.apply(module, name, argsList);
 
     // Any message counts, also one before the receive cursor, which can be past the first message (see
     // the header).
-    return Scheduler.current().mailbox.length === 0
-      ? Scheduler.waitForMessage(next)
-      : next();
+    if (process.mailbox.length > 0) {
+      return next();
+    }
+
+    process.restingCall = CallStack.newFrame("erlang", "hibernate", 3);
+    process.hibernating = true;
+
+    return Scheduler.waitForMessage(next);
+  }
+
+  // The entry block of erlang:hibernate/0: returns ok once there is a message at the receive cursor,
+  // which can be at once. The message stays there for the next receive. It has no frame (see the
+  // header). In code that can't pause it raises when it would have to wait.
+  static hibernateInPlace(stack) {
+    if (Scheduler.peekMessage() !== undefined) {
+      state.x[0] = Type.atom("ok");
+
+      return stack.pop();
+    }
+
+    const next = Scheduler.waitForMessage(Scheduler.hibernateInPlace);
+    Scheduler.current().hibernating = true;
+
+    return next;
   }
 
   // Puts the standard output devices in the process table, unless they are there already.
@@ -3323,8 +3697,8 @@ export default class Scheduler {
     installDevices();
   }
 
-  // Whether the loop runs or a call from JS is in progress, so start() can't be called. It's always
-  // false again in a microtask.
+  // Whether the loop runs or a call from JS is in progress, so start(), createResident() and runIn() can't
+  // be called. It's always false again in a microtask.
   static isBusy() {
     return running || calling;
   }
@@ -3341,7 +3715,7 @@ export default class Scheduler {
   }
 
   // Whether the running code is a spawned process's, also in a call from JS made inside it. False for
-  // the root process and for a process made by start().
+  // the root process, for a process made by start() and for a resident one.
   static isSpawnedProcessRunning() {
     return state.process !== null && state.process.onEnd === null;
   }
@@ -3790,6 +4164,8 @@ export default class Scheduler {
     running = false;
     calling = false;
     drainScheduled = false;
+    droppedMessages.length = 0;
+    droppedMessagesHead = 0;
 
     // A delivery that called this has nothing left to deliver, and a later signal starts a new one.
     if (activeSignals !== null) {
@@ -3907,6 +4283,32 @@ export default class Scheduler {
     }
   }
 
+  // For JS code outside the loop: runs the JS function with the args (a JS array of terms) as the next turn
+  // of an idle resident process. Everything else is as in start(), but a turn that returns leaves the
+  // process idle, and one given to a suspended process returns a promise. Raises when isBusy() and when
+  // the process isn't idle, so also when it has ended.
+  static runIn(process, fun, args, opts = {}) {
+    if (Scheduler.isBusy()) {
+      throw new HologramInterpreterError(
+        "can't run a function in a process while other code of the scheduler runs",
+      );
+    }
+
+    if (process.status !== "idle") {
+      throw new HologramInterpreterError(
+        `can't run a function in a process that is ${process.status}, not idle`,
+      );
+    }
+
+    const {block, values} = callBlock(fun, args);
+    process.next = block;
+    process.x = values.slice();
+    process.status = "runnable";
+    process.stack.push(exitBlock);
+
+    return runForCaller(process, opts);
+  }
+
   // Sends the message to the process with the given PID, on whichever slot it lives. The message is
   // dropped when no live process of this client has the PID, the way the BEAM drops a message sent to a
   // dead process. isPriority is whether it goes ahead of the ordinary messages. Raises when the process
@@ -4003,12 +4405,47 @@ export default class Scheduler {
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
-  // process.
+  // process, and its initial call is the one of a process spawned with a fun.
   static spawn(entry, args) {
     const process = createProcess(entry, args);
     enqueue(process);
 
     return process;
+  }
+
+  // The call stack frames, with no location, of the compiled functions whose continuations are on the
+  // process's stack, innermost first. It tells what a process is in when client stacktraces are off. What
+  // isn't compiled code, like a port or a part of the runtime, isn't there. The first one of a running
+  // process is null, since the function that runs isn't on its stack. Empty when the stack has none.
+  static stackFrames(process) {
+    const frames = [];
+
+    process.stack.forEach((entry, index) => {
+      if (typeof entry !== "function") {
+        return;
+      }
+
+      if (entry.frame !== undefined) {
+        frames.push(entry.frame);
+      } else if (entry.members !== undefined) {
+        // The functions of a group share one JS function, and each has the labels from its first one in
+        // the list up to the next one's. The label to go on at is above the function, or it's the next
+        // block when the process waits in the function itself.
+        const label = process.stack[index + 1] ?? process.next;
+
+        const [, fun] = entry.members
+          .filter(([firstLabel]) => firstLabel <= label)
+          .at(-1);
+
+        frames.push(fun.frame);
+      }
+    });
+
+    if (frames.length > 0 && process.status === "running") {
+      frames.push(null);
+    }
+
+    return frames.reverse();
   }
 
   // Starts a process that runs what the entry describes (see the header), and returns its PID. Its
@@ -4100,64 +4537,35 @@ export default class Scheduler {
 
   // For JS code outside the loop: runs the JS function with the args (a JS array of terms) in a
   // process of its own. Returns its result or throws its error when the process ends before it first
-  // pauses, and otherwise returns a promise of them. A function that can't pause has no entry block,
-  // and runs as the process's only block. It mustn't be an async one, since the promise it returns
-  // would count as its result, which ends the process. origin is the page and the user the process works
-  // for, by default the one a process spawned here has. See the header for the rest, and for switchIn
-  // and switchOut. Raises when isBusy().
-  static start(
-    fun,
-    args,
-    {origin = undefined, switchIn = null, switchOut = null} = {},
-  ) {
+  // pauses, and otherwise returns a promise of them. The function mustn't be an async one, since the
+  // promise it returns would count as its result, which ends the process. The options are origin, the
+  // page and the user the process works for, by default the one a process spawned here has, and
+  // switchIn and switchOut, which the header describes. Raises when isBusy().
+  static start(fun, args, opts = {}) {
     if (Scheduler.isBusy()) {
       throw new HologramInterpreterError(
         "can't start a process while other code of the scheduler runs",
       );
     }
 
-    const process =
-      fun.entry === undefined
-        ? createProcess(() => finishPlainCall(fun(...args)), [])
-        : createProcess(fun.entry, args);
+    const {block, values} = callBlock(fun, args);
 
-    const ended = new Promise((resolve) => {
-      process.onEnd = resolve;
-    });
-
-    if (origin !== undefined) {
-      process.origin = origin;
-    }
-
-    process.switchIn = switchIn;
-    process.switchOut = switchOut;
-
-    running = true;
-
-    try {
-      // The process can wait, wherever start() is called.
-      Interpreter.withNoWaitPlace(null, () => runProcess(process));
-    } finally {
-      endLoop();
-    }
-
-    // An exit signal can end the process while other code runs, so the outcome is worked out only in
-    // the promise's microtask. The error of an exit then has its report built, and no frames of the
-    // other code.
-    return process.exitReason === null
-      ? ended.then(() => processOutcome(process))
-      : processOutcome(process);
+    return runForCaller(createProcess(block, values), opts);
   }
 
   // Starts a process that runs the described entry (see spawnDescribed()), with the given fields (see
-  // createProcess()), and returns it. Here for the processes that other threads spawn on this one too.
+  // createProcess()) but the initial call, which the entry gives, and returns it. Here for the processes
+  // that other threads spawn on this one too.
   static startDescribed(entry, fields) {
     // On the BEAM a new process mostly runs its fun already when the caller goes on. Here it first runs
     // later, so one that starts with a fun of a loaded version runs the version's code from the start. This
     // comes before the process is made, so an error leaves no process that never runs.
     const marker = Scheduler.startMarker?.(entry);
 
-    const process = createProcess(describedBlock(entry), [], fields);
+    const process = createProcess(describedBlock(entry), [], {
+      ...fields,
+      initialCall: describedCall(entry),
+    });
 
     if (marker !== undefined) {
       process.stack.push(marker);
@@ -4225,6 +4633,29 @@ export default class Scheduler {
       if (process.suspendedBy !== null) {
         entry.timer.pause();
       }
+    }
+  }
+
+  // Ends a resident process with the reason term, whether it traps exits or not. The processes linked to it
+  // and the monitors on it get the reason. When it's in a turn, it ends once the turn is over, with the
+  // reason of the first call, and the turn's caller still gets its result. Does nothing when the process
+  // has ended. Throws a ProcessExit when the end of an idle one ends the running process through links.
+  // Called by code that the delivery of other signals runs, it returns before the processes linked to an idle
+  // one and the monitors on it get the reason, and never throws.
+  static stopResident(process, reason) {
+    if (process.exitReason !== null) {
+      return;
+    }
+
+    if (process.status !== "idle") {
+      process.stopReason ??= reason;
+      return;
+    }
+
+    const ownReason = endProcess(process, "exited", reason);
+
+    if (ownReason !== null) {
+      throw new ProcessExit(ownReason);
     }
   }
 
@@ -4323,6 +4754,22 @@ export default class Scheduler {
     }
 
     return isTaken;
+  }
+
+  // Whether the live process can get a priority message: it has an alias, a link or a monitor made with
+  // the priority option. A link that is being unlinked doesn't count, since its exit signals are dropped.
+  static takesPriorityMessages(process) {
+    const aliases = [...(process.aliases ?? [])].map((key) =>
+      processAliases.get(key),
+    );
+
+    const links = [...(process.links?.values() ?? [])].filter(
+      ({unlinkId}) => unlinkId === null,
+    );
+
+    return [...aliases, ...links, ...(process.monitors?.values() ?? [])].some(
+      ({priority}) => priority,
+    );
   }
 
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
@@ -4619,5 +5066,19 @@ export default class Scheduler {
     Scheduler.resume(state.process, [Type.boolean(true)]);
 
     return null;
+  }
+
+  // The entry block of erlang:yield/0 for a call through a fun or an apply: Scheduler.yield with a frame
+  // of its own (see 10 in the header). Its continuation is pushed with a label, as only a function under
+  // its label stays on the stack while the process is out of its turn.
+  static yieldWithFrame(stack) {
+    if (!canPause()) {
+      return Scheduler.yield(stack);
+    }
+
+    return Scheduler.tracedEntry(YIELD_FRAME, () => {
+      stack.push(finishYield, 0);
+      return Scheduler.yield;
+    })(stack);
   }
 }

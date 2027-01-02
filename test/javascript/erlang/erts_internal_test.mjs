@@ -17,6 +17,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CodeLoader from "../../../assets/js/erts/code_loader.mjs";
 import CodeTable from "../../../assets/js/erts/code_table.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Atomics from "../../../assets/js/erlang/atomics.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
@@ -154,7 +155,7 @@ describe("Erlang_Erts_Internal", () => {
       }
     });
 
-    // Client-only, with no Elixir consistency twin: the BEAM aborts when it can't allocate the array.
+    // Client-only: the BEAM aborts when it can't allocate the array.
     it("raises SystemLimitError if the browser can't allocate the array", () => {
       assertBoxedError(
         () => atomicsNew(Type.integer(2n ** 61n - 1n), Type.integer(1)),
@@ -411,6 +412,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
+    // Client-only: a binary can't change on the BEAM.
     it("doesn't change the given binary", () => {
       const file = beamFileWith({});
       const bytes = [...Bitstring.toBytes(file)];
@@ -739,8 +741,7 @@ describe("Erlang_Erts_Internal", () => {
       assert.deepStrictEqual(call("007", 10), Type.integer(7));
     });
 
-    // The BEAM returns big for the next four cases, so they have no Elixir consistency test.
-
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("30-digit decimal", () => {
       assert.deepStrictEqual(
         call("123456789012345678901234567890", 10),
@@ -748,6 +749,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("big base 16 number", () => {
       assert.deepStrictEqual(
         call("f".repeat(18), 16),
@@ -755,6 +757,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("big base 36 number", () => {
       assert.deepStrictEqual(
         call("z".repeat(16), 36),
@@ -762,6 +765,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("big negative number", () => {
       assert.deepStrictEqual(
         call("-576460752303423488", 10),
@@ -862,14 +866,14 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
-    // The BEAM returns big for the next two cases, so they have no Elixir consistency test.
-
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("biggest value within the integer size limit", () => {
       const result = call("F".repeat(1_048_560), 16);
 
       assert.isTrue(result === (1n << 4_194_240n) - 1n);
     });
 
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("biggest negative value in magnitude within the integer size limit", () => {
       const result = call("-" + "F".repeat(1_048_560), 16);
 
@@ -1039,7 +1043,7 @@ describe("Erlang_Erts_Internal", () => {
         assert.deepStrictEqual(takeMessages(), []);
       });
 
-      // Client-only, with no Elixir consistency twin: the BEAM always has a code table.
+      // Client-only: the BEAM always has a code table.
       it("sends the caller false on a page without the code table", () => {
         const codeTable = ERTS.codeTable;
         ERTS.codeTable = null;
@@ -1432,7 +1436,7 @@ describe("Erlang_Erts_Internal", () => {
       }
     });
 
-    // Client-only, with no Elixir consistency twin: the BEAM aborts when it can't allocate the array.
+    // Client-only: the BEAM aborts when it can't allocate the array.
     it("raises SystemLimitError if the browser can't allocate the array", () => {
       assertBoxedError(
         () => countersNew(Type.integer(2n ** 59n - 1n)),
@@ -1846,7 +1850,7 @@ describe("Erlang_Erts_Internal", () => {
       }
     });
 
-    // Client-only
+    // Client-only: on the BEAM this is the name of the local node when it isn't distributed.
     it("nonode@nohost is another node", () => {
       const ref = distSpawnRequest(
         Type.atom("nonode@nohost"),
@@ -1860,7 +1864,7 @@ describe("Erlang_Erts_Internal", () => {
       ]);
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -1954,97 +1958,89 @@ describe("Erlang_Erts_Internal", () => {
       ERTS.scheduler = null;
     });
 
-    for (const [name, scheduler] of [
-      ["with the scheduler", Scheduler],
-      ["without the scheduler", null],
-    ]) {
-      describe(name, () => {
-        beforeEach(() => {
-          StandardDevices.reset();
-          Scheduler.reset();
-          ERTS.scheduler = scheduler;
-        });
+    const testCallerAndOtherPids = () => {
+      it("sets the group leader of the caller", () => {
+        assert.deepStrictEqual(
+          groupLeader(leader, ERTS.INIT_PID),
+          Type.boolean(true),
+        );
 
-        it("sets the group leader of the caller", () => {
-          assert.deepStrictEqual(
-            groupLeader(leader, ERTS.INIT_PID),
-            Type.boolean(true),
-          );
-
-          assert.strictEqual(ERTS.groupLeader, leader);
-        });
-
-        it("sets a group leader that has ended or is of another creation of the local node", () => {
-          for (const pid of [neverSpawnedPid, otherCreationPid]) {
-            assert.deepStrictEqual(
-              groupLeader(pid, ERTS.INIT_PID),
-              Type.boolean(true),
-            );
-
-            assert.strictEqual(ERTS.groupLeader, pid);
-          }
-        });
-
-        it("does nothing for a process of another node", () => {
-          assert.deepStrictEqual(
-            groupLeader(leader, remotePid),
-            Type.boolean(true),
-          );
-
-          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
-        });
-
-        // Client-only
-        it("returns true for a standard output device", () => {
-          for (const pid of [
-            StandardDevices.userPid,
-            StandardDevices.standardErrorPid,
-          ]) {
-            assert.deepStrictEqual(
-              groupLeader(leader, pid),
-              Type.boolean(true),
-            );
-          }
-
-          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
-        });
-
-        it("returns badarg for a process that has ended", () => {
-          assert.deepStrictEqual(groupLeader(leader, neverSpawnedPid), badarg);
-        });
-
-        it("returns badarg if the group leader is not a PID", () => {
-          for (const pid of [
-            ERTS.INIT_PID,
-            neverSpawnedPid,
-            otherCreationPid,
-            remotePid,
-          ]) {
-            assert.deepStrictEqual(groupLeader(nonPort, pid), badarg);
-          }
-
-          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
-        });
-
-        it("returns badarg if the second argument is not a PID", () => {
-          for (const term of [nonPort, closedPort, unknownName]) {
-            assert.deepStrictEqual(groupLeader(leader, term), badarg);
-          }
-        });
-
-        it("raises ArgumentError for a PID of the local node from another creation", () => {
-          assertBoxedError(
-            () => groupLeader(leader, otherCreationPid),
-            "ArgumentError",
-            "argument error",
-          );
-        });
+        assert.strictEqual(ERTS.groupLeader, leader);
       });
-    }
+
+      it("sets a group leader that has ended or is of another creation of the local node", () => {
+        for (const pid of [neverSpawnedPid, otherCreationPid]) {
+          assert.deepStrictEqual(
+            groupLeader(pid, ERTS.INIT_PID),
+            Type.boolean(true),
+          );
+
+          assert.strictEqual(ERTS.groupLeader, pid);
+        }
+      });
+
+      it("does nothing for a process of another node", () => {
+        assert.deepStrictEqual(
+          groupLeader(leader, remotePid),
+          Type.boolean(true),
+        );
+
+        assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+      });
+
+      // Client-only: on the BEAM these are processes that all the tests share.
+      it("returns true for a standard output device", () => {
+        for (const pid of [
+          StandardDevices.userPid,
+          StandardDevices.standardErrorPid,
+        ]) {
+          assert.deepStrictEqual(groupLeader(leader, pid), Type.boolean(true));
+        }
+
+        assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+      });
+
+      it("returns badarg for a process that has ended", () => {
+        assert.deepStrictEqual(groupLeader(leader, neverSpawnedPid), badarg);
+      });
+
+      it("returns badarg if the group leader is not a PID", () => {
+        for (const pid of [
+          ERTS.INIT_PID,
+          neverSpawnedPid,
+          otherCreationPid,
+          remotePid,
+        ]) {
+          assert.deepStrictEqual(groupLeader(nonPort, pid), badarg);
+        }
+
+        assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+      });
+
+      it("returns badarg if the second argument is not a PID", () => {
+        for (const term of [nonPort, closedPort, unknownName]) {
+          assert.deepStrictEqual(groupLeader(leader, term), badarg);
+        }
+      });
+
+      it("raises ArgumentError for a PID of the local node from another creation", () => {
+        assertBoxedError(
+          () => groupLeader(leader, otherCreationPid),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+    };
+
+    beforeEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    testCallerAndOtherPids();
 
     it("sets the group leader of another process", () => {
-      ERTS.scheduler = Scheduler;
-
       const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
 
       assert.deepStrictEqual(
@@ -2054,6 +2050,15 @@ describe("Erlang_Erts_Internal", () => {
 
       assert.strictEqual(process.groupLeader, leader);
       assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+    });
+
+    // Client-only: the BEAM always has a scheduler.
+    describe("without the scheduler", () => {
+      beforeEach(() => {
+        ERTS.scheduler = null;
+      });
+
+      testCallerAndOtherPids();
     });
   });
 
@@ -2237,8 +2242,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
-    // The BEAM returns big for the next two cases, so they have no Elixir consistency test.
-
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("30-digit decimal", () => {
       assert.deepStrictEqual(
         call("123456789012345678901234567890", 10),
@@ -2249,6 +2253,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("big negative number", () => {
       assert.deepStrictEqual(
         call("-576460752303423488", 10),
@@ -2373,7 +2378,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
-    // The BEAM returns big for the next case, so it has no Elixir consistency test.
+    // Client-only: the BEAM returns big here, and erlang.erl parses the number in Erlang code.
     it("biggest value within the integer size limit", () => {
       const [integer, rest] = Type.tupleToArray(
         call("F".repeat(1_048_560), 16),
@@ -2552,14 +2557,14 @@ describe("Erlang_Erts_Internal", () => {
       assert.deepStrictEqual(result, buildBigChain());
     });
 
-    // JS-only: on the BEAM, maps of more than 32 keys use other integer paths and return continuations.
+    // Client-only: on the BEAM, maps of more than 32 keys use other integer paths and return continuations.
     it("integer path over a map of more than 32 keys in iterator mode", () => {
       const result = mapNext(Type.integer(0), buildBigMap(), iterator);
 
       assert.deepStrictEqual(result, buildBigChain(bigMapKeys()));
     });
 
-    // JS-only: on the BEAM, maps of more than 32 keys use other integer paths and return continuations.
+    // Client-only: on the BEAM, maps of more than 32 keys use other integer paths and return continuations.
     it("integer path over a map of more than 32 keys in list mode", () => {
       const result = mapNext(Type.integer(0), buildBigMap(), Type.list());
 
@@ -2624,8 +2629,7 @@ describe("Erlang_Erts_Internal", () => {
   });
 
   describe("no_aux_work_threads/0", () => {
-    // Note: Elixir test is named "returns the number of threads"
-    it("returns two threads", () => {
+    it("returns the number of threads", () => {
       const result = Erlang_Erts_Internal["no_aux_work_threads/0"]();
 
       assert.deepStrictEqual(result, Type.integer(2));
@@ -3814,8 +3818,8 @@ describe("Erlang_Erts_Internal", () => {
       assert.deepStrictEqual(result, Type.atom("badarg"));
     });
 
+    // Client-only: the BEAM can open a port here.
     it("spawn, valid arguments", () => {
-      // JavaScript only, since the BEAM can open a port here.
       const name = Type.tuple([
         Type.atom("spawn"),
         Type.bitstring("nosuch_hologram"),
@@ -3919,8 +3923,8 @@ describe("Erlang_Erts_Internal", () => {
       assert.deepStrictEqual(result, Type.atom("badarg"));
     });
 
+    // Client-only: the BEAM can open a port here.
     it("fd, valid arguments", () => {
-      // JavaScript only, since the BEAM can open a port here.
       const name = Type.tuple([
         Type.atom("fd"),
         Type.integer(0),
@@ -3932,8 +3936,8 @@ describe("Erlang_Erts_Internal", () => {
       assert.deepStrictEqual(result, Type.atom("einval"));
     });
 
+    // Client-only: the BEAM can open a port here.
     it("fd, smallest and largest descriptor", () => {
-      // JavaScript only, since the BEAM can open a port here.
       const name = Type.tuple([
         Type.atom("fd"),
         Type.integer(-576_460_752_303_423_488n),
@@ -4458,6 +4462,105 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("processes_next/1", () => {
+    const processesNext = Erlang_Erts_Internal["processes_next/1"];
+    const limit = Type.integer(1_048_576);
+    const none = Type.atom("none");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the next index and PIDs for the first index", () => {
+      const result = processesNext(Type.integer(0));
+
+      assert.isTrue(Type.isTupleOfSize(result, 2));
+
+      const [index, pids] = Type.tupleToArray(result);
+
+      assert.isTrue(Type.isInteger(index));
+      assert.deepInclude(Type.listToArray(pids), ERTS.INIT_PID);
+    });
+
+    it("gives each live process once until none is left", () => {
+      const spawned = [1, 2, 3].map(
+        () => Scheduler.spawn(() => Scheduler.pause(null), []).pid,
+      );
+
+      Scheduler.run();
+
+      const pids = [];
+      let result = processesNext(Type.integer(0));
+
+      while (Type.isTuple(result)) {
+        const [index, chunk] = Type.tupleToArray(result);
+        pids.push(...Type.listToArray(chunk));
+        result = processesNext(index);
+      }
+
+      assert.deepStrictEqual(result, none);
+
+      for (const pid of [ERTS.INIT_PID, ...spawned]) {
+        const matches = pids.filter((other) =>
+          Interpreter.isStrictlyEqual(other, pid),
+        );
+
+        assert.equal(matches.length, 1);
+      }
+    });
+
+    it("returns none for the process limit", () => {
+      assert.deepStrictEqual(processesNext(limit), none);
+    });
+
+    // Client-only: the server gives the PIDs in several chunks.
+    it("returns all the PIDs for the first index", () => {
+      Scheduler.spawn(() => Scheduler.pause(null), []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(
+        processesNext(Type.integer(0)),
+        Type.tuple([limit, Erlang["processes/0"]()]),
+      );
+    });
+
+    // Client-only: the server gives the PIDs in several chunks, so other indexes have some too.
+    it("returns no PIDs for the other indexes below the limit", () => {
+      for (const index of [1, 1_048_575]) {
+        assert.deepStrictEqual(
+          processesNext(Type.integer(index)),
+          Type.tuple([limit, Type.list()]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the index is out of range", () => {
+      for (const index of [-1, 1_048_577, 2n ** 70n, -(2n ** 70n)]) {
+        assertBoxedError(
+          () => processesNext(Type.integer(index)),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("raises ArgumentError if the index is not an integer", () => {
+      for (const index of [Type.float(1.0), Type.atom("a"), none]) {
+        assertBoxedError(
+          () => processesNext(index),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+  });
+
   describe("purge_module/2", () => {
     it("raises ErlangError, since the caller isn't the code purger", () => {
       assertBoxedError(
@@ -4634,7 +4737,7 @@ describe("Erlang_Erts_Internal", () => {
       ]);
     });
 
-    // Client-only, with no Elixir consistency twin: the BEAM has these requests.
+    // Client-only: the BEAM has these requests.
     it("throws for a request that is not ported", () => {
       const pid = spawnIdle();
 
@@ -4652,7 +4755,7 @@ describe("Erlang_Erts_Internal", () => {
       }
     });
 
-    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, after checking the arguments", () => {
       ERTS.scheduler = null;
 
@@ -5065,7 +5168,7 @@ describe("Erlang_Erts_Internal", () => {
       }
     });
 
-    // Client-only
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -5297,7 +5400,7 @@ describe("Erlang_Erts_Internal", () => {
       }
     });
 
-    // Client-only, with no Elixir consistency twin: the BEAM always has a scheduler.
+    // Client-only: the BEAM always has a scheduler.
     it("throws when the build doesn't ship the scheduler, after checking the arguments", () => {
       const pid = spawnIdle().pid;
       ERTS.scheduler = null;
@@ -5494,7 +5597,7 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
-    // Client-only
+    // Client-only: the BEAM crashes for a native record.
     it("throws for a native record", () => {
       assert.throw(
         () => Erlang_Erts_Internal["term_type/1"](nativeRecordFixture()),

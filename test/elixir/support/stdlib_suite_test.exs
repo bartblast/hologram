@@ -186,7 +186,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
              |> File.exists?()
     end
 
-    test "raises for a parameterized module, and unloads the suite", %{
+    test "gives the cases of a parameterized module once per parameter set, set by set", %{
       beam_dir: beam_dir,
       tmp_dir: tmp_dir
     } do
@@ -194,17 +194,32 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       File.write!(path, """
       defmodule #{inspect(FirstByName)} do
-        use ExUnit.Case, parameterize: [%{a: 1}, %{a: 2}]
-        test "only one", do: :ok
+        use ExUnit.Case, parameterize: [%{b: :x, a: 1}, %{a: 2}]
+        test "first", do: :ok
+        test "second", do: :ok
+      end
+
+      defmodule #{inspect(SecondByName)} do
+        use ExUnit.Case
+        test "first", do: :ok
+      end
+
+      defmodule #{inspect(Evaluated)} do
+        use ExUnit.Case, parameterize: []
+        test "never runs", do: :ok
       end
       """)
 
-      expected_message =
-        "#{inspect(FirstByName)} in #{path} is parameterized, which isn't supported"
+      first_set = %{id: 1, name: :"%{a: 1, b: :x}"}
+      second_set = %{id: 2, name: :"%{a: 2}"}
 
-      assert_raise RuntimeError, expected_message, fn -> compile_elixir!(path, beam_dir) end
-
-      refute Code.ensure_loaded?(FirstByName)
+      assert compile_elixir!(path, beam_dir).cases == [
+               %{module: FirstByName, name: :"test first", groups: [first_set]},
+               %{module: FirstByName, name: :"test second", groups: [first_set]},
+               %{module: FirstByName, name: :"test first", groups: [second_set]},
+               %{module: FirstByName, name: :"test second", groups: [second_set]},
+               %{module: SecondByName, name: :"test first", groups: []}
+             ]
     end
 
     test "raises with the compile error", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
@@ -406,12 +421,14 @@ defmodule Hologram.Test.StdlibSuiteTest do
                |> compile_otp!(beam_dir)
     end
 
-    test "takes a helper from the suite's dir, then its data dir, then the emulator's tests", %{
-      beam_dir: beam_dir,
-      tmp_dir: tmp_dir
-    } do
+    test "takes a helper from the suite's dir, its data dir, property_test, then the emulator's",
+         %{
+           beam_dir: beam_dir,
+           tmp_dir: tmp_dir
+         } do
       suite_dir = Path.join(tmp_dir, "lib/stdlib/test")
       data_dir = Path.join(suite_dir, "fixture_SUITE_data")
+      property_dir = Path.join(suite_dir, "property_test")
       emulator_dir = Path.join(tmp_dir, "erts/emulator/test")
 
       write_modules!([
@@ -419,17 +436,52 @@ defmodule Hologram.Test.StdlibSuiteTest do
         {suite_dir, :fixture_named, "beside_suite"},
         {data_dir, :fixture_named, "in_data_dir"},
         {data_dir, :fixture_direct, "in_data_dir"},
-        {emulator_dir, :fixture_direct, "in_emulator"},
+        {property_dir, :fixture_direct, "in_property_test"},
+        {property_dir, :fixture_property, "in_property_test"},
+        {emulator_dir, :fixture_property, "in_emulator"},
         {emulator_dir, :fixture_indirect, "in_emulator"}
       ])
 
-      called = [:fixture_named, :fixture_direct, :fixture_indirect]
+      called = [:fixture_named, :fixture_direct, :fixture_property, :fixture_indirect]
 
       suite_dir
       |> Path.join("fixture_SUITE.erl")
       |> compile_otp!(beam_dir, called)
 
-      assert Enum.map(called, & &1.run()) == [:beside_suite, :in_data_dir, :in_emulator]
+      assert Enum.map(called, & &1.run()) ==
+               [:beside_suite, :in_data_dir, :in_property_test, :in_emulator]
+    end
+
+    test "compiles the helpers in the property_test dir for PropEr, but no others", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      property_dir = Path.join(tmp_dir, "property_test")
+
+      # The suite's own dir wins. One helper is called by the suite, one by its name only, and one by
+      # another helper.
+      write_modules!([
+        {tmp_dir, :fixture_SUITE, "{fixture_direct:run(), ?TOOL}"},
+        {tmp_dir, :fixture_indirect, "{beside_suite, ?TOOL}"},
+        {property_dir, :fixture_direct, "{fixture_indirect:run(), ?TOOL}"},
+        {property_dir, :fixture_indirect, "{in_property_test, ?TOOL}"},
+        {property_dir, :fixture_named, "{in_property_test, ?TOOL}"}
+      ])
+
+      %{modules: [suite_module], helpers: helpers} =
+        tmp_dir
+        |> Path.join("fixture_SUITE.erl")
+        |> compile_otp!(beam_dir, [:fixture_named])
+
+      assert helpers == [:fixture_direct, :fixture_indirect, :fixture_named]
+      assert suite_module.run() == {{{:beside_suite, :none}, :proper}, :none}
+      assert Enum.map([:fixture_named], & &1.run()) == [{:in_property_test, :proper}]
+    end
+
+    test "puts the generators for PropEr on the code path", %{beam_dir: beam_dir} do
+      compile_otp!(@otp_path, beam_dir)
+
+      assert Code.ensure_loaded?(:ct_proper_ext)
     end
 
     test "raises with the compile errors", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
@@ -507,16 +559,25 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
   defp fixture_case(name, groups), do: %{module: :fixture_SUITE, name: name, groups: groups}
 
-  # Writes each module, given with its dir and the body of its run/0, to a file. It has no cases.
+  # Writes each module, given with its dir and the body of its run/0, to a file. It has no cases. The
+  # body can use the macro TOOL, which tells whether the module is compiled for PropEr.
   defp write_modules!(sources) do
     for {dir, module, body} <- sources do
       File.mkdir_p!(dir)
 
       dir
       |> Path.join("#{module}.erl")
-      |> File.write!(
-        "-module(#{module}).\n-export([all/0, run/0]).\nall() -> [].\nrun() -> #{body}.\n"
-      )
+      |> File.write!("""
+      -module(#{module}).
+      -export([all/0, run/0]).
+      -ifdef(PROPER).
+      -define(TOOL, proper).
+      -else.
+      -define(TOOL, none).
+      -endif.
+      all() -> [].
+      run() -> #{body}.
+      """)
     end
   end
 end

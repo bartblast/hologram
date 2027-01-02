@@ -3,6 +3,8 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
 
   test "process_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "process_SUITE"}, tmp_dir,
+      # spawn_huge_arglist spawns a function of the suite with an args list known only at run time.
+      called: [:process_SUITE],
       case_timeout: 60_000,
       failing:
         [
@@ -25,6 +27,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :processes_term_proc_list,
              :spawn_against_ei_node,
              :spawn_against_new_node,
+             :spawn_huge_arglist,
              :spawn_monitor_alias,
              :spawn_request_abandon_bif,
              :spawn_request_bif,
@@ -34,25 +37,17 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
              :spawn_request_monitor_demonitor,
              :spawn_request_reply_option
            ]},
-          {"asks for details of a process that the client doesn't have yet (#2312)",
+          {"asks for details of a process that the client doesn't have yet (#3346)",
            [
              :otp_4725,
-             :process_flag_badarg,
-             :process_flag_fullsweep_after,
-             :process_flag_heap_size,
-             :process_info_dict_lookup,
              :process_info_garbage_collection,
-             :process_info_label,
-             :process_info_other,
              :process_info_other_msg,
-             :process_info_parent,
-             :process_info_self_msgq_len_more,
-             :spawn_opt_heap_size,
-             :t_exit_2_other_normal,
-             :t_process_info
+             :t_exit_2_other_normal
            ]},
-          {"lists the processes, which the client can't do yet (#2312)",
-           [:garbage_collect, :processes_iter, :spawn_huge_arglist]},
+          {"expects the suite's file name without its folder in a stack trace",
+           [:t_process_info]},
+          {"looks up the process with the name init, which the client doesn't have, and past that " <>
+             "starts another node, which the client can't do", [:process_info_parent]},
           {"calls the logger process, which the client doesn't have",
            [:spawn_opt_max_heap_size, :trap_exit_badarg]},
           {"counts the reductions a process uses, which the client doesn't do yet (#2311)",
@@ -94,6 +89,7 @@ defmodule Hologram.Conformance.ERTS.ProcessSuiteTest do
            :otp_6237,
            :process_info_lock_reschedule,
            :process_info_lock_reschedule3,
+           :process_info_other,
            :process_info_self_signal
          ]},
         {"starts a node of an older OTP release, which the client can't do",

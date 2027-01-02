@@ -124,10 +124,13 @@ import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ClickHold from "../../assets/js/click_hold.mjs";
+import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import DragEvent from "../../assets/js/events/drag_event.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import Erlang_Ets from "../../assets/js/erlang/ets.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import FocusEvent from "../../assets/js/events/focus_event.mjs";
@@ -137,6 +140,7 @@ import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Once from "../../assets/js/once.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Throttler from "../../assets/js/throttler.mjs";
 import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
@@ -8799,6 +8803,116 @@ describe("Renderer", () => {
         ComponentRegistry.getComponentModule(cid),
         module3,
       );
+    });
+
+    describe("with a process of the component's actions", () => {
+      const epoch = 7;
+      let originalEpoch, process;
+
+      const renderWithRegistered = (module) => {
+        ComponentRegistry.putEntry(
+          cid,
+          componentRegistryEntryFixture({module, state: registeredState}),
+        );
+
+        process = ComponentProcesses.take(epoch, cid, module);
+
+        Renderer.renderDom(
+          componentNode(module3),
+          context,
+          slots,
+          defaultTarget,
+          parentTagName,
+        );
+      };
+
+      beforeEach(() => {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+
+        originalEpoch = PageEpochs.componentsEpoch;
+        PageEpochs.componentsEpoch = epoch;
+      });
+
+      afterEach(() => {
+        PageEpochs.componentsEpoch = originalEpoch;
+        Renderer.isServedStateRender = false;
+
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      });
+
+      it("different module under the same cid ends the process", () => {
+        renderWithRegistered(module4);
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("shutdown"));
+      });
+
+      it("different module under the same cid can take the name of the process's ETS table in init/2", () => {
+        const tableName = Type.atom("my_table");
+
+        const createTable = () =>
+          Erlang_Ets["new/2"](tableName, Type.list([Type.atom("named_table")]));
+
+        ComponentRegistry.putEntry(
+          cid,
+          componentRegistryEntryFixture({
+            module: module4,
+            state: registeredState,
+          }),
+        );
+
+        process = ComponentProcesses.take(epoch, cid, module4);
+        Scheduler.runIn(process, createTable, []);
+
+        const moduleProxy =
+          globalThis.Elixir_Hologram_Test_Fixtures_Template_Renderer_Module3;
+
+        const originalInit = moduleProxy["init/2"];
+        let createdTable;
+
+        const stub = sinon
+          .stub(moduleProxy, "init/2")
+          .callsFake((props, component) => {
+            createdTable = createTable();
+            return originalInit(props, component);
+          });
+
+        try {
+          Renderer.renderDom(
+            componentNode(module3),
+            context,
+            slots,
+            defaultTarget,
+            parentTagName,
+          );
+        } finally {
+          stub.restore();
+        }
+
+        assert.deepStrictEqual(createdTable, tableName);
+      });
+
+      it("same module under the same cid keeps the process", () => {
+        renderWithRegistered(module3);
+
+        assert.isNull(process.exitReason);
+      });
+
+      it("different module in the served state's render keeps the process", () => {
+        Renderer.isServedStateRender = true;
+        renderWithRegistered(module4);
+
+        // The component did run its init/2.
+        assert.deepStrictEqual(
+          ComponentRegistry.getComponentModule(cid),
+          module3,
+        );
+
+        assert.isNull(process.exitReason);
+      });
     });
   });
 

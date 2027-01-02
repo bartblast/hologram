@@ -1651,21 +1651,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                """)
     end
 
-    test "a tail call to erlang:yield/0 enters the scheduler's block and keeps the frame" do
-      for instruction <- [
-            {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
-            {:call_ext_last, 0, {:extfunc, :erlang, :yield, 0}, 1}
-          ] do
-        js = compile_pausable([instruction], [], {~c"m.erl", 5})
-
-        assert js =~
-                 ~s/let x0 = X[0];\nInterpreter.setFrameLocation("m.erl", 5);\nreturn $.yield;\n});\n/
-
-        refute js =~ "dropFrame"
-        refute js =~ "S.push"
-      end
-    end
-
     test "a call to erlang:hibernate/3 ends the block and enters the scheduler's block" do
       body = [
         {:allocate, 1, 3},
@@ -1684,6 +1669,42 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                y0 = S.pop();
                X[0] = x0; return S.pop();
                """)
+    end
+
+    test "a call to erlang:hibernate/0 ends the block and enters the scheduler's block" do
+      body = [
+        {:allocate, 1, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call_ext, 0, {:extfunc, :erlang, :hibernate, 0}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      assert compile_pausable(body, [], {~c"m.erl", 5}) =~
+               normalize_newlines("""
+               y0 = x0;
+               Interpreter.setFrameLocation("m.erl", 5, 2);
+               S.push(y0, p, 3); return $.hibernateInPlace;
+               case 3:
+               y0 = S.pop();
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "a tail call to erlang:hibernate/0 or erlang:yield/0 is a split call followed by a return" do
+      for {name, block} <- [hibernate: "hibernateInPlace", yield: "yield"],
+          instruction <- [
+            {:call_ext_only, 0, {:extfunc, :erlang, name, 0}},
+            {:call_ext_last, 0, {:extfunc, :erlang, name, 0}, 1}
+          ] do
+        assert compile_pausable([instruction], [], {~c"m.erl", 5}) =~
+                 normalize_newlines("""
+                 Interpreter.setFrameLocation("m.erl", 5);
+                 S.push(p, 3); return $.#{block};
+                 case 3:
+                 X[0] = x0; return S.pop();
+                 """)
+      end
     end
 
     test "a tail call to erlang:hibernate/3 enters the scheduler's block and keeps the frame" do
@@ -1802,6 +1823,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
             {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
             {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
+            {:call_ext, 0, {:extfunc, :erlang, :hibernate, 0}},
+            {:call_ext_only, 0, {:extfunc, :erlang, :hibernate, 0}},
             {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext, 3, {:extfunc, IO, :inspect, 3}},
@@ -3329,6 +3352,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     -export([ab/1, ba/2, bn/1, bo/2, bx/2, ce/1, d7/1, dv/2, dz/1, fl/1, ng/1, ps/1, r7/1, rm/2,
              ro/1, rz/1, tr/1]).
     -export([ad/2, bp/3, fd/2, ft/1, ml/2, sb/2, sl/2, sr/2]).
+    -export([hc/1, hf/0, hg/1, hn/1, ho/1]).
     a(X, Y, Z) when (X and Y) == Z -> yes; a(_, _, _) -> no.
     ab(X) when abs(X) > 1 -> big; ab(_) -> small.
     ad(X, Y) when X + Y > 1 -> big; ad(_, _) -> small.
@@ -3351,6 +3375,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     fl(X) when floor(X) > 1 -> big; fl(_) -> small.
     g(X) when length(X) > 2 -> long; g(_) -> short.
     h(X) when hd(X) =:= 1 -> one; h(_) -> other.
+    hc(X) -> case X of _ when hd(X) =:= 1 -> one; _ -> other end.
+    hf() -> fun(X) when hd(X) =:= 1 -> one; (_) -> other end.
+    hg(X) -> (hf())(X).
+    hn(X) when hd(X) =:= 1; is_list(X) -> yes; hn(_) -> no.
+    ho(X) when hd(X) =:= 1 orelse is_list(X) -> yes; ho(_) -> no.
     i(I, T) when element(I, T) =:= a -> yes; i(_, _) -> no.
     mg(K, M) when map_get(K, M) =:= 1 -> one; mg(_, _) -> other.
     mk(K, M) when is_map_key(K, M) =:= true -> has; mk(_, _) -> other.
@@ -3398,6 +3427,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       {:f, [:a, :b]},
       {:mg, [:k, %{}]},
       {:mg, [:k, :a]},
+      {:mg, [:k, nil]},
+      # The module has a function with the name of the key.
+      {:mg, [:np, :calls_test_guard_bif]},
       {:mk, [:k, :a]},
       {:ms, [:a]},
       {:n, [:a]},
@@ -3413,6 +3445,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     # More calls of @guard_bif_source whose guard BIF raises, each name with each argument list.
     @failing_guard_bif_call_groups [
+      {[:hc, :hg, :hn, :ho], [[[]], [:a]]},
       {[:ab, :bn, :ce, :fl, :ft, :ng, :ps, :ro, :tr], [[:a], [{}]]},
       {[:ad, :fd, :ml, :sb, :sl, :sr], [[:a, 1], [1, :a], [{}, 1.0]]},
       {[:sl, :sr], [[1.0, 1], [1, 1.0]]},
@@ -3487,6 +3520,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             f: :is_function,
             g: :length,
             h: :hd,
+            hc: :hd,
+            "-hf/0-fun-0-": :hd,
+            hn: :hd,
+            ho: :hd,
             i: :element,
             mg: :map_get,
             mk: :is_map_key,
@@ -3542,6 +3579,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         {:x, [true, true, false]},
         {:x, [true, false, false]}
       ]
+
+      hd_calls = for name <- [:hc, :hg, :hn, :ho], arg <- [[1], [2]], do: {name, [arg]}
 
       big = Integer.pow(2, 60)
 
@@ -3606,9 +3645,30 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert_runs_like_beam(
         @guard_bif_source,
-        calls ++ number_calls ++ integer_calls ++ partial_calls ++ @failing_guard_bif_calls,
+        calls ++
+          hd_calls ++ number_calls ++ integer_calls ++ partial_calls ++ @failing_guard_bif_calls,
         tmp_dir
       )
+    end
+
+    # A left side that isn't a boolean fails the whole guard.
+    test "andalso and orelse in guards", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_andalso_orelse).
+      -export([a/1, a/2, o/1, o/2]).
+      a(X) when X andalso is_atom(X) -> yes; a(_) -> no.
+      a(X, Y) when X andalso Y -> yes; a(_, _) -> no.
+      o(X) when X orelse is_atom(X) -> yes; o(_) -> no.
+      o(X, Y) when X orelse Y -> yes; o(_, _) -> no.
+      """
+
+      args = [true, false, nil, 1]
+
+      calls =
+        for(name <- [:a, :o], x <- args, do: {name, [x]}) ++
+          for name <- [:a, :o], x <- args, y <- args, do: {name, [x, y]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     # Any error built in a guard would escape it, so the calls only return when none is built.

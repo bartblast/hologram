@@ -854,7 +854,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       %{beam_file | functions: functions}
     end
 
-    test "is compiled as a wait for a message" do
+    # Its body in the BEAM file, which calls itself
+    defp compile_hibernate(opts) do
       beam_file = %BeamFile{
         module: :erlang,
         exports: MapSet.new([{:hibernate, 0}]),
@@ -870,34 +871,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
         ]
       }
 
-      js =
-        Bytecode.compile(beam_file, @families,
-          pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}]),
-          stacktraces?: false
-        )
+      Bytecode.compile(beam_file, @families, [{:stacktraces?, false} | opts])
+    end
 
-      assert js ==
+    test "enters the scheduler's block when it can pause the process" do
+      assert compile_hibernate(pausable_mfas: MapSet.new([{:erlang, :hibernate, 0}])) =~
                normalize_newlines("""
-               (() => {
-               const m = "erlang";
-               const $ = Interpreter.scheduler(), X = $.state.x;
-               const c0 = Type.atom("ok");
-               const f0 = Interpreter.definePausableFunction(m, "hibernate", 0, function p(S, label = 2) {
-               let x0 = X[0];
-               body: for (;;) {
-               switch (label) {
+               case 2:
+               S.push(p, 3); return $.hibernateInPlace;
+               case 3:
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "is compiled as a wait for a message when it can't pause the process" do
+      assert compile_hibernate([]) =~
+               normalize_newlines("""
                case 2:
                x0 = Interpreter.receivePeek(); if (x0 === undefined) {label = 3; continue body;}
-               x0 = c0;
-               X[0] = x0; return S.pop();
+               return c0;
                case 3:
-               S.push(p); return $.waitForMessage(4);
-               case 4:
-               {label = 2; continue body;}
-               }
-               }
-               });
-               })();
+               Interpreter.raiseReceiveWouldWait();
                """)
     end
 

@@ -19,6 +19,9 @@ defmodule Hologram.Test.StdlibSuite do
     end_per_testcase: 2
   ]
 
+  # The dir beside a suite that has the modules with its property tests.
+  @property_dir_name "property_test"
+
   @enforce_keys [:kind, :modules, :beam_dir, :cases, :callbacks]
   defstruct [
     :kind,
@@ -31,19 +34,23 @@ defmodule Hologram.Test.StdlibSuite do
     skipped: %{}
   ]
 
-  # A place where a group is used. A group that is used twice has two ids.
+  # A place where a group is used. A group that is used twice has two ids. For an ExUnit module with the
+  # :parameterize option, a group is one of its parameter sets: the id is the set's position from 1, and
+  # the name is the inspected map.
   @type group :: %{id: pos_integer, name: atom}
 
-  # The groups are the ones the case sits in, outermost first. An ExUnit case has none.
+  # The groups are the ones the case sits in, outermost first. An ExUnit case has only its
+  # parameter set, or none when its module isn't parameterized.
   @type suite_case :: %{module: module, name: atom, groups: [group]}
 
   # The modules include the ones without cases, like the helpers of an ExUnit test file. The cases
-  # are in source order, or in the order of all/0 for a Common Test suite. The callbacks are the ones
-  # of Common Test the suite's module exports. An ExUnit test file has none. The called modules are
-  # the ones the suite calls by a name known only at run time. The helpers are the modules a Common
-  # Test suite calls, by a name known at compile time or only at run time, that aren't suites or a part
-  # of OTP. They're apart from its modules, since they have no callbacks. The skipped cases are the
-  # tests that ExUnit's tags and the test helper leave out, with the reasons.
+  # are in source order, set by set for a parameterized module, or in the order of all/0 for a Common
+  # Test suite. The callbacks are the ones of Common Test the suite's module exports. An ExUnit test
+  # file has none. The called modules are the ones the suite calls by a name known only at run time.
+  # The helpers are the modules a Common Test suite calls, by a name known at compile time or only at
+  # run time, that aren't suites or a part of OTP. They're apart from its modules, since they have no
+  # callbacks. The skipped cases are the tests that ExUnit's tags and the test helper leave out, with
+  # the reasons.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
@@ -58,8 +65,8 @@ defmodule Hologram.Test.StdlibSuite do
   @doc """
   Compiles the ExUnit test file, together with the `test_helper.exs` beside it when there is one,
   and the files they require. The protocols they implement are consolidated again, with their
-  implementations. Raises for a module with the `:parameterize` option, since its tests would run
-  once and without their parameters.
+  implementations. The tests of a module with the `:parameterize` option are listed once per
+  parameter set, set by set, since ExUnit runs the whole module for each.
   """
   @spec compile_elixir!(Path.t(), Path.t()) :: t
   def compile_elixir!(path, beam_dir) do
@@ -81,12 +88,13 @@ defmodule Hologram.Test.StdlibSuite do
     cases =
       for module <- modules,
           exports?(module, :__ex_unit__, 0),
+          groups <- parameter_groups(module),
           test <- module.__ex_unit__().tests,
-          do: %{module: module, name: test.name, groups: []}
+          do: %{module: module, name: test.name, groups: groups}
 
     consolidate_protocols!(modules, beam_dir)
 
-    suite = %__MODULE__{
+    %__MODULE__{
       kind: :elixir,
       modules: modules,
       beam_dir: beam_dir,
@@ -94,27 +102,20 @@ defmodule Hologram.Test.StdlibSuite do
       callbacks: [],
       skipped: read_term!(beam_dir, "skipped")
     }
-
-    parameterized = Enum.find(modules, &parameterized?/1)
-
-    if parameterized do
-      unload(suite)
-      raise "#{inspect(parameterized)} in #{path} is parameterized, which isn't supported"
-    end
-
-    suite
   end
 
   @doc """
   Compiles the Common Test suite and the helper modules that it calls, directly or through another
   helper. The called modules are the ones the suite calls by a name known only at run time, and those
   with a source file among the helpers are compiled too. The ones without, like OTP's own modules, are
-  left as they are. A helper is beside the suite, in the suite's data dir, or in `erts/emulator/test` of
-  the same sources, and the first of them that has it wins. The data dir counts only for the called
-  modules and their helpers, since a suite can compile the files there itself, with options of its own.
-  OTP copies helpers from the last one for its stdlib suites. Another suite is never a helper. A case
-  that is in several groups, or several times in one, is listed once per place, since Common Test runs it
-  in each. The properties of the groups, like `repeat` or `shuffle`, are ignored.
+  left as they are. A helper is beside the suite, in the suite's data dir, in the `property_test` dir
+  beside the suite, or in `erts/emulator/test` of the same sources, and the first of them that has it
+  wins. The data dir counts only for the called modules and their helpers, since a suite can compile the
+  files there itself, with options of its own. OTP copies helpers from `erts/emulator/test` for its
+  stdlib suites. The helpers in `property_test` are compiled for PropEr, as `ct_property_test` does.
+  Another suite is never a helper. A case that is in several groups, or several times in one, is listed
+  once per place, since Common Test runs it in each. The properties of the groups, like `repeat` or
+  `shuffle`, are ignored.
   """
   @spec compile_otp!(Path.t(), Path.t(), [module]) :: t
   def compile_otp!(path, beam_dir, called \\ []) do
@@ -122,17 +123,24 @@ defmodule Hologram.Test.StdlibSuite do
     Mix.ensure_application!(:common_test)
     Mix.ensure_application!(:eunit)
 
+    # Has the generators the property tests use with PropEr. ct_property_test adds it on the BEAM.
+    :common_test
+    |> :code.lib_dir()
+    |> Path.join("proper_ext")
+    |> Code.append_path()
+
     File.mkdir_p!(beam_dir)
 
     suite_dir = Path.dirname(path)
 
     data_dir = Path.rootname(path) <> "_data"
+    property_dir = Path.join(suite_dir, @property_dir_name)
     emulator_dir = Path.expand("../../../erts/emulator/test", suite_dir)
 
     [module | helpers] =
       path
-      |> compile_with_helpers!([suite_dir, emulator_dir], beam_dir, [])
-      |> compile_helpers!(called, [suite_dir, data_dir, emulator_dir], beam_dir)
+      |> compile_with_helpers!([suite_dir, property_dir, emulator_dir], beam_dir, [])
+      |> compile_helpers!(called, [suite_dir, data_dir, property_dir, emulator_dir], beam_dir)
       |> Enum.reverse()
 
     Code.prepend_path(beam_dir)
@@ -193,12 +201,15 @@ defmodule Hologram.Test.StdlibSuite do
   defp compile_with_helpers!(path, helper_dirs, beam_dir, compiled) do
     include_dir = Path.dirname(path)
 
+    # Tells the property tests which tool they run with.
+    macros = if Path.basename(include_dir) == @property_dir_name, do: [{:d, :PROPER}], else: []
+
     opts = [
       :binary,
       :debug_info,
       :return_errors,
       :nowarn_export_all,
-      {:i, String.to_charlist(include_dir)}
+      {:i, String.to_charlist(include_dir)} | macros
     ]
 
     result =
@@ -318,8 +329,20 @@ defmodule Hologram.Test.StdlibSuite do
     end)
   end
 
-  defp parameterized?(module) do
-    exports?(module, :__ex_unit__, 1) and module.__ex_unit__(:config).parameterize != nil
+  # The groups of the module's tests in each of its runs: one run per parameter set, or a single one
+  # without groups. The keys are sorted, so that the names don't change between runs.
+  defp parameter_groups(module) do
+    case module.__ex_unit__(:config).parameterize do
+      nil ->
+        [[]]
+
+      parameter_sets ->
+        for {parameters, position} <- Enum.with_index(parameter_sets, 1) do
+          name = inspect(parameters, custom_options: [sort_maps: true])
+          # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+          [%{id: position, name: String.to_atom(name)}]
+        end
+    end
   end
 
   # Reads what the compile script wrote.

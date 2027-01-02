@@ -2315,8 +2315,9 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the client config the runtime bundle sets as `globalThis.Hologram.config`: whether the
   error overlay is on, the default of inspect's `:limit` option, which depends on the Elixir
-  version, whether live reload is on (see `live_reload?/0`), the most bytes the JSON of an action's
-  writes may take (see `Hologram.max_write_batch_size/0`), and whether client stack traces are on.
+  version, whether live reload is on (see `live_reload?/0`), the level the client logs at, which is
+  the one of `config :logger, level:` or `:debug`, the most bytes the JSON of an action's writes may
+  take (see `Hologram.max_write_batch_size/0`), and whether client stack traces are on.
   `liveReload` lets the client load a page afresh when it holds that page's code in an older version
   (see live_reload.mjs). The runtime bundle carries it as written here, so the compile task keeps a
   runtime bundle only while this is what it was built with.
@@ -2325,6 +2326,7 @@ defmodule Hologram.Compiler do
   def client_config do
     "{errorOverlay: #{Hologram.client_error_overlay?()}, " <>
       "inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: #{live_reload?()}, " <>
+      "logLevel: \"#{client_log_level()}\", " <>
       "maxBatchSize: #{Hologram.max_write_batch_size()}, " <>
       "stacktraces: #{Hologram.client_stacktraces?()}}"
   end
@@ -5363,6 +5365,23 @@ defmodule Hologram.Compiler do
         name not in server_only_names,
         {:ok, format} <- [Keyword.fetch(opts, :format)],
         do: format
+  end
+
+  # The level the browser logs at, which Logger.App sets on the server when :logger starts.
+  defp client_log_level do
+    case Application.get_env(:logger, :level, :debug) do
+      :warn ->
+        :warning
+
+      level ->
+        if level not in [:all, :none | Logger.levels()] do
+          raise ArgumentError,
+                "config :logger, level: expects a level of Logger, :all or :none, " <>
+                  "got: #{inspect(level)}"
+        end
+
+        level
+    end
   end
 
   # The options a chunk's script is rendered with, from the options the chunk functions take.

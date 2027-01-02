@@ -7,5 +7,5 @@ defmodule HologramFeatureTests.CrashServerFixture do
   def init(state), do: {:ok, state}
 
   @impl GenServer
-  def handle_cast(:crash, _state), do: raise(SelfExceptionFixture)
+  def handle_cast({:crash, _value}, _state), do: raise(SelfExceptionFixture)
 end

@@ -65,7 +65,7 @@ describe("Erlang_Persistent_Term", () => {
       ]);
     });
 
-    // Client-only, with no Elixir consistency twin: the BEAM always has persistent terms of its own.
+    // Client-only: the BEAM always has persistent terms of its own.
     it("no persistent terms", () => {
       assert.deepStrictEqual(getAll(), Type.list());
     });
@@ -132,9 +132,8 @@ describe("Erlang_Persistent_Term", () => {
       );
     });
 
-    // The tests below are client-only, with no Elixir consistency twins: on the BEAM the persistent
-    // terms are shared by the whole node, so the numbers can't be asserted.
-
+    // Client-only: on the BEAM the persistent terms are shared by the whole node, so the numbers
+    // can't be asserted.
     it("no persistent terms", () => {
       assert.deepStrictEqual(
         info(),
@@ -145,6 +144,8 @@ describe("Erlang_Persistent_Term", () => {
       );
     });
 
+    // Client-only: on the BEAM the persistent terms are shared by the whole node, so the numbers
+    // can't be asserted.
     it("memory follows the size of the stored terms", () => {
       put(Type.atom("a"), Type.integer(1));
       const memoryBefore = memory();
@@ -171,8 +172,7 @@ describe("Erlang_Persistent_Term", () => {
     });
   });
 
-  // Client-only, with no Elixir consistency twin: the BEAM probes its hash table, so it finds the
-  // equal key by chance now and then.
+  // Client-only: the BEAM probes its hash table, so it finds the equal key by chance now and then.
   describe("references that differ only by trailing zero ID words", () => {
     const get1 = Erlang_Persistent_Term["get/1"];
     const putNew = Erlang_Persistent_Term["put_new/2"];

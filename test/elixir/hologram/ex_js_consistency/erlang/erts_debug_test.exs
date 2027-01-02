@@ -243,8 +243,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsDebugTest do
       assert_flat_size(remote_ref(3, node()), 5)
     end
 
-    # The client-only tests of tries with a known shape have no counterpart here.
-
     # OTP 28 has no native records.
     if String.to_integer(System.otp_release()) >= 29 do
       test "native record" do
@@ -552,9 +550,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsDebugTest do
       assert_sizes({integer, integer, [integer | integer]}, 18, 9)
     end
 
-    # The client-only test of equal big integers built apart has no counterpart here, since the BEAM
-    # counts both.
-
     test "different big integers with the same low 64 bits" do
       assert_sizes({rebuild(2 ** 64), rebuild(2 ** 65)}, 9, 9)
     end
@@ -659,8 +654,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsDebugTest do
       assert size > :erts_debug.size(map) + 3
       assert size < :erts_debug.size(map) + :erts_debug.size(map2)
     end
-
-    # The client-only tests of tries with a known shape have no counterpart here.
 
     # OTP 28 has no native records.
     if String.to_integer(System.otp_release()) >= 29 do

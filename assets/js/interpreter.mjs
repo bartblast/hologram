@@ -416,8 +416,8 @@ export default class Interpreter {
   // unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/anonymous_function_test.exs,
   // * feature tests in test/features/test/function_calls/function_capture_test.exs,
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call anonymous function section).
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call function capture section).
+  // * consistency tests in test/javascript/ex_js_consistency/interpreter/calls_test.mjs (call anonymous function section),
+  // * consistency tests in test/javascript/elixir/function_clause_error_test.mjs (call with no matching clause section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Bytecode's implementation changes.
   static callAnonymousFunction(fun, argsArray) {
@@ -542,8 +542,8 @@ export default class Interpreter {
   // interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/local_function_test.exs,
   // * feature tests in test/features/test/function_calls/remote_function_test.exs,
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call local function section).
-  // * consistency tests in test/elixir/hologram/ex_js_consistency/interpreter_test.exs (call remote function section).
+  // * consistency tests in test/javascript/ex_js_consistency/interpreter/calls_test.mjs (call named function section),
+  // * consistency tests in test/javascript/elixir/function_clause_error_test.mjs (call with no matching clause section).
   // Unit test maintenance in interpreter_test.mjs would be problematic because tests would need to be updated
   // each time Hologram.Compiler.Bytecode's implementation changes.
   static callNamedFunction(module, functionName, args, context) {
@@ -744,11 +744,7 @@ export default class Interpreter {
     );
 
     if (ERTS.scheduler !== null) {
-      const frame = Interpreter.#functionFrame(
-        moduleExName,
-        functionName,
-        arity,
-      );
+      const frame = CallStack.newFrame(moduleExName, functionName, arity);
       fun.entry = ERTS.scheduler.askingPortEntry(frame, fun, arity);
     }
 
@@ -985,6 +981,10 @@ export default class Interpreter {
   // don't read the setting, which would make them slower, and never have a call stack frame. One
   // defined with them on reads the setting on each call, like a plain function. So Hologram.config
   // and ERTS.scheduler have to be set before the functions are defined.
+  //
+  // The code and the function returned both keep a call stack frame of the function, which tells what a
+  // waiting process is in when it has no frames (see Scheduler.stackFrames()). The code of a group of functions,
+  // which each enter it through an arrow function of their own, has the list of its members instead.
   static definePausableFunction(
     moduleExName,
     functionName,
@@ -1005,16 +1005,13 @@ export default class Interpreter {
       code.catches = true;
     }
 
-    if (globalThis.Hologram.config.stacktraces) {
-      const frame = Interpreter.#functionFrame(
-        moduleExName,
-        functionName,
-        arity,
-      );
-      fun.entry = Interpreter.scheduler().tracedEntry(frame, code);
-    } else {
-      fun.entry = code;
-    }
+    const frame = CallStack.newFrame(moduleExName, functionName, arity);
+    code.frame = frame;
+    fun.frame = frame;
+
+    fun.entry = globalThis.Hologram.config.stacktraces
+      ? Interpreter.scheduler().tracedEntry(frame, code)
+      : code;
 
     const moduleProxy = globalThis[moduleJsName];
 
@@ -1801,6 +1798,25 @@ export default class Interpreter {
     error.rederive();
 
     throw error;
+  }
+
+  // Raises the reason from the server's function with the given identity, whose frame stands in place of
+  // the port function's own, like in raiseFunctionClauseError(). It's for an error that isn't about the
+  // args of the function, so the frame has only the arity. The reason is given unboxed, as in
+  // raiseBifError().
+  static raiseFromFunction(reason, module, functionName, arity) {
+    const error = HologramBoxedError.underived(
+      Interpreter.#boxErrorReason(reason),
+    );
+
+    Interpreter.#raiseInPlaceOfOwnFrame(error, {
+      module,
+      function: functionName,
+      arityOrArgs: arity,
+      file: null,
+      line: null,
+      errorInfo: null,
+    });
   }
 
   // Raises the error of a call of fun with the args (a JS array of terms) that canCallFun()
@@ -3414,21 +3430,6 @@ export default class Interpreter {
       // didn't hold, as in the server's blame.
       return false;
     }
-  }
-
-  // The call stack frame of an Erlang function that the scheduler's blocks run, for Scheduler.tracedEntry().
-  static #functionFrame(moduleExName, functionName, arity) {
-    return {
-      module: moduleExName,
-      moduleIsAtom: true,
-      function: functionName,
-      arityOrArgs: arity,
-      file: null,
-      line: null,
-      errorInfo: null,
-      hidden: false,
-      site: 0,
-    };
   }
 
   // Groups entries whose first item is a key by the key's type, lowest type

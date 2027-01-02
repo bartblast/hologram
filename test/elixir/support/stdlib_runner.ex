@@ -10,8 +10,8 @@ defmodule Hologram.Test.StdlibRunner do
   #
   # An OTP suite and each of its groups are scopes, which are opened and closed, by calling their
   # init and end callbacks, as the cases need them. Each module of an ExUnit suite is a scope too,
-  # whose only callback is setup_all. A new browser has no open scopes, so the ones the next case sits
-  # in are opened there again.
+  # whose only callback is setup_all. A parameterized one is a scope per parameter set. A new browser
+  # has no open scopes, so the ones the next case sits in are opened there again.
 
   # Wallaby isn't a runtime dep of the library, see mix.exs.
   @compile {:no_warn_undefined, [Wallaby, Wallaby.Browser, Wallaby.HTTPClient]}
@@ -54,10 +54,13 @@ defmodule Hologram.Test.StdlibRunner do
   # its module and name.
   @type case_entry :: atom | {module, atom}
 
-  # Why a case or a callback failed: a message, or that it gave no answer within that many ms.
+  # Why a case or a callback failed: a message, or that it gave no answer within that many ms. The
+  # message of a Common Test case ends with what the case printed, if anything. A case that gave no answer
+  # has none of it.
   @type failure :: String.t() | {:timeout, integer}
 
-  # The groups are the names of the ones the case sits in, outermost first. A callback of the suite, of
+  # The groups are the names of the ones the case sits in, outermost first. For an ExUnit test that's
+  # its parameter set, if it has one (see Hologram.Test.StdlibSuite). A callback of the suite, of
   # a group or of an ExUnit module has a result only when it failed, or was never called because of a
   # new browser, with the callback's name, and the group itself comes last in its groups.
   @type result :: %{
@@ -81,7 +84,8 @@ defmodule Hologram.Test.StdlibRunner do
   callbacks of an ExUnit module, which count as one with the name `:setup_all`.
 
   When the init callback of the suite or of a group skips, all the cases in it are skipped. When it
-  fails, they get no result, and neither do the tests of an ExUnit module whose setup_all fails.
+  fails, they get no result, and neither do the tests of an ExUnit module whose setup_all fails. When
+  the module is parameterized, that leaves out only the tests of the parameter set it failed for.
 
   The suite's skipped cases are skipped without a call to the browser, so the setup_all callbacks of
   an ExUnit module with no other tests aren't called.
@@ -208,6 +212,17 @@ defmodule Hologram.Test.StdlibRunner do
       :ok = BrowserSession.start_wallaby()
     end
   end
+
+  # Adds what the case printed to its failure message. The page also gives the text for some cases that
+  # count as skipped, which don't show it.
+  defp add_output({:failed, message} = status, output) when is_binary(output) do
+    case String.trim(output, "\n") do
+      "" -> status
+      text -> {:failed, "#{message}\n\nThe case printed:\n\n#{text}"}
+    end
+  end
+
+  defp add_output(status, _output), do: status
 
   defp add_result(state, result), do: %{state | results: [result | state.results]}
 
@@ -382,10 +397,16 @@ defmodule Hologram.Test.StdlibRunner do
           report_recovery(suite_case.module, suite_case.name, [], first_error, state)
         end
 
-        status =
+        {output, steps} =
           json
-          |> decode_answer()
+          |> Jason.decode!()
+          |> Map.pop("output")
+
+        status =
+          steps
+          |> decode_steps()
           |> status(state.kind)
+          |> add_output(output)
 
         add_result(state, case_result(suite_case, status, time_ms))
 
@@ -410,9 +431,25 @@ defmodule Hologram.Test.StdlibRunner do
   end
 
   # The scopes the case sits in, outermost first: the suite, with the id 0, and the groups. The names
-  # in groups are the ones of the scope's path. An ExUnit case sits only in its module.
-  defp scope_path(%{module: module}, :elixir),
-    do: [%{id: module, kind: :elixir, module: module, group: nil, groups: []}]
+  # in groups are the ones of the scope's path. An ExUnit case sits only in its module, which has a
+  # scope per parameter set, whose group is the set's position.
+  defp scope_path(%{module: module} = suite_case, :elixir) do
+    position =
+      case suite_case.groups do
+        [] -> nil
+        [parameter_set] -> parameter_set.id
+      end
+
+    [
+      %{
+        id: {module, position},
+        kind: :elixir,
+        module: module,
+        group: position,
+        groups: group_names(suite_case)
+      }
+    ]
+  end
 
   defp scope_path(%{module: module} = suite_case, :otp) do
     names = group_names(suite_case)
@@ -431,11 +468,16 @@ defmodule Hologram.Test.StdlibRunner do
     [%{id: 0, kind: :otp, module: module, group: nil, groups: []} | group_scopes]
   end
 
-  # Returns the result of each step the answer has: "init", "case" and "end" (see stdlib_page.mjs).
+  # Returns the result of each step the answer of openScope or closeScope has (see stdlib_page.mjs).
   defp decode_answer(json) do
     json
     |> Jason.decode!()
-    |> Map.new(fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
+    |> decode_steps()
+  end
+
+  # The steps are "init", "case" and "end".
+  defp decode_steps(steps) do
+    Map.new(steps, fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
   end
 
   # Reports like BrowserSession does, whose function for it is private and part of the library. CI
@@ -635,6 +677,25 @@ defmodule Hologram.Test.StdlibRunner do
 
   # ExUnit has no skip values, so a setup that gave no context always fails its test.
   defp status(%{"init" => result}, :elixir), do: callback_failure("setup", result)
+
+  # An ExUnit test has an end result only when an on_exit callback failed, or when running them raised. As
+  # in ExUnit, a test that failed keeps its own message. A callback whose process died has the kind
+  # {:EXIT, pid}, and the PID is one of the page's, which tells nothing here.
+  defp status(%{"case" => case_result, "end" => end_result}, :elixir) do
+    case {step_status(:elixir, case_result), end_result} do
+      {{:failed, _message} = case_status, _end_result} ->
+        case_status
+
+      {_case_status, {:ok, {{:EXIT, _pid}, reason, stacktrace}}} ->
+        {:failed, "on_exit failed: #{failure_message(:exit, reason, stacktrace)}"}
+
+      {_case_status, {:ok, {kind, reason, stacktrace}}} ->
+        {:failed, "on_exit failed: #{failure_message(kind, reason, stacktrace)}"}
+
+      _other ->
+        callback_failure("on_exit", end_result)
+    end
+  end
 
   defp status(%{"case" => case_result, "end" => end_result}, kind) do
     case_status = step_status(kind, case_result)

@@ -31,7 +31,7 @@ const bytesBasedEmptyBinary = Bitstring.fromBytes([]);
 const textBasedEmptyBinary = Bitstring.fromText("");
 
 // IMPORTANT!
-// Each JavaScript test has a related Elixir consistency test in test/elixir/ex_js_consistency/erlang/binary_test.exs
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/binary_test.exs
 // Always update both together.
 
 function binaryErrorFrame(functionName, args) {
@@ -261,6 +261,7 @@ describe("Erlang_Binary", () => {
       });
     });
 
+    // Client-only: the tests look into the client's pattern registry.
     describe("client-only behaviour", () => {
       it("stores badShift in binaryPatternRegistry for BM pattern", () => {
         const result = compilePattern(patternHello);
@@ -386,6 +387,8 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
+    // Client-only: the tests check which object and buffer hold the result, use a string that
+    // Elixir can't build, or make the engine fail.
     describe("client-only behaviour", () => {
       const partOfLargerBinary = () =>
         Bitstring.takeChunk(Bitstring.fromText("abcde"), 8, 24);
@@ -504,7 +507,7 @@ describe("Erlang_Binary", () => {
       });
     });
 
-    // Client-only, Elixir can't build a string holding a lone surrogate
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     it("doesn't join the halves of a surrogate pair at the end and the start of the text", () => {
       const subject = Bitstring.fromText("\uDE00a\uD83D");
       const result = testedFun(subject, Type.integer(2));
@@ -659,6 +662,8 @@ describe("Erlang_Binary", () => {
       });
     });
 
+    // Client-only: the tests check which object and buffer hold the result, use a string that
+    // Elixir can't build, or make the engine fail.
     describe("client-only behaviour", () => {
       const partOfLargerBinary = () =>
         Bitstring.fromBytes(
@@ -1691,6 +1696,7 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     describe("client-only behaviour", () => {
       it("replaces a lone surrogate with U+FFFD in the text of a list's only binary", () => {
         const result = list_to_bin(Type.list([Bitstring.fromText("a\ud800")]));
@@ -2467,6 +2473,25 @@ describe("Erlang_Binary", () => {
         );
       });
 
+      it("raises ArgumentError when the compiled pattern's type doesn't match its data", () => {
+        const subject = Bitstring.fromText("abc");
+
+        const compiledPattern = Erlang_Binary["compile_pattern/1"](
+          Bitstring.fromText("b"),
+        );
+
+        const pattern = Type.tuple([
+          Type.atom("ac"),
+          Type.tupleGet(compiledPattern, 1),
+        ]);
+
+        assertBoxedError(
+          () => match(subject, pattern, Type.list()),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a valid pattern"),
+        );
+      });
+
       it("raises ArgumentError when pattern is invalid and scope length is zero", () => {
         const subject = Bitstring.fromText("test");
         const pattern = Bitstring.fromText("");
@@ -2706,6 +2731,7 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
+    // Client-only: the tests look into the client's pattern registry and the bytes it copies.
     describe("client-only behaviour", () => {
       it("doesn't copy the subject's bytes", () => {
         // Bytes rather than text, so that encoding the text isn't counted
@@ -2732,25 +2758,6 @@ describe("Erlang_Binary", () => {
         assertBoxedStrictEqual(
           result,
           Type.tuple([Type.integer(4), Type.integer(2)]),
-        );
-      });
-
-      it("raises ArgumentError when the compiled pattern's type doesn't match its data", () => {
-        const subject = Bitstring.fromText("abc");
-
-        const compiledPattern = Erlang_Binary["compile_pattern/1"](
-          Bitstring.fromText("b"),
-        );
-
-        const pattern = Type.tuple([
-          Type.atom("ac"),
-          Type.tupleGet(compiledPattern, 1),
-        ]);
-
-        assertBoxedError(
-          () => match(subject, pattern, Type.list()),
-          "ArgumentError",
-          buildArgumentErrorMsg(2, "not a valid pattern"),
         );
       });
 
@@ -3068,12 +3075,11 @@ describe("Erlang_Binary", () => {
 
       it("raises ArgumentError with missing compiled pattern data", () => {
         const subject = Bitstring.fromText("abc");
-        const pattern = Bitstring.fromText("a");
-        const compiled = Erlang_Binary["compile_pattern/1"](pattern);
-        ERTS.binaryPatternRegistry.clear();
+        const invalidRef = Erlang["make_ref/0"]();
+        const pattern = Type.tuple([Type.atom("bm"), invalidRef]);
 
         assertBoxedError(
-          () => matches(subject, compiled, Type.list()),
+          () => matches(subject, pattern, Type.list()),
           "ArgumentError",
           buildArgumentErrorMsg(2, "not a valid pattern"),
         );
@@ -3423,6 +3429,7 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     describe("client-only behaviour", () => {
       it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
         // The lone surrogate takes 3 bytes.
@@ -3605,6 +3612,7 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
+    // Client-only: Elixir can't build a string holding a lone surrogate.
     describe("client-only behaviour", () => {
       it("replaces a lone surrogate in the subject's text with U+FFFD for the whole range", () => {
         // The lone surrogate takes 3 bytes.
@@ -3704,7 +3712,7 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
-    // The BEAM gives other numbers here, see the comment above the port.
+    // Client-only: the BEAM gives other numbers here, see the comment above the port.
     describe("client-only behaviour", () => {
       it("part of up to 64 bytes gives the larger binary's size", () => {
         const part = Bitstring.takeChunk(buildWhole(), 0, 8 * 10);
@@ -4026,14 +4034,12 @@ describe("Erlang_Binary", () => {
 
       it("raises ArgumentError when compiled pattern data is missing", () => {
         const subject = Bitstring.fromText("hello");
-        const pattern = Bitstring.fromText("ell");
-        const compiledPattern = Erlang_Binary["compile_pattern/1"](pattern);
-        ERTS.binaryPatternRegistry.clear();
-
+        const invalidRef = Erlang["make_ref/0"]();
+        const pattern = Type.tuple([Type.atom("bm"), invalidRef]);
         const options = Type.list();
 
         assertBoxedError(
-          () => split(subject, compiledPattern, options),
+          () => split(subject, pattern, options),
           "ArgumentError",
           buildArgumentErrorMsg(2, "not a valid pattern"),
         );
@@ -4261,7 +4267,7 @@ describe("Erlang_Binary", () => {
       });
     });
 
-    describe("client-only behaviour", () => {
+    describe("returns the subject itself", () => {
       const pattern = Bitstring.fromText("x");
 
       const assertReturnsSubject = (subject, options) => {
@@ -4271,22 +4277,22 @@ describe("Erlang_Binary", () => {
         assert.strictEqual(parts[0], subject);
       };
 
-      it("returns the subject itself when there is no match", () => {
+      it("when there is no match", () => {
         assertReturnsSubject(Bitstring.fromText("abc"), Type.list());
       });
 
-      it("returns the subject itself when there is no match with :global", () => {
+      it("when there is no match with :global", () => {
         assertReturnsSubject(
           Bitstring.fromText("abc"),
           Type.list([Type.atom("global")]),
         );
       });
 
-      it("returns the subject itself when it's empty", () => {
+      it("when it's empty", () => {
         assertReturnsSubject(Bitstring.fromText(""), Type.list());
       });
 
-      it("returns the subject itself when the scope leaves no range to search", () => {
+      it("when the scope leaves no range to search", () => {
         for (const start of [1, 3]) {
           const scope = Type.tuple([
             Type.atom("scope"),
@@ -4302,7 +4308,7 @@ describe("Erlang_Binary", () => {
         }
       });
 
-      it("returns the subject itself when it isn't valid UTF-8", () => {
+      it("when it isn't valid UTF-8", () => {
         assertReturnsSubject(Bitstring.fromBytes([97, 255, 98]), Type.list());
       });
     });

@@ -1,7 +1,7 @@
-defmodule Hologram.ExJsConsistency.MatchOperatorTest do
+defmodule Hologram.ExJsConsistency.Interpreter.MatchOperatorTest do
   @moduledoc """
   IMPORTANT!
-  Each Elixir consistency test has a related JavaScript test in test/javascript/interpreter_test.mjs (matchOperator() section)
+  Each Elixir consistency test has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   Always update both together.
   A failed match raises MatchError here, and returns false in the JavaScript test.
   """
@@ -486,6 +486,26 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       end
     end
 
+    # s = -1
+    # <<x::size(^s), rest::bits>>, matched against <<1, 2>> without raising
+    test "segment with a negative size doesn't match" do
+      size = wrap_term(-1)
+
+      refute match?(<<_x::size(^size), _rest::bits>>, wrap_term(<<1, 2>>))
+    end
+
+    test "sized binary segment takes its size in bytes" do
+      # Use `x` variable, since a literal string with a size doesn't compile.
+      x = wrap_term("ab")
+
+      result = <<^x::binary-size(2), rest::binary>> = wrap_term("abc")
+
+      assert result == "abc"
+      assert rest == "c"
+    end
+  end
+
+  describe "bitstring type, last segment matching" do
     test "last binary segment without size consumes all remaining bits" do
       result = <<prefix::size(8), rest::binary>> = "hello"
 
@@ -630,6 +650,8 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   end
 
   describe "bitstring segment decoding, signed modifier" do
+    @tag server_only:
+           "the compiler always gives the segment a type, so on the client it's the integer type modifier test"
     test "no type modifier" do
       # 170 == 0b10101010
       result = <<value::signed>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
@@ -697,6 +719,8 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   end
 
   describe "bitstring segment decoding, unsigned modifier" do
+    @tag server_only:
+           "the compiler always gives the segment a type, so on the client it's the integer type modifier test"
     test "no type modifier" do
       # 170 == 0b10101010
       result = <<value::unsigned>> = <<1::1, 0::1, 1::1, 0::1, 1::1, 0::1, 1::1, 0::1>>
@@ -764,6 +788,44 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     # test "utf32 type modifier"
   end
 
+  describe "case" do
+    test "bitstring pattern with a repeated variable that gets different values" do
+      value = wrap_term(<<1, 2>>)
+
+      result =
+        case value do
+          <<y, y>> -> {:matched, y}
+          _fallback -> :no_match
+        end
+
+      assert result == :no_match
+    end
+
+    test "bitstring pattern with a repeated variable that gets the same value" do
+      value = wrap_term(<<1, 1>>)
+
+      result =
+        case value do
+          <<y, y>> -> {:matched, y}
+          _fallback -> :no_match
+        end
+
+      assert result == {:matched, 1}
+    end
+
+    test "bitstring pattern with a repeated float variable that gets different values" do
+      value = wrap_term(<<1.0::float-size(32), 2.0::float-size(32)>>)
+
+      result =
+        case value do
+          <<y::float-size(32), y::float-size(32)>> -> {:matched, y}
+          _fallback -> :no_match
+        end
+
+      assert result == :no_match
+    end
+  end
+
   # TODO: finish overhaul, remember about JavaScript interpreter tests
   # describe "cons pattern" do
   #   test "left cons pattern == right list, cons pattern head and tail are variables" do
@@ -818,6 +880,22 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   #     end
   #   end
   # end
+
+  describe "float and integer literals" do
+    # 1 = 1.0
+    test "left integer != right float with the same value" do
+      assert_error MatchError, build_match_error_msg(1.0), fn ->
+        1 = wrap_term(1.0)
+      end
+    end
+
+    # 1.0 = 1
+    test "left float != right integer with the same value" do
+      assert_error MatchError, build_match_error_msg(1), fn ->
+        1.0 = wrap_term(1)
+      end
+    end
+  end
 
   describe "float zero" do
     # -0.0 = -0.0
@@ -909,6 +987,61 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   #   end
   # end
 
+  describe "list and tuple shapes" do
+    # [x, y] = [1, 2]
+    test "list with the same shape" do
+      result = [x, y] = wrap_term([1, 2])
+
+      assert result == [1, 2]
+      assert x == 1
+      assert y == 2
+    end
+
+    # [x, y] = [1, 2, 3]
+    test "list length mismatch" do
+      assert_error MatchError, build_match_error_msg([1, 2, 3]), fn ->
+        [_x, _y] = wrap_term([1, 2, 3])
+      end
+    end
+
+    # [x, y] = [1 | 2]
+    test "proper list pattern against an improper list with the same items" do
+      assert_error MatchError, build_match_error_msg([1 | 2]), fn ->
+        [_x, _y] = wrap_term([1 | 2])
+      end
+    end
+
+    # [x, 2] = [1, 3]
+    test "list element mismatch" do
+      assert_error MatchError, build_match_error_msg([1, 3]), fn ->
+        [_x, 2] = wrap_term([1, 3])
+      end
+    end
+
+    # {x, y} = {1, 2}
+    test "tuple with the same shape" do
+      result = {x, y} = wrap_term({1, 2})
+
+      assert result == {1, 2}
+      assert x == 1
+      assert y == 2
+    end
+
+    # {x, y} = {1, 2, 3}
+    test "tuple size mismatch" do
+      assert_error MatchError, build_match_error_msg({1, 2, 3}), fn ->
+        {_x, _y} = wrap_term({1, 2, 3})
+      end
+    end
+
+    # {x, 2} = {1, 3}
+    test "tuple element mismatch" do
+      assert_error MatchError, build_match_error_msg({1, 3}), fn ->
+        {_x, 2} = wrap_term({1, 3})
+      end
+    end
+  end
+
   # Order of keys in maps is undefined (consider this in regard to error messages).
   describe "map type" do
     # %{x: 1, y: 2} = %{x: 1, y: 2}
@@ -970,6 +1103,34 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     test "both left and right maps are empty" do
       result = %{} = %{}
       assert result == %{}
+    end
+  end
+
+  describe "match pattern" do
+    # %{a: 1} = x = %{a: 1, b: 2}
+    test "binds a variable standing on the right of the match" do
+      result = %{a: 1} = x = wrap_term(%{a: 1, b: 2})
+
+      assert result == %{a: 1, b: 2}
+      assert x == %{a: 1, b: 2}
+    end
+
+    # x = %{a: 1} = %{a: 1, b: 2}
+    test "binds a variable standing on the left of the match" do
+      result = x = %{a: 1} = wrap_term(%{a: 1, b: 2})
+
+      assert result == %{a: 1, b: 2}
+      assert x == %{a: 1, b: 2}
+    end
+
+    # x = %{a: 3}, matched against %{a: 1, b: 2} without raising
+    test "fails on a constraint standing on the right of the match" do
+      refute match?(_x = %{a: 3}, wrap_term(%{a: 1, b: 2}))
+    end
+
+    # %{a: 3} = x, matched against %{a: 1, b: 2} without raising
+    test "fails on a constraint standing on the left of the match" do
+      refute match?(%{a: 3} = _x, wrap_term(%{a: 1, b: 2}))
     end
   end
 
@@ -1342,6 +1503,18 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   #   end
   # end
 
+  # ^x = y
+  test "pinned reference == right reference with more zero ID words" do
+    # NEWER_REFERENCE_EXT (90) of node my_node, Creation=0, ID words [5] and [5, 0]
+    x = :erlang.binary_to_term(<<131, 90, 1::16, 119, 7, "my_node", 0::32, 5::32>>)
+    y = :erlang.binary_to_term(<<131, 90, 2::16, 119, 7, "my_node", 0::32, 5::32, 0::32>>)
+
+    result = ^x = y
+
+    # The two references are equal, so their bytes tell which one the match returns.
+    assert :erlang.term_to_binary(result) == :erlang.term_to_binary(y)
+  end
+
   describe "variable pattern" do
     # x = 2
     test "variable pattern == anything" do
@@ -1366,6 +1539,21 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       end
     end
 
+    # [x, x] = [0, 1]
+    test "multiple variables with the same name being matched to zero and a different value" do
+      assert_error MatchError, build_match_error_msg([0, 1]), fn ->
+        [x, x] = wrap_term([0, 1])
+      end
+    end
+
+    # [x, x] = [0, 0]
+    test "multiple variables with the same name being matched to zero twice" do
+      result = [x, x] = wrap_term([0, 0])
+
+      assert result == [0, 0]
+      assert x == 0
+    end
+
     # [x, x] = [%{a: 1}, %{a: 1, b: 2}]
     #
     # The expected message is built with Kernel.inspect/1 rather than
@@ -1383,9 +1571,9 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
   end
 
   # IMPORTANT!
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("utf8 type modifier" section).
-  describe "utf8 type modifier" do
+  describe "bitstring type, utf8 type modifier" do
     test "one-byte code point" do
       <<x::utf8, rest::binary>> = wrap_term("abc")
 
@@ -1483,9 +1671,9 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     end
   end
 
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("utf16 type modifier" section).
-  describe "utf16 type modifier" do
+  describe "bitstring type, utf16 type modifier" do
     test "variable" do
       <<x::utf16, rest::binary>> = wrap_term(<<0, 97, 1>>)
 
@@ -1545,9 +1733,9 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     end
   end
 
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("utf32 type modifier" section).
-  describe "utf32 type modifier" do
+  describe "bitstring type, utf32 type modifier" do
     test "variable" do
       <<x::utf32, rest::binary>> = wrap_term(<<0, 0, 0, 97, 1>>)
 
@@ -1587,7 +1775,7 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     end
   end
 
-  # Each test here has a related JavaScript test in test/javascript/interpreter_test.mjs
+  # Each test here has a related JavaScript test in test/javascript/ex_js_consistency/interpreter/match_operator_test.mjs
   # ("bitstring pattern, computed segment size" section).
   describe "bitstring pattern, computed segment size" do
     test "variable of the same pattern, binary segment" do

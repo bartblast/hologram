@@ -22,7 +22,7 @@ describe("Erlang_Inet_Config", () => {
       assert.deepStrictEqual(result, Type.atom("ok"));
     });
 
-    // Client-only
+    // Client-only: the server would load the resolver files of the machine into the VM.
     it("returns ok for long names, with no files to read", () => {
       const result = do_load_resolv(osType, Type.atom("longnames"));
 

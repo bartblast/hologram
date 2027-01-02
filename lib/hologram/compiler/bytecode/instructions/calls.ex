@@ -28,8 +28,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
   # The hand-ported functions that can pause the process, with the names of the scheduler's blocks for
-  # them, which pausable code enters instead of calling the ports. The BEAM implements the ones of
-  # erlang in C. The others aren't C functions: they wait for a task or an output device, or call a
+  # them, which pausable code enters instead of calling the ports. On the BEAM
+  # erlang:hibernate/3 is implemented in C, and a call of erlang:hibernate/0 or erlang:yield/0 is an
+  # instruction. The others are compiled there: they wait for a task or an output device, or call a
   # function that can wait.
   @scheduler_blocks %{
     {ErlangError, :normalize, 2} => "normalizeError",
@@ -44,6 +45,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {String, :replace, 3} => "replaceString",
     {Task, :await, 1} => "awaitTask",
     {:elixir_erl_pass, :no_parens_remote, 2} => "noParensRemote",
+    {:erlang, :hibernate, 0} => "hibernateInPlace",
     {:erlang, :hibernate, 3} => "hibernate",
     {:erlang, :yield, 0} => "yield",
     {:error_handler, :undefined_function, 3} => "undefinedFunction",
@@ -177,6 +179,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call_ext_only, _arity, {:extfunc, :erlang, :apply, arity}}, context)
       when arity in [2, 3],
       do: encode_tail_apply(context, erlang_apply(context, arity))
+
+  # On the BEAM a call of hibernate/0 or yield/0 is an instruction of the function that makes it: in
+  # erlang.beam both only call themselves, and the loader replaces each call of them. The caller returns
+  # after the instruction, so the process waits in the caller. The stack frame is gone by then, so no y
+  # register is kept.
+  def encode(
+        {:call_ext_only, arity, {:extfunc, :erlang, name, 0} = mfa},
+        %Context{mode: :pausable} = context
+      )
+      when name in [:hibernate, :yield] do
+    {call_js, call_context} = encode({:call_ext, arity, mfa}, %{context | frame_size: 0})
+    {return_js, new_context} = encode(:return, call_context)
+    {[call_js, "\n", return_js], new_context}
+  end
 
   def encode(
         {:call_ext_only, _arity, {:extfunc, module, name, arity}},

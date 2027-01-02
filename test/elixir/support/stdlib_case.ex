@@ -7,9 +7,9 @@ defmodule Hologram.Test.StdlibCase do
   # goes to another job with the :ci_job option, which sets the value of the :stdlib tag that
   # the jobs in ci.yml select by:
   #
-  #     use Hologram.Test.StdlibCase, async: false, ci_job: :slow
+  #     use Hologram.Test.StdlibCase, async: false, ci_job: :slow_1
   #
-  # - :slow - the job that all the slow suites share
+  # - :slow_1, :slow_2 - the jobs that the slow suites share
   # - :bs_utf - the job that runs bs_utf_SUITE alone
   #
   # `mix test --only stdlib` selects the suites of all the jobs.
@@ -22,7 +22,7 @@ defmodule Hologram.Test.StdlibCase do
   alias Hologram.Test.StdlibSuite
 
   # Entries for cases, grouped by the reason they're listed for. An entry covers the case in all the
-  # groups it's in.
+  # groups it's in, or with all the parameter sets of its ExUnit module.
   @type case_list :: [{String.t(), [StdlibRunner.case_entry()]}]
 
   # Where a suite comes from: Elixir's own tests, the tests of OTP's emulator (ERTS) or the ones of
@@ -30,7 +30,7 @@ defmodule Hologram.Test.StdlibCase do
   @type suite_kind :: :elixir | :erts | :otp
 
   # Each one needs a job in ci.yml that selects it.
-  @ci_jobs [:bs_utf, :slow]
+  @ci_jobs [:bs_utf, :slow_1, :slow_2]
 
   using opts do
     stdlib_tag = stdlib_tag!(opts)
@@ -65,8 +65,10 @@ defmodule Hologram.Test.StdlibCase do
   ## Options
 
     * `:called` - the modules the suite calls by a name known only at run time, whose exported
-      functions all go on the page. For a Common Test suite the ones beside the suite or in its data
-      dir get compiled too, like the helpers it calls (default: none)
+      functions all go on the page. For a Common Test suite the ones beside the suite, in its data
+      dir or in the `property_test` dir beside it get compiled too, like the helpers it calls. A
+      suite of property tests needs `:proper` here, since `ct_property_test` calls it that way
+      (default: none)
     * `:case_timeout` - how long a case, or a callback of the suite, of a group or of an ExUnit
       module, may run, in ms (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
@@ -132,19 +134,19 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Returns the case list when the running OTP is the given release or a later one, and an empty list
-  otherwise, for the cases an earlier release doesn't have, or that behave differently on it. The
-  release is a major one, like `29`, or a full version, like `"28.5.0.9"`, for a change that came in
-  a patch release.
+  Returns the list when the running OTP is the given release or a later one, and an empty list
+  otherwise, for the cases an earlier release doesn't have, or that behave differently on it, and for
+  the `:called` modules it doesn't have. The release is a major one, like `29`, or a full version,
+  like `"28.5.0.9"`, for a change that came in a patch release.
   """
-  @spec from_otp(pos_integer | String.t(), case_list) :: case_list
-  def from_otp(release, case_list) when is_integer(release) do
-    if String.to_integer(System.otp_release()) >= release, do: case_list, else: []
+  @spec from_otp(pos_integer | String.t(), [item]) :: [item] when item: var
+  def from_otp(release, list) when is_integer(release) do
+    if String.to_integer(System.otp_release()) >= release, do: list, else: []
   end
 
-  def from_otp(version, case_list) do
+  def from_otp(version, list) do
     running_version = StdlibSources.version(:otp)
-    if version_parts(running_version) >= version_parts(version), do: case_list, else: []
+    if version_parts(running_version) >= version_parts(version), do: list, else: []
   end
 
   @doc """
@@ -169,10 +171,11 @@ defmodule Hologram.Test.StdlibCase do
 
   @doc """
   Returns a message for each case that failed without being listed, case listed as failing that timed
-  out, case listed as failing that has a result but didn't fail in any of its groups, name listed
-  without its module that several modules have, listed entry that isn't a case, and case listed more
-  than once, and one for a suite without cases. A failed callback of the suite, of a group or
-  of an ExUnit module always gets a message, since the lists hold only cases. Takes the suite's
+  out, case listed as failing that has a result but didn't fail in any of its groups or with any of
+  its parameter sets, name listed without its module that several modules have, listed entry that
+  isn't a case, and case listed more than once, and one for a suite without cases. A failed callback
+  of the suite, of a group or of an ExUnit module always gets a message, since the lists hold only
+  cases. Takes the suite's
   cases, the results of the run, and the lists as in `assert_suite_passes/3`.
   """
   @spec problems([StdlibSuite.suite_case()], [StdlibRunner.result()],
@@ -307,8 +310,8 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   # Names a case's module only when several modules have a case of that name, and its groups only when
-  # they tell apart its places, for a case that is in several. A callback's module is named whenever the
-  # suite has several.
+  # they tell apart its places, for a case that is in several or runs with several parameter sets. A
+  # callback's module is named whenever the suite has several.
   defp label(%{callback?: true, module: module, name: name, groups: groups}, cases) do
     modules = Enum.uniq_by(cases, & &1.module)
     module_part = if length(modules) > 1, do: [module], else: []

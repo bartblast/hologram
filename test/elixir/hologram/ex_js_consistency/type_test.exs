@@ -1,7 +1,7 @@
 defmodule Hologram.ExJsConsistency.TypeTest do
   @moduledoc """
   IMPORTANT!
-  Each Elixir consistency test has a related JavaScript test in test/javascript/type_test.mjs (consistency tests section)
+  Each Elixir consistency test has a related JavaScript test in test/javascript/ex_js_consistency/type_test.mjs
   Always update both together.
   """
   use Hologram.Test.BasicCase, async: true

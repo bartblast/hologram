@@ -16,7 +16,7 @@ import Type from "../../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("Erlang_Elixir_Errors", () => {
-  // A local function of :elixir_errors, so it has no Elixir consistency test.
+  // Client-only: a local function of :elixir_errors.
   it("get_file_line/2", () => {
     const result = Erlang_Elixir_Errors["get_file_line/2"](
       Type.bitstring("my_file.ex"),
@@ -26,7 +26,7 @@ describe("Erlang_Elixir_Errors", () => {
     assertBoxedStrictEqual(result, Type.nil());
   });
 
-  // A local function of :elixir_errors, so it has no Elixir consistency test.
+  // Client-only: a local function of :elixir_errors.
   describe("raise/3", () => {
     const kind = Type.atom("aaa_bbb");
     const message = Type.bitstring("my message");

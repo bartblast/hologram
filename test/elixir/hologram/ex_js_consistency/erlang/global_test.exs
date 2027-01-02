@@ -18,6 +18,21 @@ defmodule Hologram.ExJsConsistency.Erlang.GlobalTest do
   @name_3 {__MODULE__, 3}
   @resolver {:my_module, :my_fun}
 
+  # The titles of the lists in node_list/2
+  @node_list_titles [
+    "empty list",
+    "own node",
+    "own node twice",
+    "another node",
+    "another node before own node",
+    "another node after own node",
+    "not a list",
+    "improper list with own node",
+    "improper list without own node",
+    "non-atom before own node",
+    "non-atom after own node"
+  ]
+
   setup do
     [pid_1, pid_2, dead_pid] = pids = for _index <- 1..3, do: spawn(&wait/0)
     kill(dead_pid)
@@ -91,11 +106,11 @@ defmodule Hologram.ExJsConsistency.Erlang.GlobalTest do
     assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
   end
 
-  # The node lists that both functions of global locks are tested with:
+  # The node list with the given title, out of the ones that both functions of global locks are tested with:
   # - has_node: whether lists:member/2 finds the own node, so a taken lock gives false
   # - reaches_node: whether the walk gets to the own node before it ends or raises
   # - set_error, del_error: the type and the message of the error each function raises, if any
-  defp node_lists(lock_id) do
+  defp node_list(title, lock_id) do
     badarg = {ArgumentError, "argument error"}
     not_list = {ArgumentError, build_argument_error_msg(2, "not a list")}
     not_proper_list = {ArgumentError, build_argument_error_msg(2, "not a proper list")}
@@ -109,20 +124,22 @@ defmodule Hologram.ExJsConsistency.Erlang.GlobalTest do
     own = node()
     other = :my_node@my_host
 
-    [
+    lists = %{
       # {nodes, has_node, reaches_node, set_error, del_error}
-      {[], false, false, nil, nil},
-      {[own], true, true, nil, nil},
-      {[own, own], true, true, nil, nil},
-      {[other], false, false, nil, nil},
-      {[other, own], true, true, nil, nil},
-      {[own, other], true, true, nil, nil},
-      {:abc, false, false, not_list, no_multi_call_clause},
-      {[own | other], true, true, badarg, badarg},
-      {[other | own], false, false, not_proper_list, badarg},
-      {[1, own], true, false, badarg, badarg},
-      {[own, 1], true, true, badarg, badarg}
-    ]
+      "empty list" => {[], false, false, nil, nil},
+      "own node" => {[own], true, true, nil, nil},
+      "own node twice" => {[own, own], true, true, nil, nil},
+      "another node" => {[other], false, false, nil, nil},
+      "another node before own node" => {[other, own], true, true, nil, nil},
+      "another node after own node" => {[own, other], true, true, nil, nil},
+      "not a list" => {:abc, false, false, not_list, no_multi_call_clause},
+      "improper list with own node" => {[own | other], true, true, badarg, badarg},
+      "improper list without own node" => {[other | own], false, false, not_proper_list, badarg},
+      "non-atom before own node" => {[1, own], true, false, badarg, badarg},
+      "non-atom after own node" => {[own, 1], true, true, badarg, badarg}
+    }
+
+    Map.fetch!(lists, title)
   end
 
   # A resource ID that no other test uses, since the tests share the name server of the VM.
@@ -141,21 +158,23 @@ defmodule Hologram.ExJsConsistency.Erlang.GlobalTest do
     end
   end
 
-  describe "del_lock/2" do
-    test "node lists" do
-      resource = resource()
-      id = {resource, :my_requester_1}
+  describe "del_lock/2, node lists" do
+    for title <- @node_list_titles do
+      @title title
 
-      for {nodes, _has_node, reaches_node, _set_error, del_error} <- node_lists(id) do
+      test title do
+        resource = resource()
+        id = {resource, :my_requester_1}
+        {nodes, _has_node, reaches_node, _set_error, del_error} = node_list(@title, id)
         :global.set_lock(id, [node()], 0)
 
         assert_true_or_error(:del_lock, [id, nodes], del_error)
         assert free?(resource) == reaches_node
-
-        :global.del_lock(id, [node()])
       end
     end
+  end
 
+  describe "del_lock/2" do
     test "resource nobody locked" do
       assert :global.del_lock({resource(), :my_requester_1}, [node()]) == true
     end
@@ -465,27 +484,33 @@ defmodule Hologram.ExJsConsistency.Erlang.GlobalTest do
     end
   end
 
-  # The function is private in OTP, so the tests call set_lock/3 with no retries.
-  describe "set_lock_on_nodes/2" do
-    test "node lists, free lock" do
-      resource = resource()
-      id = {resource, :my_requester_1}
+  # set_lock_on_nodes/2 is private in OTP, so its tests call set_lock/3 with no retries.
+  describe "set_lock_on_nodes/2, node lists, free lock" do
+    for title <- @node_list_titles do
+      @title title
 
-      for {nodes, _has_node, reaches_node, set_error, _del_error} <- node_lists(id) do
+      test title do
+        resource = resource()
+        id = {resource, :my_requester_1}
+        {nodes, _has_node, reaches_node, set_error, _del_error} = node_list(@title, id)
+
         assert_true_or_error(:set_lock, [id, nodes, 0], set_error)
         assert free?(resource) == not reaches_node
-
-        :global.del_lock(id, [node()])
       end
     end
+  end
 
-    test "node lists, taken lock" do
-      resource = resource()
-      id = {resource, :my_requester_1}
-      other_id = {resource, :my_requester_2}
-      :global.set_lock(id, [node()], 0)
+  describe "set_lock_on_nodes/2, node lists, taken lock" do
+    for title <- @node_list_titles do
+      @title title
 
-      for {nodes, has_node, _reaches_node, set_error, _del_error} <- node_lists(id) do
+      test title do
+        resource = resource()
+        id = {resource, :my_requester_1}
+        other_id = {resource, :my_requester_2}
+        {nodes, has_node, _reaches_node, set_error, _del_error} = node_list(@title, id)
+        :global.set_lock(id, [node()], 0)
+
         call_in_other_process(fn ->
           if has_node do
             assert :global.set_lock(other_id, nodes, 0) == false
@@ -497,7 +522,9 @@ defmodule Hologram.ExJsConsistency.Erlang.GlobalTest do
         refute free?(resource)
       end
     end
+  end
 
+  describe "set_lock_on_nodes/2" do
     test "same process and requester ID twice" do
       resource = resource()
       id = {resource, :my_requester_1}

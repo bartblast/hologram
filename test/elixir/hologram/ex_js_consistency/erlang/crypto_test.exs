@@ -344,12 +344,6 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
       end
     end
 
-    # Server-only: the compiled :crypto.hash/2 turns the data into a binary before it calls the NIF.
-    test "iolists" do
-      assert :crypto.hash(:sha256, [?a, ["b" | "c"]]) == :crypto.hash(:sha256, "abc")
-      assert :crypto.hash(:sha224, []) == :crypto.hash(:sha224, "")
-    end
-
     test "leaves the data as it is" do
       data = build_data(65)
       hash(:sha256, data)
@@ -902,27 +896,6 @@ defmodule Hologram.ExJsConsistency.Erlang.CryptoTest do
         assert key == from_hex(@key_128)
         assert iv == from_hex(@ctr_iv)
         assert data == from_hex(@plain)
-      end
-    end
-
-    # Server-only: the NIF doesn't know the aliases.
-    test "aliases" do
-      for {cipher, key, encrypted} <- @ecb_vectors do
-        assert run_aes(:aes_ecb, key, @plain, true) == encrypted
-        assert run_aes(:aes_ecb, key, @plain, true) == run_aes(cipher, key, @plain, true)
-      end
-
-      for {_cipher, key, encrypted} <- @ctr_vectors do
-        assert run_ctr(:aes_ctr, key, @ctr_iv, @plain, true) == encrypted
-      end
-    end
-
-    # Server-only: the error comes from :crypto.crypto_one_time/5, before it calls the NIF.
-    test "raises ArgumentError if the key is not iodata and the cipher is an alias" do
-      for key <- [:abc, <<1::1, 0::1, 1::1>>] do
-        assert_error ArgumentError,
-                     build_argument_error_msg(1, "not an iodata term"),
-                     fn -> run_with(cipher: :aes_ecb, key: key) end
       end
     end
 

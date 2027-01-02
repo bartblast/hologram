@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertTermRefused,
+  buildBadMapErrorMsg,
   buildFunctionClauseErrorMsg,
   defineRuntimeGlobals,
   inspectOptsFixture,
@@ -21,9 +22,6 @@ import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-// The documents are also compared with Elixir's in
-// test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
-
 const atom = Type.atom;
 const list = Type.list;
 
@@ -37,6 +35,12 @@ function regexFixture(source, opts = list()) {
     ],
   ]);
 }
+
+// IMPORTANT!
+// Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/regex_test.exs
+// Always update both together.
+//
+// More documents are compared with Elixir's in test/elixir/hologram/compiler/bytecode/differential/inspect_test.exs.
 
 describe("Elixir_Inspect_Regex", () => {
   describe("inspect/2", () => {
@@ -126,6 +130,7 @@ describe("Elixir_Inspect_Regex", () => {
       }
     });
 
+    // Client-only: only the client reads the wire format and restores page snapshots.
     describe("regex the server sent", () => {
       // The struct ~r/(a)b/iu
       const sent =
@@ -154,6 +159,7 @@ describe("Elixir_Inspect_Regex", () => {
       });
     });
 
+    // Client-only: the server always has the regex engine.
     it("prints a map when no regex engine is loaded", () => {
       const originalEngine = ERTS.regex;
       ERTS.regex = null;
@@ -206,6 +212,40 @@ describe("Elixir_Inspect_Regex", () => {
       );
     });
 
+    it("raises FunctionClauseError for options that aren't an %Inspect.Opts{}", () => {
+      const args = [Type.bitstring("~r/a/"), atom("regex"), list()];
+
+      assertTermRefused("Inspect.Regex", inspect, [regexFixture("a"), list()], {
+        errorType: "FunctionClauseError",
+        message: buildFunctionClauseErrorMsg(
+          "Inspect.Algebra.color_doc/3",
+          args,
+        ),
+        frames: [
+          ["Inspect.Algebra", "color_doc", args],
+          ["my_module", "my_fun", 1],
+        ],
+      });
+    });
+
+    // Client-only: the server always has the regex engine.
+    //
+    // Without the engine a regex prints as a map, so it's refused like one
+    it("raises BadMapError for options that aren't a map without the regex engine", () => {
+      const originalEngine = ERTS.regex;
+      ERTS.regex = null;
+
+      try {
+        assertBoxedError(
+          () => inspect(regexFixture("a"), list()),
+          "BadMapError",
+          buildBadMapErrorMsg(list()),
+        );
+      } finally {
+        ERTS.regex = originalEngine;
+      }
+    });
+
     describe("raises FunctionClauseError", () => {
       const originalEngine = ERTS.regex;
 
@@ -213,29 +253,33 @@ describe("Elixir_Inspect_Regex", () => {
         ERTS.regex = originalEngine;
       });
 
-      for (const [engineInfo, engine] of [
-        ["with the regex engine", originalEngine],
-        ["without the regex engine", null],
-      ]) {
-        it(engineInfo, () => {
-          ERTS.regex = engine;
+      const assertRefused = () => {
+        for (const args of [
+          [atom("a"), inspectOptsFixture()],
+          [Type.map(), inspectOptsFixture()],
+          [regexFixture("a", atom("a")), inspectOptsFixture()],
+        ]) {
+          assertBoxedError(
+            () => inspect(...args),
+            "FunctionClauseError",
+            buildFunctionClauseErrorMsg("Inspect.Regex.inspect/2", args),
+          );
+        }
+      };
 
-          for (const args of [
-            [atom("a"), inspectOptsFixture()],
-            [Type.map(), inspectOptsFixture()],
-            [regexFixture("a", atom("a")), inspectOptsFixture()],
-            [regexFixture("a"), list()],
-          ]) {
-            assertBoxedError(
-              () => inspect(...args),
-              "FunctionClauseError",
-              buildFunctionClauseErrorMsg("Inspect.Regex.inspect/2", args),
-            );
-          }
-        });
-      }
+      it("with the regex engine", () => {
+        assertRefused();
+      });
+
+      // Client-only: the server always has the regex engine.
+      it("without the regex engine", () => {
+        ERTS.regex = null;
+
+        assertRefused();
+      });
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses a query term an inspect_fun gives for a document with its struct in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         const opts = inspectOptsFixture({
@@ -263,33 +307,37 @@ describe("Elixir_Inspect_Regex", () => {
       });
     });
 
+    // Client-only: the server has no query terms, only their structs.
     it("refuses query terms with their structs in the error", () => {
       withQueryTermFixture(({struct, term}) => {
         const opts = inspectOptsFixture();
-        const regex = regexFixture("a");
+        const boxedArgs = [struct, opts];
 
-        for (const [args, boxedArgs] of [
-          [
-            [term, opts],
-            [struct, opts],
+        const colorDocArgs = [Type.bitstring("~r/a/"), atom("regex"), struct];
+
+        assertTermRefused("Inspect.Regex", inspect, [term, opts], {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Regex.inspect/2",
+            boxedArgs,
+          ),
+          frames: [
+            ["Inspect.Regex", "inspect", boxedArgs],
+            ["my_module", "my_fun", 1],
           ],
-          [
-            [regex, term],
-            [regex, struct],
+        });
+
+        assertTermRefused("Inspect.Regex", inspect, [regexFixture("a"), term], {
+          errorType: "FunctionClauseError",
+          message: buildFunctionClauseErrorMsg(
+            "Inspect.Algebra.color_doc/3",
+            colorDocArgs,
+          ),
+          frames: [
+            ["Inspect.Algebra", "color_doc", colorDocArgs],
+            ["my_module", "my_fun", 1],
           ],
-        ]) {
-          assertTermRefused("Inspect.Regex", inspect, args, {
-            errorType: "FunctionClauseError",
-            message: buildFunctionClauseErrorMsg(
-              "Inspect.Regex.inspect/2",
-              boxedArgs,
-            ),
-            frames: [
-              ["Inspect.Regex", "inspect", boxedArgs],
-              ["my_module", "my_fun", 1],
-            ],
-          });
-        }
+        });
       });
     });
   });

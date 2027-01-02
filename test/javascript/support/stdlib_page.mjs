@@ -4,9 +4,9 @@
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
 //
 // The page runs the code that ships, except for a few functions (see defineApplicationControl(),
-// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), defineProtocolImpls(),
-// defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and the replacements in
-// start()).
+// defineFileCompiler(), defineInternalState(), defineMemoryInfo(), definePropertyTests(),
+// defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and
+// the replacements in start()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
@@ -54,8 +54,72 @@ const ETS_FORCE_TRAP = Type.atom("ets_force_trap");
 const REDUCTIONS_LEFT = Type.atom("reds_left");
 const REGEX_YIELD_COVERAGE = Type.atom("re_yield_coverage");
 
+// The atoms the property tests draw from in place of the BEAM's atom table. They have the kinds of names
+// that are easy to get wrong: an empty one, ones with spaces, quotes or upper case, Elixir's module names,
+// and ones with characters of two, three and four bytes in UTF-8. None starts with $, since ct_proper_ext
+// skips those.
+const PROPERTY_TEST_ATOMS = [
+  "",
+  " ",
+  "'",
+  "+",
+  "0",
+  "==",
+  "A",
+  "Elixir",
+  "Elixir.Enum",
+  "Elixir.Hologram.Page",
+  "Elixir.String.Chars",
+  "EXIT",
+  "Hello World",
+  "UPPER",
+  "[]",
+  "_",
+  "a",
+  "a b",
+  "a\nb",
+  "aa",
+  "ab",
+  "and",
+  "atom_with_a_name_that_is_much_longer_than_the_names_of_the_other_atoms",
+  "b",
+  "badarg",
+  "camelCase",
+  "error",
+  "erlang",
+  "false",
+  "foo",
+  "foo@bar",
+  "infinity",
+  "lists",
+  "nil",
+  "node@host",
+  "ok",
+  "true",
+  "undefined",
+  "with-dash",
+  "with.dot",
+  'with"quote',
+  "z",
+  "{}",
+  "é",
+  "ÿ",
+  "ż",
+  "привет",
+  "日本語",
+  "한국어",
+  "😀",
+].map((name) => Type.atom(name));
+
+// How many characters of what a failed case printed go in its result.
+const MAX_OUTPUT_LENGTH = 10_000;
+
 // The time zone Hologram.Test.StdlibRunner sets in the browser.
 const TIME_ZONE = "Europe/Warsaw";
+
+// What the random numbers of the property tests are seeded from (see definePropertyTests()): the case that
+// runs, and how many times PropEr has started a check in it.
+const propertySeed = {checks: 0, module: "", name: ""};
 
 // The client's folder for the app's files, the only one it can write to.
 const FILES_DIR = "/$hologram/files";
@@ -89,6 +153,41 @@ function clearProcessState() {
   ERTS.processDictionary.clear();
   ERTS.etsTables.reset();
   ERTS.globalNames.reset();
+}
+
+// A copy of the application env that later changes don't reach. The values are terms, which don't change.
+function copyEnv(env) {
+  return new Map(Array.from(env, ([app, entries]) => [app, new Map(entries)]));
+}
+
+// Puts the application env back to the one the setup_all callbacks of the open scope left, which their
+// tests start with. On the BEAM a test also sees what the tests before it changed, but here a case that
+// runs again in a new browser would then start with another env.
+function restoreScopeEnv(scopeEnv) {
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const env = ERTS.applicationEnv.data;
+  env.clear();
+
+  for (const [app, entries] of copyEnv(scopeEnv)) {
+    env.set(app, entries);
+  }
+}
+
+// Puts the application env back to the one Elixir's tests start with: the client's own, the timeouts
+// of ExUnit and what Elixir's test helper sets, which runs only when the suite is compiled. The env
+// outlives a scope otherwise, so one that changes it would change it for the scopes after it.
+function resetExUnitEnv() {
+  ERTS.applicationEnv.clear();
+
+  const entries = [
+    ["elixir", "ansi_enabled", Type.boolean(true)],
+    ["ex_unit", "assert_receive_timeout", Type.integer(300)],
+    ["ex_unit", "refute_receive_timeout", Type.integer(100)],
+  ];
+
+  ERTS.applicationEnv.putAll(
+    entries.map(([app, key, value]) => [Type.atom(app), Type.atom(key), value]),
+  );
 }
 
 // Whether the init callback returned a config, by Common Test's rules: a proper list of any terms for
@@ -260,6 +359,34 @@ function linkRows(process) {
   );
 }
 
+// Returns the seed of the next check PropEr starts, as the three integers rand:seed/2 takes.
+function nextPropertySeed() {
+  const {checks, module, name} = propertySeed;
+  const hash = moduleProxy("erlang")["phash2/1"];
+
+  propertySeed.checks += 1;
+
+  return Type.tuple([
+    hash(Type.atom(module)),
+    hash(Type.atom(name)),
+    Type.integer(checks),
+  ]);
+}
+
+// Returns the atom of PROPERTY_TEST_ATOMS the binary refers to by its index in the atom table, as
+// <<131, 75, Index:24>>, or null for any other term.
+function tableAtom(binary) {
+  if (!Type.isBinary(binary)) {
+    return null;
+  }
+
+  const bytes = Bitstring.toBytes(binary);
+
+  return bytes.length === 5 && bytes[0] === 131 && bytes[1] === 75
+    ? PROPERTY_TEST_ATOMS[(bytes[2] << 16) | (bytes[3] << 8) | bytes[4]]
+    : null;
+}
+
 // Returns the monitors the process made, then the ones on it, as the BEAM's
 // {erl_monitor, type, direction, ref, other, name} tuples. The other is the PID on the monitor's other
 // side, or the monitored item when that isn't a process, like clock_service. The name is the one the
@@ -285,6 +412,47 @@ function monitorRows(process) {
       row(monitor, "target", monitor.owner.pid),
     ),
   ];
+}
+
+// Lets the property tests run with PropEr, on a page that has proper:quickcheck/1, which
+// ct_property_test:quickcheck/2 calls by a name known only at run time (see :called in
+// Hologram.Test.StdlibCase):
+// - ct_property_test:init_per_suite/1 looks for the tool and compiles the property modules in files, which
+//   the page has neither of. The runner has compiled the modules, so this one only names the tool.
+// - PropEr seeds its random numbers from the clock at the start of each check, unless the process has a seed.
+//   Here the seed comes from the suite, the case and the number of the check in the case, so that each run
+//   draws the same numbers, and the checks of different cases, or of one case, different ones. A property
+//   that reads the clock, like the ones of calendar_prop, can still get other values in each run, and so can
+//   the ones of ets_prop, which pick a key with erlang:unique_integer/0.
+// - ct_proper_ext draws atoms from the BEAM's atom table, by an index below the atom count that only the
+//   BEAM's external term format can look up. Here both answer from a fixed list. Only a page with
+//   ct_proper_ext gets these, so that other suites keep the real answers.
+function definePropertyTests() {
+  // A property module calls other functions of proper, so the module alone can be there without :called.
+  if ("quickcheck/1" in moduleProxy("proper")) {
+    replaceFunction("ct_property_test", "init_per_suite", 1, (config) =>
+      Type.cons(
+        Type.tuple([Type.atom("property_test_tool"), Type.atom("proper")]),
+        config,
+      ),
+    );
+
+    const restart = moduleProxy("proper_arith")["rand_restart/1"];
+
+    replaceFunction("proper_arith", "rand_restart", 1, (_clockSeed) =>
+      restart(nextPropertySeed()),
+    );
+  }
+
+  if (Interpreter.moduleJsName("ct_proper_ext") in globalThis) {
+    replaceSomeCalls("erlang", "system_info", 1, (item) =>
+      Interpreter.isStrictlyEqual(item, Type.atom("atom_count"))
+        ? Type.integer(PROPERTY_TEST_ATOMS.length)
+        : null,
+    );
+
+    replaceSomeCalls("erlang", "binary_to_term", 1, tableAtom);
+  }
 }
 
 // Replaces __protocol__/1 of the protocols with one that answers as if they weren't consolidated, since
@@ -322,7 +490,7 @@ function defineProtocolImpls() {
 
 // Replaces erlang:statistics/1, which the client doesn't have yet, with one that answers only for
 // runtime. pseudoknot_SUITE times itself with it and checks nothing about the time. The page's clock
-// stands for the CPU time, which the browser doesn't tell. To be removed once #2312 ports the function,
+// stands for the CPU time, which the browser doesn't tell. To be removed once #3337 ports the function,
 // since it would hide the real one from statistics_SUITE.
 function defineRuntimeStatistics() {
   let lastTime = 0;
@@ -353,6 +521,74 @@ function defineTimeZoneCommand() {
       ? Type.charlist("CET\n")
       : null,
   );
+}
+
+// Calls the function, and returns its result with all the text written to the standard output devices until
+// it settles. The text still goes to the console, with the line breaks handled as StandardDevices does, but
+// without the styles of ANSI codes, and with warnings as errors. The reports of crashed processes aren't
+// recorded, since the scheduler writes them to the console itself.
+async function recordOutput(fun) {
+  const {standardDevices} = ERTS;
+  let heldDevice = null;
+  let heldText = "";
+  let heldTimeout = null;
+  let output = "";
+
+  const print = (device, text) =>
+    device === "user" ? console.log("%s", text) : console.error("%s", text);
+
+  const flush = () => {
+    clearTimeout(heldTimeout);
+    heldTimeout = null;
+
+    if (heldText !== "") {
+      print(heldDevice, heldText);
+      heldText = "";
+    }
+  };
+
+  standardDevices.terminal = {
+    write(text, device) {
+      output += text;
+
+      if (heldDevice !== device) {
+        flush();
+        heldDevice = device;
+      }
+
+      const lines = (heldText + text).split("\n");
+      heldText = lines.pop();
+
+      if (lines.length > 0) {
+        print(device, lines.join("\n"));
+      }
+
+      // Shows an unfinished line also when the case never settles.
+      heldTimeout ??= setTimeout(flush, 0);
+    },
+  };
+
+  try {
+    const result = await fun();
+
+    return {output, result};
+  } finally {
+    flush();
+    standardDevices.terminal = null;
+  }
+}
+
+// Returns the text, without its start when it's too long, since what a case prints last is the closest to
+// its failure, like the smallest failing input PropEr finds.
+function cutOutput(text) {
+  if (text.length <= MAX_OUTPUT_LENGTH) {
+    return text;
+  }
+
+  // The cut can split a surrogate pair, which the runner couldn't decode.
+  const end = text.slice(-MAX_OUTPUT_LENGTH).toWellFormed();
+
+  return `[the first ${text.length - MAX_OUTPUT_LENGTH} characters are cut]\n${end}`;
 }
 
 // Gives the plain function an entry block, since pausable code enters a function it takes for a pausable
@@ -420,9 +656,10 @@ function defineTraceSessions() {
 // callRaw returns it. A step can also be {promise}, which the run waits for, with the value it resolves
 // to or the error it's rejected with as the outcome. What the generator returns is the result of the run.
 //
-// All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. With
-// pausable execution off there is no scheduler, so they run in the root process, where a step that has
-// to wait fails.
+// All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. A
+// step {end: reason} ends it with the reason, and the next steps run in a new one. With pausable
+// execution off there is no scheduler, so they run in the root process, where a step that has to wait
+// fails, and which no step can end.
 function runSteps(steps) {
   return ERTS.scheduler === null
     ? runStepsInRootProcess(steps)
@@ -467,7 +704,8 @@ async function runStepInRootProcess({promise, module, name, args}) {
 // outcome is then the process's own, and a new process goes on with the next step, as Common Test runs
 // end_per_testcase in a new process when the one of the case has died (but not when it was killed: the
 // page runs it then too). It fails such a case even when the process ended normally, as one that
-// hibernated does, so the same goes for a step here.
+// hibernated does, so the same goes for a step here. A step {end: reason} ends the process on purpose, and
+// its outcome is the process's own too.
 async function runStepsInProcess(steps) {
   // isOver tells whether the generator has returned or thrown. outcome is the one of the last step, or
   // of the whole run at the end.
@@ -517,7 +755,12 @@ function enterNextStep(stack, run) {
     return stack.pop();
   }
 
-  const {promise, module, name, args} = yielded;
+  const {end, promise, module, name, args} = yielded;
+
+  // The loop ends the process, since nothing catches the exit.
+  if (end !== undefined) {
+    throw new ProcessExit(end);
+  }
 
   // A function that catches errors is always pushed with a label. leaveStep doesn't read it.
   if (promise !== undefined) {
@@ -618,27 +861,33 @@ function moduleProxy(module) {
   );
 }
 
-// The tags of the {tag, reason} pairs an end callback can return to fail. Common Test takes only
-// {fail, _} from end_per_testcase, and all three from a scope's end callback.
-const CASE_FAILURE_TAGS = ["fail"];
-const SCOPE_FAILURE_TAGS = ["EXIT", "fail", "failed"];
+// The tags of the {tag, reason} pairs a step can return to fail. Common Test takes only {fail, _} from
+// end_per_testcase, and all three from a case and from a scope's end callback.
+const END_PER_TESTCASE_FAILURE_TAGS = ["fail"];
+const FAILURE_TAGS = ["EXIT", "fail", "failed"];
 
-// Calls the end callback when the suite has it. Returns its result as JSON when it raised, or
-// returned a pair with one of the tags or a value that isn't a term, and undefined otherwise.
+// Whether the step raised, or returned a pair with one of the tags or a value that isn't a term. Takes its
+// outcome and its result as JSON.
+function isFailure(outcome, json, failureTags) {
+  // Checked first, since isRecordTuple can throw on a value that isn't a term. Read from the JSON, since
+  // resultJson() gives a crash for a value JSON can't hold.
+  return (
+    !("ok" in JSON.parse(json)) ||
+    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2))
+  );
+}
+
+// Calls the end callback when the suite has it. Returns its result as JSON when it failed (see
+// isFailure()), and undefined otherwise.
 function* runEnd(callbacks, module, name, args, failureTags) {
   if (!callbacks.includes(`${name}/${args.length}`)) {
     return undefined;
   }
 
   const outcome = yield {module, name, args};
-  const result = encodeOutcome(outcome);
+  const json = resultJson(encodeOutcome(outcome));
 
-  // Checked first, since isRecordTuple can throw on a value that isn't a term.
-  const isFailure =
-    !("ok" in result) ||
-    failureTags.some((tag) => Type.isRecordTuple(outcome.returned, tag, 2));
-
-  return isFailure ? resultJson(result) : undefined;
+  return isFailure(outcome, json, failureTags) ? json : undefined;
 }
 
 // Calls the init callback, whose last arg is the config, when the suite has it. Returns the config
@@ -656,15 +905,23 @@ function* runInit(callbacks, module, name, args) {
     : {config: outcome.returned};
 }
 
-// The context ExUnit's runner starts a module's setup_all callbacks with.
-function* moduleContext(module) {
+// The context ExUnit's runner starts a module's setup_all callbacks with. The position is the one of the
+// parameter set the module runs with, from 1, or null when it isn't parameterized.
+function* moduleContext(module, position) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
   const config = yield* callOrThrow(module, "__ex_unit__", [
     Type.atom("config"),
   ]);
 
+  const parameters =
+    position === null
+      ? Type.map()
+      : Type.listToArray(Type.mapGet(config, Type.atom("parameterize")))[
+          position - 1
+        ];
+
   return Type.mapMerge(
-    Type.mapGet(testModule, Type.atom("tags")),
+    Type.mapMerge(Type.mapGet(testModule, Type.atom("tags")), parameters),
     Type.map([
       [Type.atom("async"), Type.mapGet(config, Type.atom("async?"))],
       [Type.atom("module"), Type.atom(module)],
@@ -727,7 +984,8 @@ function* withTmpDir(module, name, context) {
 }
 
 // The context ExUnit's runner starts a test's setup callbacks with, given the one of its module. One
-// thing ExUnit does is left out: capture_log has no effect.
+// thing ExUnit does is left out: capture_log has no effect, since it adds a log handler of its own,
+// which a test can't do on the client yet (#3219).
 function* testContext(module, name, context) {
   const testModule = yield* callOrThrow(module, "__ex_unit__", []);
   const config = yield* callOrThrow(module, "__ex_unit__", [
@@ -767,6 +1025,52 @@ function* testContext(module, name, context) {
   );
 }
 
+// Starts the processes of ExUnit that on_exit/2, start_supervised/2 and capture_io/2 need, and lets the
+// running process use the first two. They aren't linked to it, so that they outlive it. Returns its PID
+// for runOnExit(), or null with pausable execution off, where there are no processes, so these functions
+// fail.
+function* startExUnit() {
+  if (ERTS.scheduler === null) {
+    return null;
+  }
+
+  for (const name of ["Elixir.ExUnit.Server", "Elixir.ExUnit.CaptureServer"]) {
+    yield* callOrThrow("gen_server", "start", [
+      Type.tuple([Type.atom("local"), Type.atom(name)]),
+      Type.atom(name),
+      Type.atom("ok"),
+      Type.list(),
+    ]);
+  }
+
+  const pid = yield* callOrThrow("erlang", "self", []);
+  yield* callOrThrow("Elixir.ExUnit.OnExitHandler", "register", [pid]);
+
+  return pid;
+}
+
+// Ends the process of the test, waits until the processes it supervised have stopped and runs its on_exit
+// callbacks, latest first, as ExUnit does. Takes what startExUnit() returned. Returns the result as JSON
+// when one of them failed, and undefined otherwise. There is no time limit, since the runner has one.
+function* runOnExit(pid) {
+  if (pid === null) {
+    return undefined;
+  }
+
+  yield {end: Type.atom("shutdown")};
+
+  const outcome = yield {
+    module: "Elixir.ExUnit.OnExitHandler",
+    name: "run",
+    args: [pid, Type.atom("infinity")],
+  };
+
+  return "returned" in outcome &&
+    Interpreter.isStrictlyEqual(outcome.returned, Type.atom("ok"))
+    ? undefined
+    : resultJson(encodeOutcome(outcome));
+}
+
 // Runs the module's callbacks of the kind, setup_all or setup, with the context the generator function
 // gives. Returns the context to go on with, or the result as JSON when there is none.
 function* runSetup(module, kind, buildContext) {
@@ -786,39 +1090,53 @@ function* runSetup(module, kind, buildContext) {
   }
 }
 
-// Runs the setup_all callbacks of the ExUnit module, and opens its scope with the context they
-// returned. Without one the scope stays closed.
-function* openExUnitScope({configs}, module) {
-  const {context, result} = yield* runSetup(module, "setup_all", () =>
-    moduleContext(module),
-  );
+// Runs the setup_all callbacks of the ExUnit module, for the parameter set at the position if it has any,
+// and opens its scope with the context they returned. Without one the scope stays closed.
+//
+// The callbacks can call on_exit/2 and start_supervised/2, but what they give to on_exit/2 never runs, and
+// the processes they start are gone in the tests, since the state is cleared before each test.
+function* openExUnitScope(run, module, position) {
+  const {context, result} = yield* runSetup(module, "setup_all", function* () {
+    yield* startExUnit();
+    return yield* moduleContext(module, position);
+  });
 
   if (result === undefined) {
-    configs.push(context);
+    run.configs.push(context);
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    run.scopeEnv = copyEnv(ERTS.applicationEnv.data);
   }
 
   return JSON.stringify({init: result});
 }
 
 // Runs the test as ExUnit does, after the setup callbacks of its module and its describe block, which
-// share a process with it. Without a context from them the test doesn't run.
+// share a process with it. Without a context from them the test doesn't run. The on_exit callbacks run
+// either way, but with a failed setup their result isn't in the answer, as the setup's failure wins.
 //
 // The tables setup_all made are gone by now, since its process has ended and the state is cleared before
 // the setup callbacks. On the BEAM they live until the module's tests are done, so a test that needs one
 // fails here.
 function* runExUnitCase({configs}, module, name) {
+  // Stays null when ExUnit's processes don't start, which fails the setup.
+  let pid = null;
+
   const {context, result} = yield* runSetup(module, "setup", function* () {
+    pid = yield* startExUnit();
     yield* seedRandomNumbers(module, name);
     return yield* testContext(module, name, configs.at(-1));
   });
 
   if (result !== undefined) {
+    yield* runOnExit(pid);
     return JSON.stringify({init: result});
   }
 
   const outcome = yield {module, name, args: [context]};
+  const caseResult = resultJson(encodeOutcome(outcome));
+  const end = yield* runOnExit(pid);
 
-  return JSON.stringify({case: resultJson(encodeOutcome(outcome))});
+  return JSON.stringify({case: caseResult, end});
 }
 
 // Calls end_per_group with the config, or end_per_suite when the group is null.
@@ -828,7 +1146,7 @@ function* closeCommonTestScope(callbacks, module, group, config) {
       ? ["end_per_suite", [config]]
       : ["end_per_group", [Type.atom(group), config]];
 
-  const end = yield* runEnd(callbacks, module, name, args, SCOPE_FAILURE_TAGS);
+  const end = yield* runEnd(callbacks, module, name, args, FAILURE_TAGS);
 
   return JSON.stringify({end});
 }
@@ -852,7 +1170,8 @@ function* openCommonTestScope({callbacks, configs}, module, group) {
 
 // Runs the case as Common Test does, between init_per_testcase, which gets the config of the
 // innermost open scope, and end_per_testcase. The case and end_per_testcase get the config
-// init_per_testcase returned, and don't run without one.
+// init_per_testcase returned, and don't run without one. Returns the result of each step that has
+// something to tell, as JSON, and whether the runner may count the case as failed.
 function* runCommonTestCase({callbacks, configs}, module, name) {
   const nameAtom = Type.atom(name);
 
@@ -864,7 +1183,7 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
   );
 
   if (result !== undefined) {
-    return JSON.stringify({init: result});
+    return {init: result, hasFailed: true};
   }
 
   const outcome = yield {module, name, args: [config]};
@@ -875,27 +1194,41 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
     module,
     "end_per_testcase",
     [nameAtom, config],
-    CASE_FAILURE_TAGS,
+    END_PER_TESTCASE_FAILURE_TAGS,
   );
 
-  return JSON.stringify({case: caseResult, end});
+  return {
+    case: caseResult,
+    end,
+    hasFailed:
+      end !== undefined || isFailure(outcome, caseResult, FAILURE_TAGS),
+  };
 }
 
 // The functions below take the state of the suite's run:
 // - callbacks: the suite's callbacks as "name/arity". An ExUnit suite has none here.
 // - configs: the config each open scope gave, innermost last, after the one the suite starts with. A
-//   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, which
-//   gives a context, and there's nothing before it.
+//   scope is the suite itself or one of its groups. For an ExUnit suite a scope is a module, or a
+//   module with one of its parameter sets, which gives a context, and there's nothing before it.
 // - kind: "elixir" for an ExUnit suite, "otp" for a Common Test one.
 // - privDir: the path of the priv_dir in the config of a Common Test suite.
+// - scopeEnv: the application env that the setup_all callbacks of the open scope of an ExUnit suite left.
 //
 // They return a JSON object with a key for each step that has something to tell, with the step's
 // result as JSON in the format of Hologram.Test.BytecodeRunner:
 // - init: only when the init callback didn't return a config, or the setup callbacks no context.
 // - case: whenever the case ran.
-// - end: only when the end callback raised, or returned a failure or a value that isn't a term.
+// - end: only when the end callback raised, or returned a failure or a value that isn't a term. For an
+//   ExUnit test only when an on_exit callback failed, with the {kind, reason, stacktrace} tuple of the
+//   first one that did, or when running them raised.
 //
-// Each one clears the state the scope or the case before it left, once, before its first step.
+// For a case of a Common Test suite there is also output, which is plain text: what the case and the
+// callbacks around it printed, only when they printed something and one of them failed or skipped by a
+// throw or an exit, or when the init callback returned no config.
+//
+// Each one clears the state the scope or the case before it left, once, before its first step. For an
+// ExUnit suite the application env is put back too: before a scope is opened to the one the tests start
+// with, and before a case to the one the scope's setup_all callbacks left.
 
 // Calls the end callback of the innermost open scope and closes the scope. An ExUnit module has no end
 // callback.
@@ -911,7 +1244,7 @@ export async function closeScope(run, module, group) {
 }
 
 // Calls the init callback of the scope, or the setup_all callbacks of an ExUnit module, and opens the
-// scope.
+// scope. For a parameterized ExUnit module the group is the position of a parameter set, from 1.
 export async function openScope(run, module, group) {
   clearProcessState();
 
@@ -920,22 +1253,35 @@ export async function openScope(run, module, group) {
     await makeEmptyDirectory(run.privDir);
   }
 
-  return runSteps(
-    run.kind === "elixir"
-      ? openExUnitScope(run, module)
-      : openCommonTestScope(run, module, group),
-  );
+  if (run.kind === "elixir") {
+    resetExUnitEnv();
+    return runSteps(openExUnitScope(run, module, group));
+  }
+
+  return runSteps(openCommonTestScope(run, module, group));
 }
 
 // Runs the case with the callbacks around it.
 export async function runCase(run, module, name) {
   clearProcessState();
 
-  return runSteps(
-    run.kind === "elixir"
-      ? runExUnitCase(run, module, name)
-      : runCommonTestCase(run, module, name),
+  if (run.kind === "elixir") {
+    restoreScopeEnv(run.scopeEnv);
+    return runSteps(runExUnitCase(run, module, name));
+  }
+
+  Object.assign(propertySeed, {checks: 0, module, name});
+
+  const {output, result} = await recordOutput(() =>
+    runSteps(runCommonTestCase(run, module, name)),
   );
+
+  const {hasFailed, ...steps} = result;
+
+  return JSON.stringify({
+    ...steps,
+    output: hasFailed && output !== "" ? cutOutput(output) : undefined,
+  });
 }
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
@@ -1007,6 +1353,7 @@ export function start(
   defineFileCompiler();
   defineInternalState();
   defineMemoryInfo();
+  definePropertyTests();
   defineProtocolImpls();
   defineRuntimeStatistics();
   defineTimeZoneCommand();

@@ -5,7 +5,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
   import Hologram.Test.StdlibRunner
 
   alias Hologram.Test.Fixtures.Stdlib.ContextCases
+  alias Hologram.Test.Fixtures.Stdlib.ParameterizedCases
   alias Hologram.Test.Fixtures.Stdlib.RaisingContextCases
+  alias Hologram.Test.Fixtures.Stdlib.RaisingParameterizedCases
   alias Hologram.Test.Fixtures.Stdlib.SecondContextCases
   alias Hologram.Test.Fixtures.Stdlib.SkippedCases
   alias Hologram.Test.Fixtures.Stdlib.SkippedModule
@@ -514,6 +516,93 @@ defmodule Hologram.Test.StdlibRunnerTest do
              ]
     end
 
+    test "starts each scope of an ExUnit file with the env of Elixir's tests, and each test with its scope's",
+         %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/env_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               "test gets the env in setup_all": :passed,
+               "test gets the env setup_all left, and changes it": :passed,
+               "test gets the env back after a test that changed it": :passed,
+               "test doesn't get the env of the module before it": :passed
+             ]
+    end
+
+    test "runs the on_exit callbacks of an ExUnit file and ExUnit's servers", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/exit_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               "test registers callbacks": :passed,
+               "test ran them once the test had ended, latest first": :passed,
+               "test fails with a callback":
+                 {:failed, "** (ExUnit.AssertionError) \n\nmy message\n"},
+               "test ran the callback of the failed test": :passed,
+               "test has a setup that fails":
+                 {:failed, "setup failed: ** (ArgumentError) my message"},
+               "test ran the callback of the failed setup": :passed,
+               "test has a callback that raises":
+                 {:failed, "on_exit failed: ** (ArgumentError) my message"},
+               "test ran the other callbacks after the one that raised": :passed,
+               "test has a callback whose process is killed":
+                 {:failed, "on_exit failed: ** (exit) killed"},
+               "test fails and has a callback that raises":
+                 {:failed, "** (ArgumentError) test message"},
+               "test exits with a callback": {:failed, "** (exit) killed"},
+               "test ran the callback of the test that exited": :passed,
+               "test starts a supervised process": :passed,
+               "test stopped it before the callbacks ran": :passed,
+               "test captures what is printed to stderr": :passed
+             ]
+    end
+
+    test "runs a parameterized ExUnit module once per parameter set", %{tmp_dir: tmp_dir} do
+      results =
+        @fixtures_dir
+        |> Path.join("stdlib/parameterized_cases.exs")
+        |> StdlibSuite.compile_elixir!(Path.join(tmp_dir, "beams"))
+        |> run_built_suite(tmp_dir, [])
+
+      {case_results, raising_results} =
+        Enum.split_with(results, &(&1.module == ParameterizedCases))
+
+      first_set = [:"%{async: :parameter, level: :parameter, set: :first}"]
+      second_set = [:"%{async: :parameter, level: :parameter, set: :second}"]
+
+      assert [
+               {^first_set, "test gets the parameters in each callback", :passed},
+               {^first_set,
+                "test has the parameters win over the module's tags in setup_all only", :passed},
+               {^first_set, "test has what the runner adds win over the parameters", :passed},
+               {^first_set, "test has its own tags win over the parameters", :passed},
+               {^first_set, "test runs setup_all once per set", :passed},
+               {^first_set, "test fails with the second set", :passed},
+               {^second_set, "test gets the parameters in each callback", :passed},
+               {^second_set,
+                "test has the parameters win over the module's tags in setup_all only", :passed},
+               {^second_set, "test has what the runner adds win over the parameters", :passed},
+               {^second_set, "test has its own tags win over the parameters", :passed},
+               {^second_set, "test runs setup_all once per set", :passed},
+               {^second_set, "test fails with the second set",
+                {:failed, "** (ExUnit.AssertionError) \n\nAssertion with == failed" <> _rest}}
+             ] = Enum.map(case_results, &{&1.groups, to_string(&1.name), &1.status})
+
+      assert Enum.map(raising_results, &{&1.module, &1.groups, &1.name, &1.callback?, &1.status}) ==
+               [
+                 {RaisingParameterizedCases, [:"%{set: :first}"], :setup_all, true,
+                  {:failed, "** (ArgumentError) my message"}},
+                 {RaisingParameterizedCases, [:"%{set: :second}"],
+                  :"test runs with the second set", false, :passed}
+               ]
+    end
+
     test "runs an ExUnit file that implements protocols", %{tmp_dir: tmp_dir} do
       statuses =
         @fixtures_dir
@@ -677,6 +766,156 @@ defmodule Hologram.Test.StdlibRunnerTest do
                gets_time_zone: :passed,
                sleeps: :passed
              ]
+    end
+
+    test "runs property tests with PropEr, with the same numbers in each run", %{tmp_dir: tmp_dir} do
+      suite =
+        @fixtures_dir
+        |> Path.join("stdlib/property_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"), [:proper])
+
+      [first_run, second_run] =
+        for _run <- 1..2, do: run_suite(suite, tmp_dir, [])
+
+      assert [
+               gets_tool: :passed,
+               passes: :passed,
+               fails: {:failed, "returned {:fail, false}\n\nThe case printed:\n\n" <> printed},
+               draws_atoms: :passed,
+               draws_numbers: {:failed, "returned {:fail, " <> numbers},
+               draws_other_numbers: {:failed, "returned {:fail, " <> other_numbers},
+               decodes_other_terms: :passed
+             ] = first_run
+
+      assert second_run == first_run
+      assert printed =~ "Shrinking"
+
+      # Each of the two checks in each of the two cases has other numbers. The text of a case ends with
+      # the brace of its {:fail, _} tuple.
+      drawn =
+        Enum.flat_map([numbers, other_numbers], fn text ->
+          {checks, _bindings} =
+            text
+            |> String.replace_suffix("}", "")
+            |> Code.eval_string()
+
+          Tuple.to_list(checks)
+        end)
+
+      assert [5, 5, 5, 5] = Enum.map(drawn, &length/1)
+      assert Enum.uniq(drawn) == drawn
+    end
+
+    test "adds what a case printed to its failure", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/output_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert [
+               passes: :passed,
+               fails:
+                 {:failed,
+                  "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\nno line end, żółć 😀"},
+               fails_after_passes:
+                 {:failed, "** (exit) :my_reason\n\nThe case printed:\n\nsecond"},
+               fails_without_output: {:failed, "** (ErlangError) Erlang error: :my_error"},
+               returns_failure:
+                 {:failed, "returned {:fail, :my_reason}\n\nThe case printed:\n\ninit\ncase\nend"},
+               skips: {:skipped, :my_reason},
+               fails_in_init:
+                 {:failed,
+                  "init_per_testcase failed: ** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\ninit"},
+               fails_in_end:
+                 {:failed,
+                  "end_per_testcase returned {:fail, :my_reason}\n\nThe case printed:\n\ncase\nend"},
+               prints_from_other_process:
+                 {:failed,
+                  "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\nother"},
+               prints_long_text: {:failed, long_message},
+               prints_lines:
+                 {:failed,
+                  "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\na\nbc\n\nde\nf"},
+               prints_line_break: {:failed, "** (ErlangError) Erlang error: :my_error"},
+               waits_in_line:
+                 {:failed, "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\nab"}
+             ] = statuses
+
+      # Half of the emoji the cut falls in is left, which shows as the replacement character.
+      assert long_message ==
+               "** (ErlangError) Erlang error: :my_error\n\nThe case printed:\n\n" <>
+                 "[the first 10001 characters are cut]\n\uFFFD" <>
+                 String.duplicate("😀", 4_999) <> "a"
+    end
+
+    test "prints what a case prints to the console too", %{tmp_dir: tmp_dir} do
+      suite =
+        @fixtures_dir
+        |> Path.join("stdlib/output_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+
+      on_exit(fn -> StdlibSuite.unload(suite) end)
+
+      page = StdlibPage.build!(suite, tmp_dir)
+
+      # Gives the calls of the console in place of the text the page recorded.
+      tmp_dir
+      |> Path.join(page)
+      |> File.write!(
+        """
+        <script>
+        let calls = [];
+
+        // Leaves out the scheduler's reports of these cases' crashes, which have no format string.
+        const record = (name) => (...args) => args[0] === "%s" && calls.push([name, args[1]]);
+
+        console.log = record("log");
+        console.error = record("error");
+
+        const original = globalThis.runCase;
+
+        globalThis.runCase = async (module, name) => {
+          calls = [];
+          const answer = JSON.parse(await original(module, name));
+          return JSON.stringify({...answer, output: JSON.stringify(calls)});
+        };
+        </script>
+        """,
+        [:append]
+      )
+
+      cases = Enum.filter(suite.cases, &(&1.name in [:prints_lines, :waits_in_line]))
+
+      calls =
+        for %{status: {:failed, message}} <- run(%{suite | cases: cases}, page, tmp_dir) do
+          [_error, json] = String.split(message, "The case printed:\n\n")
+          Jason.decode!(json)
+        end
+
+      assert calls == [
+               [
+                 ["log", "a"],
+                 ["log", "bc\n"],
+                 ["log", "d"],
+                 ["error", "e"],
+                 ["log", "f"]
+               ],
+               [["log", "a"], ["log", "b"]]
+             ]
+    end
+
+    test "keeps the atom table's functions on a page without ct_proper_ext", %{tmp_dir: tmp_dir} do
+      # With PropEr on the page and without it.
+      for called <- [[], [:proper]] do
+        statuses =
+          @fixtures_dir
+          |> Path.join("stdlib/atom_table_SUITE.erl")
+          |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"), called)
+          |> run_suite(tmp_dir, [])
+
+        assert statuses == [counts_atoms: :passed, doesnt_decode_index: :passed]
+      end
     end
 
     test "runs an ExUnit file whose tests and callbacks wait for messages", %{tmp_dir: tmp_dir} do

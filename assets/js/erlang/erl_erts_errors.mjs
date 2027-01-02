@@ -253,8 +253,8 @@ const Erlang_Erl_Erts_Errors = {
   // End _format_counters_error/4
   // Deps: [:atomics._get_array/2, :erl_erts_errors._must_be_int/3, :erl_erts_errors._must_be_list/2]
 
-  // Mirrors OTP's private format_erlang_error/3. Clauses for functions whose
-  // client ports don't raise with an erl_erts_errors error_info frame are
+  // Mirrors OTP's private format_erlang_error/3. Clauses for functions that
+  // don't raise with an erl_erts_errors error_info frame on the client are
   // omitted - they fall through to the empty fragment list, like OTP's
   // catch-all clause, so their reasons derive the plain "argument error"
   // text. The ones that only some pages have can bring their own clause (see
@@ -900,6 +900,18 @@ const Erlang_Erl_Erts_Errors = {
         ];
       }
 
+      case "garbage_collect": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        const pidError = mustBePidOfOwnNode(args[0]);
+
+        return args.length === 2 && isCause("bad_option")
+          ? [pidError, "bad_option"]
+          : [pidError];
+      }
+
       case "get_cookie":
         return args?.length === 1 ? [mustBeAtom(args[0])] : [];
 
@@ -1331,6 +1343,9 @@ const Erlang_Erl_Erts_Errors = {
         return ["not_integer"];
       }
 
+      case "processes_next":
+        return args?.length === 1 ? ["invalid processes iterator"] : [];
+
       case "process_flag": {
         if (args?.length === 2) {
           return isCause("badopt")
@@ -1407,6 +1422,7 @@ const Erlang_Erl_Erts_Errors = {
           : [];
 
       case "send":
+      case "send_nosuspend":
         if (args?.length !== 2 && args?.length !== 3) {
           return [];
         }
@@ -1599,6 +1615,9 @@ const Erlang_Erl_Erts_Errors = {
       case "system_info":
         return ["invalid system info item"];
 
+      case "system_monitor":
+        return args?.length === 1 ? ["invalid system monitor item"] : [];
+
       case "unique_integer": {
         if (args?.length !== 1) {
           return [];
@@ -1670,6 +1689,20 @@ const Erlang_Erl_Erts_Errors = {
         }
 
         return [checkMd5Context(args[0]), mustBeIodata(args[1])];
+      }
+
+      case "memory": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
+        if (Type.isProperList(args[0])) {
+          return ["bad_option"];
+        }
+
+        return Type.isAtom(args[0])
+          ? ["invalid memory type option"]
+          : ["not an atom or a list of atoms"];
       }
 
       case "external_size":

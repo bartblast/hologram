@@ -9660,15 +9660,15 @@ defmodule Hologram.CompilerTest do
              )
     end
 
-    test "its bundle holds the class's file only, with no second copy of the runtime's classes" do
+    test "its bundle holds the class's files only, with no second copy of the runtime's classes" do
       opts = bundling_opts("build_file_system_js_1_bundle")
 
       sources =
         @js_dir
         |> build_file_system_js()
-        |> script_bundle_sources("/file_system.mjs", opts)
+        |> script_bundle_sources("/js/file_", opts)
 
-      assert sources == ["file_system.mjs"]
+      assert sources == ["file_locks.mjs", "file_system.mjs"]
     end
   end
 
@@ -10423,7 +10423,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, logLevel: \"warning\", maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -10448,7 +10448,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: false};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, logLevel: \"warning\", maxBatchSize: 8000000, stacktraces: false};"
              )
     end
 
@@ -10757,7 +10757,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: true};"
+               "globalThis.Hologram.config = {errorOverlay: false, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, logLevel: \"warning\", maxBatchSize: 8000000, stacktraces: true};"
              )
     end
 
@@ -12350,10 +12350,12 @@ defmodule Hologram.CompilerTest do
   describe "client_config/0" do
     setup do
       hologram_env = System.get_env("HOLOGRAM_ENV")
+      log_level = Application.fetch_env!(:logger, :level)
 
       on_exit(fn ->
         Application.delete_env(:hologram, :client_error_overlay)
         Application.delete_env(:hologram, :client_stacktraces)
+        Application.put_env(:logger, :level, log_level)
 
         if hologram_env,
           do: System.put_env("HOLOGRAM_ENV", hologram_env),
@@ -12361,13 +12363,14 @@ defmodule Hologram.CompilerTest do
       end)
     end
 
-    test "names the error overlay, inspect limit, live reload, write batch limit and client stack traces settings" do
+    test "names the error overlay, inspect limit, live reload, log level, write batch limit and client stack traces settings" do
       Application.put_env(:hologram, :client_error_overlay, true)
       Application.put_env(:hologram, :client_stacktraces, false)
+      Application.put_env(:logger, :level, :info)
       System.put_env("HOLOGRAM_ENV", "test")
 
       assert client_config() ==
-               "{errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, maxBatchSize: 8000000, stacktraces: false}"
+               "{errorOverlay: true, inspectLimit: #{%Inspect.Opts{}.limit}, liveReload: true, logLevel: \"info\", maxBatchSize: 8000000, stacktraces: false}"
     end
 
     test "moves with the error overlay setting" do
@@ -12384,6 +12387,34 @@ defmodule Hologram.CompilerTest do
       put_app_env(:sync, max_write_batch_size: 1_000_000)
 
       assert client_config() =~ "maxBatchSize: 1000000"
+    end
+
+    test "carries the level of each name that logger has" do
+      for level <- [:all, :none | Logger.levels()] do
+        Application.put_env(:logger, :level, level)
+
+        assert client_config() =~ ~s/logLevel: "#{level}"/
+      end
+    end
+
+    test "gives the warn log level as warning" do
+      Application.put_env(:logger, :level, :warn)
+
+      assert client_config() =~ ~s/logLevel: "warning"/
+    end
+
+    test "gives the debug log level when the app set none" do
+      Application.delete_env(:logger, :level)
+
+      assert client_config() =~ ~s/logLevel: "debug"/
+    end
+
+    test "raises for a log level that logger doesn't have" do
+      Application.put_env(:logger, :level, :verbose)
+
+      assert_raise ArgumentError,
+                   "config :logger, level: expects a level of Logger, :all or :none, got: :verbose",
+                   fn -> client_config() end
     end
 
     test "turns live reload off outside dev and test" do

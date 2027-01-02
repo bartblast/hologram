@@ -12,8 +12,8 @@ defmodule HologramFeatureTests.ProcessesPage do
 
   js_import from: "./javascript_interop/helpers.mjs", as: :helpers
 
-  # The spawned processes leave their results here, and a later action reads them. A process of its own
-  # owns the table, since each action is a process and the tables it makes go when it ends.
+  # The spawned processes leave their results here, and a later action reads them. The page's process
+  # owns the table, so it stays after the action that makes it.
   @table :processes_page_results
 
   route "/processes"
@@ -46,6 +46,7 @@ defmodule HologramFeatureTests.ProcessesPage do
       <button $click="exit_action_with_struct"> End action with struct </button>
       <button $click="exit_process_with_struct"> End process with struct </button>
       <button $click="kill_awaiting_process"> Kill awaiting process </button>
+      <button $click="list_processes"> List processes </button>
       <button $click="list_tables"> List tables </button>
       <button $click="monitor_in_action"> Monitor in action </button>
       <button $click="monitor_process"> Monitor process </button>
@@ -110,13 +111,19 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   def action(:catch_linked_crash, _params, component) do
-    Process.flag(:trap_exit, true)
+    # The flag would stay on for the page's later actions.
+    previous_flag = Process.flag(:trap_exit, true)
     pid = spawn_link(fn -> raise "my linked crash" end)
 
-    receive do
-      {:EXIT, ^pid, {%RuntimeError{message: message}, stacktrace}} ->
-        put_state(component, :result, {:trapped, message, is_list(stacktrace)})
-    end
+    result =
+      receive do
+        {:EXIT, ^pid, {%RuntimeError{message: message}, stacktrace}} ->
+          {:trapped, message, is_list(stacktrace)}
+      end
+
+    Process.flag(:trap_exit, previous_flag)
+
+    put_state(component, :result, result)
   end
 
   def action(:click_button_in_process, _params, component) do
@@ -142,9 +149,9 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   def action(:crash_gen_server, _params, component) do
-    {:ok, pid} = GenServer.start(CrashServerFixture, %ThrowingStruct{value: 1})
+    {:ok, pid} = GenServer.start(CrashServerFixture, :my_state)
     ref = Process.monitor(pid)
-    GenServer.cast(pid, :crash)
+    GenServer.cast(pid, {:crash, %ThrowingStruct{value: 1}})
 
     receive do
       {:DOWN, ^ref, :process, ^pid, {reason, _stacktrace}} ->
@@ -234,6 +241,28 @@ defmodule HologramFeatureTests.ProcessesPage do
       end
 
     put_state(component, :result, {reason, later_sum, late_message, Process.alive?(pid)})
+  end
+
+  def action(:list_processes, _params, component) do
+    {pid, ref} = spawn_monitor(fn -> Process.sleep(:infinity) end)
+
+    pids = Process.list()
+    same_count? = length(pids) == :erlang.system_info(:process_count)
+
+    Process.exit(pid, :kill)
+
+    receive do
+      {:DOWN, ^ref, :process, ^pid, :killed} -> :ok
+    end
+
+    result = %{
+      has_self?: self() in pids,
+      has_spawned?: pid in pids,
+      same_count?: same_count?,
+      has_killed?: pid in Process.list()
+    }
+
+    put_state(component, :result, result)
   end
 
   def action(:list_tables, _params, component) do
@@ -503,13 +532,6 @@ defmodule HologramFeatureTests.ProcessesPage do
     end
   end
 
-  defp own_table(creator) do
-    :ets.new(@table, [:named_table, :public])
-    send(creator, :table_created)
-
-    Process.sleep(:infinity)
-  end
-
   defp puts_to_own_device do
     owner = self()
     device = spawn(fn -> serve_output(owner) end)
@@ -523,13 +545,7 @@ defmodule HologramFeatureTests.ProcessesPage do
   end
 
   defp run_in_process(fun) do
-    creator = self()
-    spawn(fn -> own_table(creator) end)
-
-    receive do
-      :table_created -> :ok
-    end
-
+    :ets.new(@table, [:named_table, :public])
     spawn(fn -> :ets.insert(@table, {:result, fun.()}) end)
   end
 
