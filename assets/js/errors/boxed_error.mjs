@@ -135,8 +135,8 @@ export default class HologramBoxedError extends Error {
     );
   }
 
-  // The type and the text (JS strings) of an error with the reason in their raw form, for code that
-  // failed to work them out. It passes {error} with what was thrown, and the text names that failure.
+  // The exception struct of an error with the reason, and its type and text (JS strings), in their raw
+  // form, for code that failed to work them out. It passes {error} with what was thrown, and the text names that failure.
   // Only a ProcessExit is thrown on.
   static rawParts(reason, boxedStacktrace, failure) {
     const fault = $.#messageFaultText(failure);
@@ -144,6 +144,7 @@ export default class HologramBoxedError extends Error {
     const struct = $.rawStruct(reason, boxedStacktrace, derivation);
 
     return {
+      struct,
       text: $.#textWithFault(
         $.#ownMessage(struct) ?? $.#inspectedText(struct, derivation),
         fault,
@@ -278,12 +279,12 @@ export default class HologramBoxedError extends Error {
   // the app's code does. When inspecting fails, the text has the structs as maps, or doesn't show the
   // value at all, and names the failure (see #inspectedText()). Code that failed to give the value a
   // better text passes {error} with what was thrown, and the text names that failure instead. Only a
-  // ProcessExit is thrown on.
-  static safeInspect(value, failure = null) {
+  // ProcessExit is thrown on. The options are the ones of Kernel.inspect/2.
+  static safeInspect(value, failure = null, opts = undefined) {
     const fault = failure === null ? null : $.#messageFaultText(failure);
 
     return $.#textWithFault(
-      $.#inspectedText(value, {catchesExit: false, fault}),
+      $.#inspectedText(value, {catchesExit: false, fault}, null, opts),
       fault,
     );
   }
@@ -771,13 +772,13 @@ export default class HologramBoxedError extends Error {
   // only a ProcessExit is thrown on, unless the derivation catches it. rawParts() and safeInspect(),
   // which have no error, give an object with the two fields read here. The derivation is null for the
   // stubs of the error bundle, which throw on what the functions they stand for do (see leavesStub()).
-  static #inspectedText(value, derivation, fault = null) {
+  static #inspectedText(value, derivation, fault = null, opts = undefined) {
     if ($.#derivationDepth > MAX_INSPECTING_DERIVATIONS) {
-      return $.#textWithoutStructs(value);
+      return $.#textWithoutStructs(value, opts);
     }
 
     try {
-      return Interpreter.inspect(value);
+      return Interpreter.inspect(value, opts);
     } catch (error) {
       const isThrownOn =
         derivation === null
@@ -787,7 +788,7 @@ export default class HologramBoxedError extends Error {
       if (isThrownOn) throw error;
 
       return $.#textWithFault(
-        $.#textWithoutStructs(value),
+        $.#textWithoutStructs(value, opts),
         fault ?? derivation?.fault ?? $.#faultText(error, $.#runningDerivation),
       );
     }
@@ -863,17 +864,27 @@ export default class HologramBoxedError extends Error {
     return text.includes(suffix) ? text : `${text} ${suffix}`;
   }
 
-  // The value printed without the app's code, with structs as maps. With a custom default inspect_fun
-  // the value isn't shown, as that could give away data that the function hides.
-  static #textWithoutStructs(value) {
-    if (Inspector.hasCustomDefaultFun()) {
-      return UNINSPECTABLE_TEXT;
-    }
+  // The value printed without the app's code, with structs as maps. With a custom inspect_fun, the
+  // default one or the one in the options, the value isn't shown, as that could give away data that the
+  // function hides. Nor is it when the options can't be used.
+  static #textWithoutStructs(value, opts = undefined) {
+    const isInspectFun = (item) =>
+      Type.isTupleOfSize(item, 2) &&
+      Type.atomText(Type.tupleGet(item, 0)) === "inspect_fun";
 
     try {
+      const items = opts === undefined ? [] : Type.listToArray(opts);
+
+      if (Inspector.hasCustomDefaultFun() || items.some(isInspectFun)) {
+        return UNINSPECTABLE_TEXT;
+      }
+
       return Interpreter.inspect(
         value,
-        Type.keywordList([[Type.atom("structs"), Type.boolean(false)]]),
+        Type.list([
+          ...items,
+          Type.tuple([Type.atom("structs"), Type.boolean(false)]),
+        ]),
       );
     } catch {
       return UNINSPECTABLE_TEXT;

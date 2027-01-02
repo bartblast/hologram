@@ -67,6 +67,22 @@ defmodule Hologram.Test.OtpModules do
   end
 
   @doc """
+  Returns the read BEAM file of `Logger.Utils`, given as a binary, without `translator/2`. It's what a
+  page has that can't change a log handler or add a translator (see `Hologram.Compiler.FixedOptions`).
+  """
+  @spec without_translator(binary) :: BeamFile.t()
+  def without_translator(logger_utils_binary) do
+    beam_file = BeamFile.read(logger_utils_binary)
+    translator = {:translator, 2}
+
+    %{
+      beam_file
+      | exports: MapSet.delete(beam_file.exports, translator),
+        functions: Enum.reject(beam_file.functions, &({&1.name, &1.arity} == translator))
+    }
+  end
+
+  @doc """
   Writes the BEAM file of each module to the given dir and puts the dir on the code path until the test
   ends, so that the call graph finds the modules. Takes each module with its Erlang source.
   """

@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
 
   import ExUnit.CaptureLog
   import Hologram.Test.BytecodeRunner
+  import Hologram.Test.OtpModules, only: [without_translator: 1]
 
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -45,6 +46,19 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     :unicode
   ]
 
+  # What Logger's translator adds to them.
+  @translator_modules [
+    Access,
+    Application,
+    ArithmeticError,
+    Code.Identifier,
+    Exception,
+    Keyword,
+    Logger.Translator,
+    Macro,
+    String
+  ]
+
   # Defines bytecode_runner_js:exit_from_root/2, which sends a process an exit signal from the page's
   # root process, like erlang:exit/2 does in the code of a page.
   @exit_from_root_js """
@@ -75,15 +89,26 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     js_results
   end
 
-  # The :otp_modules option adds modules to the ones that run compiled.
+  # The :otp_modules option adds modules to the ones that run compiled. With `translator?: true` they
+  # have Logger's translator, like on a page that can change a log handler.
   defp run_js_with_otp(binary, calls, tmp_dir, opts \\ []) do
-    {more_modules, opts} = Keyword.pop(opts, :otp_modules, [])
-    otp_modules = more_modules ++ @otp_modules
+    {own_opts, run_opts} = Keyword.split(opts, [:otp_modules, :setup_js, :translator?])
+    more_modules = Keyword.get(own_opts, :otp_modules, [])
+    setup_js = Keyword.get(own_opts, :setup_js, "")
+    translator? = Keyword.get(own_opts, :translator?, false)
+
+    otp_modules =
+      if translator?,
+        do: Enum.uniq(more_modules ++ @translator_modules ++ @otp_modules),
+        else: more_modules ++ @otp_modules
 
     other_modules =
       for module <- otp_modules do
         {^module, binary, _file} = :code.get_object_code(module)
-        binary
+
+        if module == Logger.Utils and not translator?,
+          do: without_translator(binary),
+          else: binary
       end
 
     ported =
@@ -91,8 +116,6 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
           {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir) do
         {module, name, arity}
       end
-
-    {setup_js, run_opts} = Keyword.pop(opts, :setup_js, "")
 
     run_js(
       binary,
@@ -1411,6 +1434,56 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       assert stop_report ==
                "[error] GenServer :otp_servers_test_crash terminating\n** (stop) :my_reason\n" <>
                  "Last message: {:\"$gen_cast\", :stop}\nState: :my_state"
+
+      # The default handler prints an event that is translated the same.
+      assert run_js_with_console(binary, calls, tmp_dir, translator?: true) == {results, printed}
+    end
+
+    test "a crashing server prints the text that a filter of the default handler gives its report",
+         %{
+           tmp_dir: tmp_dir
+         } do
+      source = ~S"""
+      -module(otp_servers_test_filtered_crash).
+      -behaviour(gen_server).
+      -export([f/1, hide/2, printed/0, init/1, handle_call/3, handle_cast/2, own_text/1]).
+      printed() -> bytecode_runner_js:printed().
+      f(Change) ->
+        Filter = {fun otp_servers_test_filtered_crash:hide/2, Change},
+        ok = logger:add_handler_filter(default, my_filter, Filter),
+        {ok, Pid} = gen_server:start(otp_servers_test_filtered_crash, my_secret, []),
+        Ref = monitor(process, Pid),
+        gen_server:cast(Pid, stop),
+        receive {'DOWN', Ref, process, Pid, Reason} -> Reason end.
+      hide(#{msg := {report, #{elixir_translation := Text} = Report}} = Event, text) ->
+        NewText = binary:replace(unicode:characters_to_binary(Text), <<"my_secret">>, <<"hidden">>),
+        Event#{msg := {report, Report#{elixir_translation := NewText}}};
+      hide(#{meta := Meta} = Event, callback) ->
+        Event#{meta := Meta#{report_cb := fun otp_servers_test_filtered_crash:own_text/1}}.
+      own_text(#{label := Label}) -> {"my text for ~p", [Label]}.
+      init(State) -> {ok, State}.
+      handle_call(_Request, _From, State) -> {reply, ok, State}.
+      handle_cast(stop, State) -> {stop, my_reason, State}.
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: [:text], f: [:callback]], tmp_dir,
+          otp_modules: [:hologram_kernel, :queue],
+          translator?: true
+        )
+
+      assert results == [ok: :my_reason, ok: :my_reason]
+      assert [error: changed_text, error: own_text] = printed
+
+      assert changed_text =~
+               ~r/^\[error\] GenServer #PID<[0-9.]+> terminating\n\*\* \(stop\) :my_reason/
+
+      assert changed_text =~ "State: :hidden"
+      refute changed_text =~ "my_secret"
+
+      assert own_text == "[error] my text for {:gen_server, :terminate}"
     end
 
     # The report runs Elixir's own Exception.format_exit/1 here.
@@ -1485,6 +1558,12 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
                    "Queue: [cast: :crash]\nPostponed: []\nState: {:my_state, :my_data}\n" <>
                    "Callback mode: :state_functions, state_enter: false"
              ]
+
+      # The default handler prints an event that is translated the same.
+      assert run_js_with_console(binary, [f: []], tmp_dir,
+               otp_modules: [:erts_internal, :gen_statem],
+               translator?: true
+             ) == {results, printed}
     end
   end
 
@@ -1525,6 +1604,12 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
                    "    :erlang.+(:my_state, 1)\n" <>
                    "Last message: :crash\nState: :my_state"
              ]
+
+      # The default handler prints an event that is translated the same.
+      assert run_js_with_console(binary, [f: []], tmp_dir,
+               otp_modules: [:gen_event],
+               translator?: true
+             ) == {results, printed}
     end
   end
 

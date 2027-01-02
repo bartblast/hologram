@@ -67,6 +67,32 @@ defmodule Hologram.Compiler.FixedOptions do
       modules: [],
       options: []
     },
+    # Logger's translator turns the reports of OTP into the ones an app's handlers get on the server. The
+    # client's filter gives the default handler its texts without it, so only a page that can add a
+    # handler, change a handler's config or add a translator needs it, 29 KB gzipped. So does one that
+    # sets the logger's own list of filters, like by removing a translator, since a filter after the
+    # translator gets its reports. Another change to the config of the logger itself or of its proxy, like setting
+    # the level, doesn't need it, unless it takes a map that isn't known when compiling.
+    log_translator: %{
+      gated: [
+        {{:hologram_logger, :translate_with_logger, 2}, {Logger.Utils, :translator, 2}}
+      ],
+      guarded: %{
+        {Logger, :add_translator, 1} => :heavy,
+        {:logger, :set_primary_config, 1} => {0, :no_filters},
+        {:logger, :set_primary_config, 2} => {0, :no_filters},
+        {:logger, :update_primary_config, 1} => {0, :no_filters},
+        {:logger_server, :add_filter, 2} => {0, :no_handler},
+        {:logger_server, :add_handler, 3} => :heavy,
+        {:logger_server, :set_config, 2} => {0, :no_handler},
+        {:logger_server, :set_config, 3} => {0, :no_handler},
+        {:logger_server, :update_config, 2} => {0, :no_handler},
+        {:logger_server, :update_config, 3} => {0, :no_handler}
+      },
+      forwarders: [],
+      modules: [],
+      options: []
+    },
     # OTP's logger removes a handler or a filter that fails, which needs the logger's server and
     # gen_server, 37 KB gzipped on a page that logs. The handler and the filters every page starts with
     # never fail (see lib/hologram/logger.ex), and only the guarded functions, which the setters of
@@ -218,7 +244,9 @@ defmodule Hologram.Compiler.FixedOptions do
         {Inspect.Opts, :all},
         {IO, :inspect, 2},
         {IO, :inspect, 3},
-        {Kernel, :inspect, 2}
+        {Kernel, :inspect, 2},
+        # Passes on the options of Logger's env, which come from the code that set them.
+        {:hologram_logger, :inspect_report, 1}
       ],
       modules: [],
       options: [:syntax_colors]
@@ -329,6 +357,7 @@ defmodule Hologram.Compiler.FixedOptions do
 
   @type rule ::
           :default_formatter
+          | :log_translator
           | :logger_settings
           | :pretty_print
           | :qlc_query
@@ -549,6 +578,10 @@ defmodule Hologram.Compiler.FixedOptions do
     do: not List.improper?(value) and light_format?(value)
 
   defp light_value?(:light_format, _value), do: false
+
+  # A key of the logger's own config, or a map with some of them.
+  defp light_value?(:no_filters, value),
+    do: value != :filters and not (is_map(value) and is_map_key(value, :filters))
 
   # What logger_server sets the config of: the logger itself, its proxy or a handler.
   defp light_value?(:no_handler, value), do: value in [:primary, :proxy]

@@ -130,6 +130,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
                time_zone_database: Calendar.UTCOnlyTimeZoneDatabase
              ]
     end
+
+    # The JS side is the getAll() test "returns the default env of :logger" in
+    # test/javascript/erts/application_env_test.mjs, which has only the keys the code of Logger reads on
+    # the client.
+    test "default env of :logger" do
+      app_file = Application.app_dir(:logger, "ebin/logger.app")
+      {:ok, [{:application, :logger, spec}]} = :file.consult(app_file)
+      client_keys = [:translator_inspect_opts, :translators, :truncate, :utc_log]
+
+      client_env =
+        spec[:env]
+        |> Keyword.take(client_keys)
+        |> Enum.sort()
+
+      assert client_env == [
+               translator_inspect_opts: [],
+               translators: [{Logger.Translator, :translate}],
+               truncate: 8096,
+               utc_log: false
+             ]
+    end
   end
 
   describe "get_env/3" do

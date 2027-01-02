@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.LogTargetsTest do
   import Hologram.Compiler.Bytecode.LogTargets
 
   @add_handler {:logger, :add_handler, 3}
+  @add_translator {Logger, :add_translator, 1}
 
   defp function(name, arity, operands) do
     body = Enum.map(operands, &{:move, &1, {:x, 0}})
@@ -82,6 +83,68 @@ defmodule Hologram.Compiler.Bytecode.LogTargetsTest do
                  log_formatter: MyHandler,
                  log_formatter: :my_id
                ]
+             }
+    end
+
+    test "function that adds translators" do
+      functions = [
+        function(:run, 0, [
+          {:atom, :my_atom},
+          {:literal, {MyTranslator, :translate}},
+          {:literal,
+           [{MyOther, :my_fun}, %{my_key: {:my_nested, :my_fun}} | {:my_tail, :my_fun}]},
+          {:list, [{:literal, {MyTranslator, :translate}}]},
+          {:literal, {MyModule, :my_fun, 4}},
+          {:literal, {MyModule, 1}}
+        ])
+      ]
+
+      assert list(functions, %{{:run, 0} => MapSet.new([@add_translator])}) == %{
+               {:run, 0} => [
+                 {MyOther, :my_fun, 4},
+                 {MyTranslator, :translate, 4},
+                 {:my_nested, :my_fun, 4},
+                 {:my_tail, :my_fun, 4}
+               ]
+             }
+
+      assert list(functions, %{{:run, 0} => MapSet.new([{Logger, :remove_translator, 1}])}) == %{}
+    end
+
+    test "function with the translators key" do
+      functions = [
+        function(:run, 0, [
+          {:atom, :translators},
+          {:list, [{:literal, {MyTranslator, :translate}}]}
+        ]),
+        function(:"-run/0-fun-0-", 1, [{:literal, {MyOther, :my_fun}}]),
+        function(:config, 0, [{:literal, %{translators: [{MyTranslator, :translate}]}}]),
+        function(:other, 0, [{:literal, {MyOther, :translate}}])
+      ]
+
+      calls = Map.new(functions, &{{&1.name, &1.arity}, MapSet.new()})
+
+      assert list(functions, calls) == %{
+               {:config, 0} => [{MyTranslator, :translate, 4}],
+               {:run, 0} => [{MyOther, :my_fun, 4}, {MyTranslator, :translate, 4}]
+             }
+    end
+
+    test "function that adds translators from a fun erlc made" do
+      functions = [
+        function(:run, 0, [{:literal, [{MyTranslator, :translate}]}]),
+        function(:"-run/0-fun-0-", 1, [{:x, 0}]),
+        function(:other, 0, [{:literal, {MyOther, :translate}}])
+      ]
+
+      calls = %{
+        {:run, 0} => MapSet.new(),
+        {:"-run/0-fun-0-", 1} => MapSet.new([@add_translator]),
+        {:other, 0} => MapSet.new()
+      }
+
+      assert list(functions, calls) == %{
+               {:"-run/0-fun-0-", 1} => [{MyTranslator, :translate, 4}]
              }
     end
 

@@ -99,6 +99,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module89
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module9
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module90
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module91
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Protocol1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Struct1
   alias Hologram.Test.Fixtures.Component.Module36, as: ComponentModule36
@@ -1843,7 +1844,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(
                call_graph,
-               {:hologram_logger, :_format_terminate_reason, 2},
+               {:hologram_logger, :_terminate_reason, 1},
                {Exception, :format_exit, 1}
              )
     end
@@ -1893,6 +1894,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert has_edge?(call_graph, {Logger.Formatter, :new, 1}, {Logger.Formatter, :format, 2})
+    end
+
+    test "adds an edge from the filter that translates OTP's reports to the translator the client gives it",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {Logger.Utils, :translator, 2},
+               {:hologram_logger, :translate_message, 4}
+             )
     end
 
     test "adds an edge from Path.wildcard/2 to every function of the module it gives to :filelib",
@@ -2308,6 +2320,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert option_edges(call_graph) == [
                {option_by_name_vertex(:default_formatter), option_vertex(:default_formatter)},
+               {option_by_name_vertex(:log_translator), option_vertex(:log_translator)},
                {option_by_name_vertex(:logger_settings), option_vertex(:logger_settings)},
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
                {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
@@ -9223,6 +9236,56 @@ defmodule Hologram.Compiler.CallGraphTest do
             {:logger, :update_handler_config, 3}
           ] do
         assert {mfa, list_gated.([mfa])} == {mfa, gated_mfas}
+      end
+    end
+
+    test "includes Logger's translator only when the page can change a log handler, a translator or the filters",
+         %{ir_plt: ir_plt} do
+      translator_mfas = [{Logger.Translator, :translate, 4}, {Logger.Utils, :translator, 2}]
+
+      list_translator = fn mfa ->
+        result = otp_page_mfas([{:logger_backend, :log_allowed, 3}, mfa], ir_plt)
+        assert {:hologram_logger, :translate, 2} in result
+
+        Enum.filter(translator_mfas, &(&1 in result))
+      end
+
+      for mfa <- [
+            {:logger, :add_primary_filter, 2},
+            {:logger, :error, 1},
+            {:logger, :set_module_level, 2},
+            {:logger, :set_primary_config, 2},
+            {:logger, :update_primary_config, 1}
+          ] do
+        assert {mfa, list_translator.(mfa)} == {mfa, []}
+      end
+
+      for mfa <- [
+            {Logger, :remove_translator, 1},
+            {Module91, :my_filters_fun, 1},
+            {:logger, :add_handler, 3},
+            {:logger, :add_handler_filter, 3},
+            {:logger, :set_handler_config, 2},
+            {:logger, :set_handler_config, 3},
+            {:logger, :update_handler_config, 2},
+            {:logger, :update_handler_config, 3}
+          ] do
+        assert {mfa, list_translator.(mfa)} == {mfa, translator_mfas}
+      end
+    end
+
+    test "includes a translator the page adds to Logger", %{ir_plt: ir_plt} do
+      for function <- [:my_fun, :my_set_fun] do
+        mfas = [{:logger_backend, :log_allowed, 3}, {Module91, function, 0}]
+        result = otp_page_mfas(mfas, ir_plt)
+
+        for mfa <- [
+              {Logger.Translator, :translate, 4},
+              {Logger.Utils, :translator, 2},
+              {Module91, :my_translate, 4}
+            ] do
+          assert {function, mfa, mfa in result} == {function, mfa, true}
+        end
       end
     end
 

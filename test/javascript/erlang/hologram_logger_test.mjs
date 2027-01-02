@@ -88,14 +88,44 @@ describe("Erlang_Hologram_Logger", () => {
     });
   });
 
-  describe("format_terminate/2", () => {
-    const format = (report, primaryLevel = "debug") =>
-      Bitstring.toText(
-        Erlang_Hologram_Logger["format_terminate/2"](
+  describe("format_terminate/3", () => {
+    const formatParts = (
+      report,
+      primaryLevel = "debug",
+      inspectOpts = Type.keywordList(),
+    ) => {
+      const [text, crashReason] = Type.tupleToArray(
+        Erlang_Hologram_Logger["format_terminate/3"](
           report,
           atom(primaryLevel),
+          inspectOpts,
         ),
       );
+
+      return {crashReason, printed: Bitstring.toText(text)};
+    };
+
+    const format = (...args) => formatParts(...args).printed;
+
+    it("inspects with the given options only the values the server uses them for", () => {
+      const list = Type.list([int(1), int(2), int(3)]);
+
+      const report = terminateReport({
+        last_message: list,
+        name: tuple([atom("my_name"), list]),
+        process_label: list,
+        reason: atom("my_reason"),
+        state: list,
+      });
+
+      const opts = Type.keywordList([[atom("limit"), int(2)]]);
+
+      assert.equal(
+        format(report, "debug", opts),
+        "GenServer {:my_name, [1, 2, 3]} terminating\n** (stop) :my_reason\n" +
+          "Process Label: [1, 2, ...]\nLast message: [1, 2, ...]\nState: [1, 2, ...]",
+      );
+    });
 
     it("inspects a report with values that OTP never puts in it", () => {
       const report = terminateReport({
@@ -106,6 +136,157 @@ describe("Erlang_Hologram_Logger", () => {
 
       assert.isTrue(text.startsWith("%{"));
       assert.include(text, "client_info: {1, {:my_client}}");
+
+      assert.deepStrictEqual(
+        formatParts(report).crashReason,
+        tuple([
+          Type.errorStruct(
+            "ArithmeticError",
+            "bad argument in arithmetic expression",
+          ),
+          Type.list([frame]),
+        ]),
+      );
+    });
+
+    // The Elixir tests of the module compare the crash reasons with the ones Logger's translator gives.
+    describe("crash reason", () => {
+      const crashReason = (reason) =>
+        formatParts(terminateReport({reason})).crashReason;
+
+      const undefStruct = (reason) =>
+        Type.struct("UndefinedFunctionError", [
+          [atom("__exception__"), Type.boolean(true)],
+          [atom("arity"), int(0)],
+          [atom("function"), atom("__changeset__")],
+          [atom("message"), Type.nil()],
+          [atom("module"), atom("my_module")],
+          [atom("reason"), reason],
+        ]);
+
+      const missingFrame = tuple([
+        atom("my_module"),
+        atom("__changeset__"),
+        Type.list(),
+        Type.list(),
+      ]);
+
+      it("undefined function, without the hint that the text has", () => {
+        const reason = tuple([atom("undef"), Type.list([missingFrame])]);
+        const parts = formatParts(terminateReport({reason}));
+
+        assert.include(parts.printed, "A reflection function (__changeset__/0");
+
+        assert.deepStrictEqual(
+          parts.crashReason,
+          tuple([undefStruct(Type.nil()), Type.list([missingFrame])]),
+        );
+      });
+
+      it("undefined function with what is missing", () => {
+        const missing = atom("function not exported");
+
+        assert.deepStrictEqual(
+          crashReason(tuple([missing, Type.list([missingFrame])])),
+          tuple([undefStruct(missing), Type.list([missingFrame])]),
+        );
+      });
+
+      it("undefined function with what is missing, in a frame of a fun", () => {
+        const fun = Type.functionCapture("MyModule", "my_fun", 1, [], {});
+
+        const reason = tuple([
+          atom("module could not be loaded"),
+          Type.list([tuple([fun, int(1), Type.list()])]),
+        ]);
+
+        assert.deepStrictEqual(crashReason(reason), reason);
+      });
+
+      it("crash with stacktraces off", () => {
+        assert.deepStrictEqual(
+          crashReason(tuple([atom("badarith"), Type.list()])),
+          tuple([
+            Type.errorStruct(
+              "ArithmeticError",
+              "bad argument in arithmetic expression",
+            ),
+            Type.list(),
+          ]),
+        );
+      });
+
+      // It can't be told from a crash with stacktraces off.
+      it("stop reason that is a tuple with an empty list", () => {
+        const reason = tuple([atom("my_reason"), Type.list()]);
+
+        assert.deepStrictEqual(crashReason(reason), reason);
+      });
+
+      it("tuple with an empty list, with stacktraces on", () => {
+        const reason = tuple([atom("badarith"), Type.list()]);
+
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          const parts = formatParts(terminateReport({reason}));
+
+          assert.include(
+            parts.printed,
+            "terminating\n** (stop) {:badarith, []}\nLast message",
+          );
+
+          assert.deepStrictEqual(
+            parts.crashReason,
+            tuple([reason, Type.list()]),
+          );
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+        }
+      });
+
+      it("error whose exception can't be built", () => {
+        const normalize = sinon
+          .stub(globalThis.Elixir_Exception, "normalize/3")
+          .throws(new Error("my fault"));
+
+        try {
+          const term = tuple([atom("badmap"), int(1)]);
+
+          assert.deepStrictEqual(
+            crashReason(tuple([term, Type.list([frame])])),
+            tuple([
+              Type.struct("BadMapError", [
+                [atom("__exception__"), Type.boolean(true)],
+                [atom("term"), int(1)],
+              ]),
+              Type.list([frame]),
+            ]),
+          );
+        } finally {
+          normalize.restore();
+        }
+      });
+    });
+
+    it("inspects a report with values that OTP never puts in it with the given options", () => {
+      const report = terminateReport({
+        client_info: tuple([int(1), tuple([atom("my_client")])]),
+      });
+
+      const fun = Type.compiledFunction(
+        atom("my_module"),
+        "-my_fun/0-fun-0-",
+        2,
+        0,
+        12345,
+        [],
+        () => Type.bitstring("hidden"),
+      );
+
+      const opts = Type.keywordList([[atom("inspect_fun"), fun]]);
+
+      assert.equal(format(report, "debug", opts), "hidden");
     });
 
     describe("text", () => {
@@ -308,6 +489,29 @@ describe("Erlang_Hologram_Logger", () => {
           format(report),
           ":gen_event handler :my_handler installed in :my_manager terminating\n" +
             `${banner}\nLast message: :my_message\nState: 123`,
+        );
+      });
+
+      // A client has other PIDs than the server.
+      it("crash of a task, with its starter as a PID", () => {
+        const starter = Type.pid("client", [0, 11, 0], "client");
+
+        const report = keyedMap({
+          label: tuple([Type.alias("Task.Supervisor"), atom("terminating")]),
+          report: keyedMap({
+            name: atom("my_task"),
+            starter,
+            function: atom("my_fun"),
+            args: Type.list([int(1)]),
+            reason: tuple([atom("badarith"), Type.list()]),
+            process_label: atom("undefined"),
+          }),
+        });
+
+        assert.equal(
+          format(report),
+          `Task :my_task started from ${Interpreter.inspect(starter)} terminating\n${banner}\n` +
+            "Function: :my_fun\n    Args: [1]",
         );
       });
 

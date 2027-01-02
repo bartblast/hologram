@@ -291,6 +291,10 @@ defmodule Hologram.Compiler.CallGraph do
   # client fills with the functions of :hologram_logger (see assets/js/erts/ets_tables.mjs).
   # logger_server:do_internal_log/5 spawns logger:macro_log/4 with a list of args it puts together, or
   # macro_log/5 when it's given a format, which only logger_proxy does.
+  # Logger.Utils.translator/2 reads the translators from its config, where the client has a function of
+  # :hologram_logger in the place of Logger.Translator.translate/4, which that function calls for the
+  # reports it has no text for.
+  # The ones an app adds are found where it adds them (see Hologram.Compiler.Bytecode.LogTargets).
   # Logger.Formatter.new/1 returns the module in the value that goes in a handler's config, from where the
   # handler calls its format/2.
   @dynamic_dispatch_edges [
@@ -344,6 +348,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{Kernel, :"MACRO-sigil_r", 3}, {Regex, :__info__, 1}},
     {{Kernel, :"MACRO-update_in", 3}, {Access, :get_and_update, 3}},
     {{Logger.Formatter, :new, 1}, {Logger.Formatter, :format, 2}},
+    {{Logger.Utils, :translator, 2}, {:hologram_logger, :translate_message, 4}},
     {{NaiveDateTime, :beginning_of_day, 1}, {Calendar.ISO, :iso_days_to_beginning_of_day, 1}},
     {{NaiveDateTime, :end_of_day, 1}, {Calendar.ISO, :iso_days_to_end_of_day, 1}},
     {{NaiveDateTime, :from_iso_days, 3}, {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
@@ -521,7 +526,7 @@ defmodule Hologram.Compiler.CallGraph do
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
     ],
     server_reports: [
-      {{:hologram_logger, :_format_terminate_reason, 2}, {Exception, :format_exit, 1}}
+      {{:hologram_logger, :_terminate_reason, 1}, {Exception, :format_exit, 1}}
     ]
   ]
 
@@ -1064,9 +1069,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:global, :register_name, 3}, {:logger, :log, 3}},
     {{:global, :set_lock_on_nodes, 2}, {:global, :_for_client_node, 4}},
     {{:global, :set_lock_on_nodes, 2}, {:lists, :member, 2}},
-    {{:hologram_logger, :_format_terminate, 2}, {:hologram_logger, :_format_terminate_client, 2}},
-    {{:hologram_logger, :_format_terminate, 2}, {:hologram_logger, :_format_terminate_reason, 2}},
-    {{:hologram_logger, :format_terminate, 2}, {:hologram_logger, :_format_terminate, 2}},
+    {{:hologram_logger, :_format_terminate, 4}, {:hologram_logger, :_format_terminate_client, 2}},
+    {{:hologram_logger, :format_terminate, 3}, {:hologram_logger, :_format_terminate, 4}},
+    {{:hologram_logger, :format_terminate, 3}, {:hologram_logger, :_terminate_reason, 1}},
     {{:io, :_format_ansi_fragment, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
     {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
@@ -1938,7 +1943,8 @@ defmodule Hologram.Compiler.CallGraph do
   A function that can give the logger a handler or a formatter has an edge to the log handler or the log
   formatter vertex of each atom that can be its module (see `log_handler_vertex/1` and
   `log_formatter_vertex/1`). With pausable execution on, those vertices of the built module get the edges
-  to the functions the logger calls on it.
+  to the functions the logger calls on it. A function that can add a translator to Logger has an edge to
+  each function that can be it.
 
   A function that names an Elixir module by its alias atom has an edge to that module's vertex,
   except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a function listing the

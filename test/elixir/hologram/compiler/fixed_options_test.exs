@@ -61,11 +61,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     {:io_lib_format, :fwrite_bin, 2},
     {:io_lib_format, :fwrite_bin, 3},
     {:io_lib_format, :scan, 2},
-    {:io_lib_format, :unscan, 1},
-    {:logger_server, :add_filter, 2},
-    {:logger_server, :set_config, 3},
-    {:logger_server, :update_config, 2},
-    {:logger_server, :update_config, 3}
+    {:io_lib_format, :unscan, 1}
   ]
 
   # Each function guarded by its inspect options, with the index of the arg that has them.
@@ -265,7 +261,6 @@ defmodule Hologram.Compiler.FixedOptionsTest do
           case module do
             :erl_eval -> :qlc_query
             :erl_features -> :unknown_feature
-            :logger_server -> :logger_settings
             _io_module -> :pretty_print
           end
 
@@ -275,23 +270,76 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       end
     end
 
-    test "logger_server:add_handler/3, by two rules" do
+    test "logger_server:add_handler/3, by three rules" do
       mfa = {:logger_server, :add_handler, 3}
 
       assert fixed_call_signs(mfa, List.duplicate(:unknown, 3)) == [
                option: :default_formatter,
+               option: :log_translator,
                option: :logger_settings
              ]
     end
 
+    test "logger functions that change a handler, the logger or its proxy" do
+      for {_module, _function, arity} = mfa <- [
+            {:logger_server, :add_filter, 2},
+            {:logger_server, :set_config, 3},
+            {:logger_server, :update_config, 2},
+            {:logger_server, :update_config, 3}
+          ] do
+        heavy = [option: :log_translator, option: :logger_settings]
+        other_args = List.duplicate(:unknown, arity - 1)
+
+        for {owner, signs} <- [
+              {{:fixed, :primary}, [option: :logger_settings]},
+              {{:fixed, :proxy}, [option: :logger_settings]},
+              {{:fixed, :my_handler}, heavy},
+              {:unknown, heavy}
+            ] do
+          assert {mfa, owner, fixed_call_signs(mfa, [owner | other_args])} == {mfa, owner, signs}
+        end
+      end
+    end
+
     test "logger_server:set_config/2" do
       mfa = {:logger_server, :set_config, 2}
-      heavy = [option: :default_formatter, option: :logger_settings]
+
+      heavy = [
+        option: :default_formatter,
+        option: :log_translator,
+        option: :logger_settings
+      ]
 
       assert fixed_call_signs(mfa, [{:fixed, :primary}, :unknown]) == [option: :logger_settings]
       assert fixed_call_signs(mfa, [{:fixed, :proxy}, :unknown]) == [option: :logger_settings]
       assert fixed_call_signs(mfa, [{:fixed, :my_handler}, :unknown]) == heavy
       assert fixed_call_signs(mfa, [:unknown, :unknown]) == heavy
+    end
+
+    test "logger functions that change the logger's own config" do
+      heavy = [option: :log_translator]
+
+      for {mfa, other_args, lights, heavies} <- [
+            {{:logger, :set_primary_config, 2}, [:unknown], [:level, :metadata], [:filters]},
+            {{:logger, :set_primary_config, 1}, [], [%{level: :debug}], [%{filters: []}]},
+            {{:logger, :update_primary_config, 1}, [], [%{level: :debug}], [%{filters: []}]}
+          ] do
+        for light <- lights do
+          assert {mfa, fixed_call_signs(mfa, [{:fixed, light} | other_args])} == {mfa, []}
+        end
+
+        for arg <- [:unknown | Enum.map(heavies, &{:fixed, &1})] do
+          assert {mfa, fixed_call_signs(mfa, [arg | other_args])} == {mfa, heavy}
+        end
+      end
+    end
+
+    test "Logger.add_translator/1" do
+      mfa = {Logger, :add_translator, 1}
+      translator = {:fixed, {MyTranslator, :translate}}
+
+      assert fixed_call_signs(mfa, [translator]) == [option: :log_translator]
+      assert fixed_call_signs(mfa, [:unknown]) == [option: :log_translator]
     end
 
     test "io_lib:write/2" do
@@ -641,7 +689,11 @@ defmodule Hologram.Compiler.FixedOptionsTest do
                [option_by_name: :qlc_query]
 
       assert call_signs(@caller, :unknown, {:fixed, :add_handler}, List.duplicate(:unknown, 3)) ==
-               [option_by_name: :default_formatter, option_by_name: :logger_settings]
+               [
+                 option_by_name: :default_formatter,
+                 option_by_name: :log_translator,
+                 option_by_name: :logger_settings
+               ]
     end
 
     test "of String.replace/3" do
@@ -778,6 +830,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   test "rules/0" do
     assert Enum.sort(rules()) == [
              :default_formatter,
+             :log_translator,
              :logger_settings,
              :pretty_print,
              :qlc_query,

@@ -18,6 +18,7 @@ export default class ApplicationEnv {
   static get data() {
     $.#dataValue ??= new Map([
       [Type.encodeMapKey(Type.atom("elixir")), $.#buildElixirEnv()],
+      [Type.encodeMapKey(Type.atom("logger")), $.#buildLoggerEnv()],
     ]);
 
     return $.#dataValue;
@@ -101,17 +102,39 @@ export default class ApplicationEnv {
       Type.list(),
     ]);
 
-    const entries = [
+    return $.#buildEnv([
       ["ansi_syntax_colors", Type.keywordList(syntaxColors)],
       ["check_endianness", Type.boolean(true)],
       ["dbg_callback", dbgCallback],
       ["time_zone_database", Type.alias("Calendar.UTCOnlyTimeZoneDatabase")],
-    ].map(([name, value]) => {
-      const key = Type.atom(name);
-      return [Type.encodeMapKey(key), [key, value]];
-    });
+    ]);
+  }
 
-    return new Map(entries);
+  // Takes each key as a string with its value.
+  static #buildEnv(pairs) {
+    return new Map(
+      pairs.map(([name, value]) => {
+        const key = Type.atom(name);
+        return [Type.encodeMapKey(key), [key, value]];
+      }),
+    );
+  }
+
+  // The values of the :logger application's default env that the code of Logger reads on the client, taken
+  // from logger.app. The other ones are for the server's handler and for its start. The logger table
+  // names the same translators (see ets_tables.mjs).
+  static #buildLoggerEnv() {
+    const translator = Type.tuple([
+      Type.alias("Logger.Translator"),
+      Type.atom("translate"),
+    ]);
+
+    return $.#buildEnv([
+      ["translator_inspect_opts", Type.list()],
+      ["translators", Type.list([translator])],
+      ["truncate", Type.integer(8096)],
+      ["utc_log", Type.boolean(false)],
+    ]);
   }
 }
 

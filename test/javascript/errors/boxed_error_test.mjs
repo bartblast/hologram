@@ -1294,6 +1294,10 @@ describe("HologramBoxedError", () => {
           failure,
         ),
         {
+          struct: Type.errorStruct(
+            "ArithmeticError",
+            "bad argument in arithmetic expression",
+          ),
           text: `bad argument in arithmetic expression ${faultText}`,
           type: "ArithmeticError",
         },
@@ -1303,15 +1307,16 @@ describe("HologramBoxedError", () => {
     it("gives the inspected struct when it has no message", () => {
       const reason = Type.tuple([Type.atom("badmap"), Type.integer(1)]);
 
+      const struct = Type.struct("BadMapError", [
+        [Type.atom("__exception__"), Type.boolean(true)],
+        [Type.atom("term"), Type.integer(1)],
+      ]);
+
       assert.deepStrictEqual(
         HologramBoxedError.rawParts(reason, Type.list(), failure),
         {
-          text: `${Interpreter.inspect(
-            Type.struct("BadMapError", [
-              [Type.atom("__exception__"), Type.boolean(true)],
-              [Type.atom("term"), Type.integer(1)],
-            ]),
-          )} ${faultText}`,
+          struct,
+          text: `${Interpreter.inspect(struct)} ${faultText}`,
           type: "BadMapError",
         },
       );
@@ -1345,6 +1350,10 @@ describe("HologramBoxedError", () => {
         assert.deepStrictEqual(
           HologramBoxedError.rawParts(reason, Type.list(), failure),
           {
+            struct: Type.errorStruct(
+              "ArgumentError",
+              `argument error: %{__struct__: MyType, term: 1} ${faultText}`,
+            ),
             text: `argument error: %{__struct__: MyType, term: 1} ${faultText}`,
             type: "ArgumentError",
           },
@@ -1400,6 +1409,67 @@ describe("HologramBoxedError", () => {
         );
       });
     }
+
+    it("inspects with the given options", () => {
+      const value = Type.list([Type.integer(1), Type.integer(2)]);
+      const opts = Type.keywordList([[Type.atom("limit"), Type.integer(1)]]);
+
+      assert.equal(
+        HologramBoxedError.safeInspect(value, null, opts),
+        "[1, ...]",
+      );
+    });
+
+    it("keeps the given options when it gives structs as maps", () => {
+      impl = () => {
+        throw new Error("my fault");
+      };
+
+      const value = Type.tuple([Type.charlist("ab"), struct]);
+
+      const opts = Type.keywordList([
+        [Type.atom("charlists"), Type.atom("as_lists")],
+      ]);
+
+      assert.equal(
+        HologramBoxedError.safeInspect(value, null, opts),
+        `{[97, 98], ${structText}} (message derivation failed: my fault)`,
+      );
+    });
+
+    it("doesn't show the value when an inspect_fun in the options fails", () => {
+      const inspectFun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        2,
+        0,
+        12345,
+        [],
+        () => {
+          throw new Error("my fault");
+        },
+      );
+
+      const text = HologramBoxedError.safeInspect(
+        Type.atom("my_secret"),
+        null,
+        Type.keywordList([[Type.atom("inspect_fun"), inspectFun]]),
+      );
+
+      assert.notInclude(text, "my_secret");
+      assert.include(text, "(message derivation failed: my fault)");
+    });
+
+    it("doesn't show the value when the options can't be used", () => {
+      const text = HologramBoxedError.safeInspect(
+        Type.atom("my_secret"),
+        null,
+        Type.atom("nil"),
+      );
+
+      assert.notInclude(text, "my_secret");
+      assert.include(text, "message derivation failed");
+    });
 
     it("names a given failure after the inspected value", () => {
       assert.equal(

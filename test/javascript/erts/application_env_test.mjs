@@ -78,12 +78,12 @@ describe("ApplicationEnv", () => {
       );
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(ApplicationEnv.data.size, 2);
+      assert.equal(ApplicationEnv.data.size, 3);
 
       ApplicationEnv.clear();
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.equal(ApplicationEnv.data.size, 1);
+      assert.equal(ApplicationEnv.data.size, 2);
     });
 
     it("brings back a default that was overwritten", () => {
@@ -368,6 +368,27 @@ describe("ApplicationEnv", () => {
 
       assert.deepStrictEqual(
         ApplicationEnv.getAll(Type.atom("elixir")),
+        expected,
+      );
+    });
+
+    // The "default env of :logger" test in test/elixir/hologram/ex_js_consistency/erlang/application_test.exs
+    // checks the same list against logger.app. Always update both together.
+    it("returns the default env of :logger", () => {
+      const translator = Type.tuple([
+        Type.alias("Logger.Translator"),
+        Type.atom("translate"),
+      ]);
+
+      const expected = Type.keywordList([
+        [Type.atom("translator_inspect_opts"), Type.list()],
+        [Type.atom("translators"), Type.list([translator])],
+        [Type.atom("truncate"), Type.integer(8096)],
+        [Type.atom("utc_log"), Type.boolean(false)],
+      ]);
+
+      assert.deepStrictEqual(
+        ApplicationEnv.getAll(Type.atom("logger")),
         expected,
       );
     });

@@ -88,7 +88,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       |> run_js(calls ++ [stop: [], printed: []], tmp_dir,
         other_modules:
           reached_modules([{:net_kernel, :start, 1}, {:net_kernel, :stop, 0}],
-            elixir_modules: @logger_elixir_modules
+            elixir_modules: @logger_elixir_modules,
+            gated_calls: :needed
           ),
         pausable: :all,
         setup_js: ported_functions_js() <> console_js()
@@ -239,7 +240,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       source
       |> compile_erlang()
       |> run_js([f: []], tmp_dir,
-        other_modules: reached_modules(mfas, elixir_modules: @logger_elixir_modules),
+        other_modules:
+          reached_modules(mfas, elixir_modules: @logger_elixir_modules, gated_calls: :needed),
         pausable: :all,
         setup_js: ported_functions_js()
       )
@@ -280,11 +282,12 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       {:hologram_logger, :can_spawn, 0},
       {:hologram_logger, :check_config, 1},
       {:hologram_logger, :format, 2},
-      {:hologram_logger, :format_terminate, 2},
+      {:hologram_logger, :format_terminate, 3},
       {:hologram_logger, :log, 2},
       {:hologram_logger, :print, 2},
       {:hologram_logger, :process_level, 2},
       {:hologram_logger, :translate, 2},
+      {:hologram_logger, :translated_cb, 1},
       {:logger, :log_remote, 4},
       {:logger, :macro_log, 4},
       {:logger_backend, :log_allowed, 3},

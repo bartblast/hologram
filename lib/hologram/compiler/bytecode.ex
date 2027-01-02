@@ -184,7 +184,8 @@ defmodule Hologram.Compiler.Bytecode do
        `Hologram.Compiler.Bytecode.ModuleInfoCalls`), what a function gives OTP to run (see
        `Hologram.Compiler.Bytecode.OtpTargets`), the error handlers it sets for its process (see
        `Hologram.Compiler.Bytecode.ErrorHandlers`), the modules it can give the logger as a handler
-       or a formatter (see `Hologram.Compiler.Bytecode.LogTargets`), the function that starts each
+       or a formatter and the functions it can give it as a translator (see
+       `Hologram.Compiler.Bytecode.LogTargets`), the function that starts each
        server the function names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
        can need (see `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads
@@ -350,8 +351,8 @@ defmodule Hologram.Compiler.Bytecode do
   then runs, when the instructions show it (see `Hologram.Compiler.Bytecode.OtpTargets`). One that
   sets the error handler of its process has a sign of the module among its calls, when the
   instructions show the module (see `Hologram.Compiler.Bytecode.ErrorHandlers`), and one that can give
-  the logger a handler or a formatter has a sign of each atom that can be its module (see
-  `Hologram.Compiler.Bytecode.LogTargets`).
+  the logger a handler or a formatter has a sign of each atom that can be its module, and one that can
+  add a translator calls each function that can be it (see `Hologram.Compiler.Bytecode.LogTargets`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -626,6 +627,10 @@ defmodule Hologram.Compiler.Bytecode do
       MapSet.new()
     end
   end
+
+  # The client's default handler only reads the settings. It names Logger's translator to swap it, which
+  # would put that translator on each page that logs.
+  defp log_targets(%BeamFile{module: :hologram_logger}, _calls), do: %{}
 
   # Without pausable execution the logger has no process that could keep the settings.
   defp log_targets(beam_file, calls) do

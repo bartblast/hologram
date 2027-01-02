@@ -13,6 +13,14 @@ defmodule :hologram_logger do
   @behaviour :logger_formatter
   @behaviour :logger_handler
 
+  # The labels Logger.Translator translates in a report that isn't just a label and a report. It skips such
+  # a report with any other label, except the formats of error_logger (see skipped_report?/1).
+  @translated_labels [
+    {:gen_event, :terminate},
+    {:gen_server, :terminate},
+    {:gen_statem, :terminate}
+  ]
+
   @doc """
   Returns whether a process can be spawned, which takes pausable execution. Implemented in JavaScript.
   """
@@ -39,12 +47,17 @@ defmodule :hologram_logger do
   end
 
   @doc """
-  Returns the text of the report of a gen_server, a gen_statem or a gen_event handler that ended. Its state
-  and whether its client is alive are in it only when the given primary level is `:debug`. Implemented in
-  JavaScript.
+  Returns the text of the report of a gen_server, a gen_statem, a gen_event handler or a `Task` that ended,
+  and the crash reason `Logger.Translator` puts in the metadata for it, an exception or a term with a
+  stacktrace. Neither fails on a value that can't be printed.
+  Its state and whether its client is alive are in it only when the given primary level is `:debug`. The
+  values `Logger.Translator` inspects with the `:translator_inspect_opts` of Logger's env are inspected
+  with the given options. Implemented in JavaScript.
   """
-  @spec format_terminate(map, :logger.level() | :all | :none) :: String.t()
-  def format_terminate(_report, _primary_level), do: :erlang.nif_error(:client_only)
+  @spec format_terminate(map, :logger.level() | :all | :none, keyword) ::
+          {String.t(), {term, [term]}}
+  def format_terminate(_report, _primary_level, _inspect_opts),
+    do: :erlang.nif_error(:client_only)
 
   @doc """
   Prints the message to the browser console, with the text the config's formatter gives. Catches the
@@ -77,14 +90,119 @@ defmodule :hologram_logger do
   end
 
   @doc """
-  A filter that stops the supervisor and crash reports, which Logger leaves out by default.
+  A filter that stops the reports Logger leaves out by default: the supervisor and crash reports, and
+  the ones with a label that its translator skips. It also translates the reports of OTP like Logger's
+  own filter, so the later filters and the handlers get them with their text. The text of a server or a
+  task that ended is the client's own one (see `format_terminate/3`).
+
+  Only a page that can change the handlers or the filters after this one, or add or remove a translator,
+  has Logger's translator (see `Hologram.Compiler.FixedOptions`). On any other page only the default
+  handler gets the event, so only the reports that it prints with the client's own text are translated.
   """
-  @spec translate(:logger.log_event(), map) :: :ignore | :stop
+  @spec translate(:logger.log_event(), map) :: :ignore | :stop | :logger.log_event()
   def translate(%{meta: %{domain: [:otp, :sasl | _rest]}}, %{sasl: false}), do: :stop
 
   def translate(%{meta: %{domain: [:supervisor_report | _rest]}}, %{sasl: false}), do: :stop
 
-  def translate(_event, _config), do: :ignore
+  def translate(event, config) do
+    cond do
+      function_exported?(Logger.Utils, :translator, 2) -> translate_with_logger(event, config)
+      terminate_event?(event) -> translate_terminate(event)
+      skipped_report?(event) -> :stop
+      true -> :ignore
+    end
+  end
+
+  @doc """
+  The translator that runs in the place of `Logger.Translator.translate/4`, with the same args and results.
+  The report of a server or a task that ended doesn't go to that function, which fails on a value that
+  can't be printed. It gets the client's own text, which has Hologram's hint for a function the client
+  lacks, and the metadata that function gives it (see `format_terminate/3`).
+  """
+  @spec translate_message(
+          :logger.level() | :all | :none,
+          :logger.level(),
+          :format | :report,
+          term
+        ) ::
+          {:ok, :unicode.chardata(), keyword} | {:ok, :unicode.chardata()} | :skip | :none
+  def translate_message(primary_level, level, kind, message) do
+    report = if kind == :report, do: message_report(message)
+
+    if terminate_report?(report, level) do
+      {text, crash_reason} = format_terminate(report, primary_level, translator_inspect_opts())
+      {:ok, text, [{:crash_reason, crash_reason} | registered_name(report)]}
+    else
+      Logger.Translator.translate(primary_level, level, kind, message)
+    end
+  end
+
+  @doc """
+  A report callback that gives the text a report was translated to, like `Logger.Utils.translated_cb/1`,
+  which needs more code.
+  """
+  @spec translated_cb(map) :: {:io.format(), [term]}
+  def translated_cb(%{elixir_translation: translation}), do: {~c"~ts", [translation]}
+
+  # Logger.Utils gives a translator a report that has only a label and a report split in two.
+  defp message_report({:logger, report}), do: report
+
+  defp message_report({label, report}), do: %{label: label, report: report}
+
+  # Mirrors registered_name/1 of Logger.Translator. A task keeps its name with its other values.
+  defp registered_name(%{label: {Task.Supervisor, _type}, report: report}),
+    do: registered_name(report)
+
+  defp registered_name(%{name: name}) when is_atom(name), do: [registered_name: name]
+
+  defp registered_name(_report), do: []
+
+  # Logger's own translator is swapped for translate_message/4, so the client's text and metadata replace
+  # only what that one gives. The app's translators keep their places and run once. A text that one of them
+  # got by calling Logger's own translator counts as the app's.
+  defp translate_with_logger(event, %{translators: translators} = config) do
+    new_translators =
+      Enum.map(translators, fn
+        {Logger.Translator, :translate} -> {__MODULE__, :translate_message}
+        translator -> translator
+      end)
+
+    Logger.Utils.translator(event, %{config | translators: new_translators})
+  end
+
+  # Does what Logger's filter does with the event, without the metadata, which only other handlers and
+  # filters could read.
+  defp translate_terminate(%{msg: {:report, report}, meta: meta} = event) do
+    # The level is the one Logger's translator takes too, which can differ from the one set for a module.
+    %{level: primary_level} = :logger.get_primary_config()
+
+    {text, _crash_reason} = format_terminate(report, primary_level, translator_inspect_opts())
+
+    %{
+      event
+      | msg: {:report, Map.put(report, :elixir_translation, text)},
+        meta: Map.put(meta, :report_cb, &__MODULE__.translated_cb/1)
+    }
+  end
+
+  defp translator_inspect_opts,
+    do: :application.get_env(:logger, :translator_inspect_opts, [])
+
+  # Whether the server would stop the event because Logger.Translator skips it. That's the only translator
+  # of a page without Logger.Utils.translator/2. The server translates the first two kinds of reports in
+  # another way. The only one it skips there is a crash report, which the domain stops before.
+  defp skipped_report?(%{
+         msg: {:report, %{label: {:error_logger, _type}, format: _format, args: _args}}
+       }),
+       do: false
+
+  defp skipped_report?(%{msg: {:report, %{label: _label, report: _report} = report}})
+       when map_size(report) == 2,
+       do: false
+
+  defp skipped_report?(%{msg: {:report, %{label: label}}}), do: label not in @translated_labels
+
+  defp skipped_report?(_event), do: false
 
   # The server turns the text into a binary outside of the code that catches the formatter's errors,
   # and gives one that isn't valid chardata another message.
@@ -146,70 +264,7 @@ defmodule :hologram_logger do
 
   defp with_level(level, text), do: ["[", Atom.to_string(level), "] ", text]
 
-  # Logger's translator gives the next three reports their texts on the server, whatever their callbacks
-  # are.
-  defp format_message(
-         {:report,
-          %{
-            label: {:gen_server, :terminate},
-            client_info: _client_info,
-            last_message: _last_message,
-            name: _name,
-            reason: _reason,
-            state: _state
-          } = report},
-         _meta
-       ),
-       do: format_terminate_report(report)
-
-  defp format_message(
-         {:report,
-          %{
-            label: {:gen_statem, :terminate},
-            callback_mode: _callback_mode,
-            client_info: _client_info,
-            name: _name,
-            postponed: _postponed,
-            queue: _queue,
-            reason: {_kind, _reason, _stacktrace},
-            state: _state,
-            state_enter: _state_enter
-          } = report},
-         _meta
-       ),
-       do: format_terminate_report(report)
-
-  defp format_message(
-         {:report,
-          %{
-            label: {:gen_event, :terminate},
-            handler: _handler,
-            last_message: _last_message,
-            name: _name,
-            reason: _reason,
-            state: _state
-          } = report},
-         _meta
-       ),
-       do: format_terminate_report(report)
-
-  defp format_message({:report, report}, %{report_cb: callback} = meta) do
-    cond do
-      # Logger shows a report with OTP's default callback the way it shows one without any.
-      is_function(callback, 1) and not default_callback?(callback) ->
-        report
-        |> callback.()
-        |> format_message(meta)
-
-      is_function(callback, 2) ->
-        callback.(report, %{chars_limit: :unlimited, depth: :unlimited, single_line: false})
-
-      true ->
-        format_report(report)
-    end
-  end
-
-  defp format_message({:report, report}, _meta), do: format_report(report)
+  defp format_message({:report, report}, meta), do: format_report(report, meta)
 
   defp format_message({:string, chardata}, _meta) do
     case find_invalid(chardata) do
@@ -236,20 +291,99 @@ defmodule :hologram_logger do
       :erlang.fun_info(callback, :name) == {:name, :format_otp_report}
   end
 
-  defp format_report(report) when is_map(report) do
+  defp format_report(report, %{report_cb: callback} = meta) do
+    cond do
+      # Logger shows a report with OTP's default callback the way it shows one without any.
+      is_function(callback, 1) and not default_callback?(callback) ->
+        report
+        |> callback.()
+        |> format_message(meta)
+
+      is_function(callback, 2) ->
+        callback.(report, %{chars_limit: :unlimited, depth: :unlimited, single_line: false})
+
+      true ->
+        inspect_report(report)
+    end
+  end
+
+  defp format_report(report, _meta), do: inspect_report(report)
+
+  defp inspect_report(report) when is_map(report) do
     report
     |> Map.to_list()
-    |> inspect()
+    |> inspect(translator_inspect_opts())
   end
 
-  defp format_report(report), do: inspect(report)
+  defp inspect_report(report), do: inspect(report, translator_inspect_opts())
 
-  # The level Logger's translator takes too, which can differ from the one set for a module.
-  defp format_terminate_report(report) do
-    %{level: primary_level} = :logger.get_primary_config()
+  defp terminate_event?(%{level: level, msg: {:report, report}}),
+    do: terminate_report?(report, level)
 
-    format_terminate(report, primary_level)
-  end
+  defp terminate_event?(_event), do: false
+
+  # Whether it's the report of a server or a task that ended, which Logger.Translator gives a text. It
+  # does that for a task only at the error level, and when the report has no other keys.
+  defp terminate_report?(
+         %{
+           label: {:gen_server, :terminate},
+           client_info: _client_info,
+           last_message: _last_message,
+           name: _name,
+           reason: _reason,
+           state: _state
+         },
+         _level
+       ),
+       do: true
+
+  defp terminate_report?(
+         %{
+           label: {:gen_statem, :terminate},
+           callback_mode: _callback_mode,
+           client_info: _client_info,
+           name: _name,
+           postponed: _postponed,
+           queue: _queue,
+           reason: {_kind, _reason, _stacktrace},
+           state: _state,
+           state_enter: _state_enter
+         },
+         _level
+       ),
+       do: true
+
+  defp terminate_report?(
+         %{
+           label: {:gen_event, :terminate},
+           handler: _handler,
+           last_message: _last_message,
+           name: _name,
+           reason: _reason,
+           state: _state
+         },
+         _level
+       ),
+       do: true
+
+  defp terminate_report?(
+         %{
+           label: {Task.Supervisor, :terminating},
+           report: %{
+             args: _args,
+             function: _function,
+             name: _name,
+             process_label: _process_label,
+             reason: _reason,
+             starter: _starter
+           }
+         } = report,
+         :error
+       )
+       when map_size(report) == 2,
+       do: true
+
+  defp terminate_report?(_report, _level), do: false
 
   # The first part of the chardata that Logger refuses. It takes any integer from 0 up.
   defp find_invalid([head | tail]) do
