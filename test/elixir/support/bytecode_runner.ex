@@ -228,9 +228,9 @@ defmodule Hologram.Test.BytecodeRunner do
   `Hologram.Compiler.Bytecode.Constant.encode/1` takes, external funs included, a fun built by
   `Hologram.Test.MadeFun.build/2`, also inside a list, tuple or map, or `{:js, expression}` for
   pids, ports, refs and other local funs. Pids, ports, refs and funs come back as
-  `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
-  the timeout kills node and raises. Each call starts with an empty mailbox and an empty process
-  dictionary. Options:
+  `{:js_term, type, inspect_text}`. A failed node run raises with node's output, without its
+  result lines and shortened, and a run past the timeout kills node and raises. Each call starts
+  with an empty mailbox and an empty process dictionary. Options:
 
     * `:families` - the instruction families to compile with (default: `families/0`, which
       has every family)
@@ -349,11 +349,11 @@ defmodule Hologram.Test.BytecodeRunner do
       NodeRunner.run([script_path], tmp_dir, "running #{inspect(beam_file.module)}", timeout)
 
     if status != 0 do
-      raise "node failed with exit status #{status}:\n#{output}"
+      raise "node failed with exit status #{status}. #{output_info(output)}"
     end
 
     results =
-      for line <- String.split(output, ["\r\n", "\n"]),
+      for line <- output_lines(output),
           String.starts_with?(line, @result_marker),
           do: decode_js_result(String.replace_prefix(line, @result_marker, ""))
 
@@ -361,11 +361,28 @@ defmodule Hologram.Test.BytecodeRunner do
     result_count = call_count * length(pausables)
 
     if length(results) != result_count do
-      raise "expected #{result_count} results from node, got #{length(results)}:\n#{output}"
+      raise "expected #{result_count} results from node, got #{length(results)}. " <>
+              output_info(output)
     end
 
     for {_pausable, index} <- Enum.with_index(pausables),
         do: Enum.slice(results, index * call_count, call_count)
+  end
+
+  defp output_lines(output), do: String.split(output, ["\r\n", "\n"])
+
+  # Node's output for a failure message. The result lines are left out, since a run can have tens of
+  # thousands of them, and the cause can be a line anywhere between them.
+  defp output_info(output) do
+    {result_lines, other_lines} =
+      output
+      |> output_lines()
+      |> Enum.split_with(&String.starts_with?(&1, @result_marker))
+
+    other_output = Enum.join(other_lines, "\n")
+
+    "Output without its #{length(result_lines)} result lines:\n" <>
+      NodeRunner.shorten_output(other_output)
   end
 
   # The prepared JS is compiled without these options, or with the ported functions it was prepared
