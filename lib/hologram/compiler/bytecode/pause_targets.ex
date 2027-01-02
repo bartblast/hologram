@@ -74,19 +74,27 @@ defmodule Hologram.Compiler.Bytecode.PauseTargets do
     end
   end
 
+  @doc """
+  Returns whether a function with the given instructions can pause whatever the functions it calls
+  do: it calls a fun, applies a function, has a receive, hibernates or yields.
+  """
+  @spec pauses?([BeamFile.instruction()]) :: boolean
+  def pauses?(instructions), do: Enum.any?(instructions, &(target(&1) == :pauses))
+
   # Of a protocol's functions, only the ones that dispatch call impl_for!/1.
   defp dispatches?(:pauses, _protocol), do: true
 
   defp dispatches?(targets, protocol), do: MapSet.member?(targets, {protocol, :impl_for!, 1})
 
   defp function_targets(instructions) do
-    Enum.reduce_while(instructions, MapSet.new(), fn instruction, targets ->
-      case target(instruction) do
-        :pauses -> {:halt, :pauses}
-        nil -> {:cont, targets}
-        mfa -> {:cont, MapSet.put(targets, mfa)}
-      end
-    end)
+    if pauses?(instructions) do
+      :pauses
+    else
+      for instruction <- instructions,
+          mfa = target(instruction),
+          into: MapSet.new(),
+          do: mfa
+    end
   end
 
   # nil for an instruction that calls nothing.

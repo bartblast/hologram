@@ -111,11 +111,6 @@ defmodule Hologram.Compiler.CompiledErlang do
     UnicodeRuns
   ]
 
-  # The ports that stand in for functions that wait for a message, which only a build with pausable
-  # execution can do. Such a build compiles the functions instead.
-  # TODO: in #2305, remove these ports once pausable execution is always on.
-  @ports_without_pausable_execution [{:io, :execute_request, 3}]
-
   # How many seconds before the clock a BEAM file's times must be for its stamp to be kept (see
   # trusted_stamp/2).
   @stamp_min_age_s 2
@@ -279,7 +274,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   their defaults, and the struct keys of those types (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden_of_types/1`), its hand-ported
   functions, for an Elixir module the manually ported ones and whether client stacktraces are on,
-  the compiler's own code, the Erlang/OTP and Elixir versions and whether pausable execution is on.
+  the compiler's own code and the Erlang/OTP and Elixir versions.
   Returns `{:missing, functions}` when the module has no BEAM file, with its hand-ported functions,
   sorted: the info lists them, so a port that's added or removed has to change the digest.
 
@@ -314,8 +309,6 @@ defmodule Hologram.Compiler.CompiledErlang do
   Returns the functions of the given module that are ported by hand in the given Erlang JS dir:
   the ones its file marks with `// Start <function>/<arity>`. The set is empty when the module
   has no file there.
-
-  With pausable execution on, the ports used only without it are left out.
   """
   @spec hand_ported_functions(module, Path.t()) :: MapSet.t({atom, arity})
   # The names come from the port files shipped with the library, never from a request. They may not
@@ -331,15 +324,12 @@ defmodule Hologram.Compiler.CompiledErlang do
         {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
       end
 
-    ported =
-      ~r/\/\/ Start (.+?)\/(\d+)/
-      |> Regex.scan(content)
-      |> MapSet.new(fn [_full, name, arity] ->
-        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-        {String.to_atom(name), String.to_integer(arity)}
-      end)
-
-    MapSet.difference(ported, unused_ports(module))
+    ~r/\/\/ Start (.+?)\/(\d+)/
+    |> Regex.scan(content)
+    |> MapSet.new(fn [_full, name, arity] ->
+      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+      {String.to_atom(name), String.to_integer(arity)}
+    end)
   end
 
   @doc """
@@ -594,12 +584,11 @@ defmodule Hologram.Compiler.CompiledErlang do
   # hidden code come from. MD5 only tells changed inputs apart here, it isn't used for security. The
   # struct keys of the hidden types (see hidden_types/1) count too, because the rewrite hides a map
   # that has every key of the struct, and a field added to the entity type changes that without
-  # changing the binary. The pausable execution setting counts because sends and receives are
-  # compiled only with it on. The client stacktraces setting counts for an Elixir module, because the
-  # call graph has the calls of its clause heads only with it on (see CallGraph.build_beam_module/4).
-  # An Erlang module has no manually ported functions, and an Elixir one has no port file. The
-  # encoding is deterministic, because a map with atom keys, like the defaults, is otherwise written
-  # in an order that depends on when the VM created the atoms, so a new VM could give another digest.
+  # changing the binary. The client stacktraces setting counts for an Elixir module, because the call
+  # graph has the calls of its clause heads only with it on (see CallGraph.build_beam_module/4). An
+  # Erlang module has no manually ported functions, and an Elixir one has no port file. The encoding
+  # is deterministic, because a map with atom keys, like the defaults, is otherwise written in an
+  # order that depends on when the VM created the atoms, so a new VM could give another digest.
   # sobelow_skip ["Crypto.WeakHash"]
   defp build_digest(module, beam_path, beam_md5, hidden_types, hand_ported, manually_ported) do
     ported = MapSet.union(hand_ported, manually_ported)
@@ -612,7 +601,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     clause_heads? = Reflection.alias?(module) and Hologram.client_stacktraces?()
 
     {beam_path, beam_md5, hidden, struct_keys, Enum.sort(ported), compiler_digests, otp_version,
-     System.version(), Hologram.pausable_execution?(), clause_heads?}
+     System.version(), clause_heads?}
     |> :erlang.term_to_binary([:deterministic, minor_version: 2])
     |> :erlang.md5()
   end
@@ -863,17 +852,6 @@ defmodule Hologram.Compiler.CompiledErlang do
     if not match?({:win32, _name}, :os.type()) and
          max(stat.ctime, stat.mtime) <= clock - @stamp_min_age_s do
       stamp(stat)
-    end
-  end
-
-  # The ports of the module that this build doesn't use.
-  defp unused_ports(module) do
-    if Hologram.pausable_execution?() do
-      for {^module, function, arity} <- @ports_without_pausable_execution,
-          into: MapSet.new(),
-          do: {function, arity}
-    else
-      MapSet.new()
     end
   end
 end

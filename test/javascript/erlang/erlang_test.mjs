@@ -5355,16 +5355,6 @@ describe("Erlang", () => {
       return mailbox.length - count;
     }
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns a new reference each time", () => {
       const ref1 = alias(options());
       const ref2 = alias(options());
@@ -5444,19 +5434,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(catchError(() => alias(atomA)).stacktrace, [
         ertsErrorFrame("alias", Type.list([atomA])),
       ]);
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const arg of [options(), atomA]) {
-        assert.throw(
-          () => alias(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
     });
   });
 
@@ -13589,12 +13566,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -13716,19 +13691,6 @@ describe("Erlang", () => {
         3,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const arg of [Erlang["make_ref/0"](), atomA]) {
-        assert.throw(
-          () => cancel_timer(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("cancel_timer/2", () => {
@@ -13743,12 +13705,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -13960,22 +13920,6 @@ describe("Erlang", () => {
         [ertsErrorFrame("cancel_timer", Type.list(args))],
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const args of [
-        [Erlang["make_ref/0"](), Type.list()],
-        [atomA, atomB],
-      ]) {
-        assert.throw(
-          () => cancel_timer(...args),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("ceil/1", () => {
@@ -14098,12 +14042,7 @@ describe("Erlang", () => {
     // Loads a version of the module.
     const load = (name) => finish_loading(Type.list([prepare(name)]));
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
     afterEach(() => {
-      ERTS.scheduler = null;
       CodeTable.reset();
       CodeLoader.compileModule = compileModule;
     });
@@ -17229,16 +17168,6 @@ describe("Erlang", () => {
     const processAtom = Type.atom("process");
     const reason = Type.atom("my_reason");
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -17326,19 +17255,6 @@ describe("Erlang", () => {
         2,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const ref of [ERTS.uniqueReference(), atomA]) {
-        assert.throw(
-          () => demonitor(ref),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("demonitor/2", () => {
@@ -17348,16 +17264,6 @@ describe("Erlang", () => {
     const info = Type.atom("info");
     const processAtom = Type.atom("process");
     const reason = Type.atom("my_reason");
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
@@ -17627,19 +17533,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(catchError(() => demonitor(...args)).stacktrace, [
         ertsErrorFrame("demonitor", Type.list(args)),
       ]);
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const ref of [ERTS.uniqueReference(), atomA]) {
-        assert.throw(
-          () => demonitor(ref, Type.list()),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
     });
   });
 
@@ -18304,7 +18197,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -18334,7 +18226,6 @@ describe("Erlang", () => {
     });
 
     it("leaves the dictionary of another process as it was", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -18365,7 +18256,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns :undefined for a missing key, leaving the others", () => {
@@ -18423,7 +18313,6 @@ describe("Erlang", () => {
     });
 
     it("leaves the key in the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -19173,16 +19062,6 @@ describe("Erlang", () => {
     const reason = Type.atom("my_reason");
     const remotePid = Type.pid("a@host", [5, 0, 7]);
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting(trapExit = false) {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       process.trapExit = trapExit;
@@ -19539,19 +19418,6 @@ describe("Erlang", () => {
         4,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const dest of [ERTS.INIT_PID, atomA]) {
-        assert.throw(
-          () => exit(dest, reason),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("exit/3", () => {
@@ -19566,16 +19432,6 @@ describe("Erlang", () => {
       Type.list([priority]),
       Type.list([priority, priority]),
     ];
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends each reason to the caller and to another process, by PID and alias, with each option", () => {
       for (const options of validOptions) {
@@ -19674,17 +19530,6 @@ describe("Erlang", () => {
         4,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => port(ERTS.INIT_PID, reason, Type.list()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-    });
   });
 
   describe("exit_signal/2", () => {
@@ -19692,16 +19537,6 @@ describe("Erlang", () => {
 
     const kill = Type.atom("kill");
     const reason = Type.atom("my_reason");
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends each reason to the caller and to another process, by PID and alias", () => {
       assertExitSignals("exit_signal", [], false);
@@ -19752,17 +19587,6 @@ describe("Erlang", () => {
         4,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => port(ERTS.INIT_PID, reason),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-    });
   });
 
   describe("exit_signal/3", () => {
@@ -19777,16 +19601,6 @@ describe("Erlang", () => {
       Type.list([priority]),
       Type.list([priority, priority]),
     ];
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends each reason to the caller and to another process, by PID and alias, with each option", () => {
       for (const options of validOptions) {
@@ -19883,17 +19697,6 @@ describe("Erlang", () => {
         [atomA, reason, Type.list()],
         "_exit",
         4,
-      );
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => port(ERTS.INIT_PID, reason, Type.list()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
       );
     });
   });
@@ -21675,8 +21478,6 @@ describe("Erlang", () => {
 
     // Client-only: only a page has web workers.
     it("gives and encodes the page's root process as the PID of a local fun in a web worker too", () => {
-      const originalScheduler = ERTS.scheduler;
-
       const fun = Type.compiledFunction(
         Type.atom("my_module"),
         "-my_fun/0-fun-0-",
@@ -21690,7 +21491,6 @@ describe("Erlang", () => {
       const encodedInPage = Erlang["term_to_binary/1"](fun);
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -21706,7 +21506,6 @@ describe("Erlang", () => {
       } finally {
         Scheduler.reset();
         Threads.reset();
-        ERTS.scheduler = originalScheduler;
         ERTS.threads = null;
       }
     });
@@ -22762,7 +22561,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -22797,7 +22595,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -22827,7 +22624,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns :undefined for a missing key", () => {
@@ -22877,7 +22673,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -22908,7 +22703,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -22933,7 +22727,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -22963,7 +22756,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns an empty list for an empty dictionary", () => {
@@ -23005,7 +22797,6 @@ describe("Erlang", () => {
     });
 
     it("doesn't see the dictionary of another process", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let result = null;
@@ -23260,45 +23051,33 @@ describe("Erlang", () => {
     afterEach(() => {
       StandardDevices.reset();
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns the PID of the group leader", () => {
       assert.isTrue(Type.isPid(group_leader()));
     });
 
-    // Client-only: the BEAM always has a scheduler.
-    it("returns the user device by default, with and without the scheduler", () => {
-      assert.strictEqual(group_leader(), StandardDevices.userPid);
-
-      ERTS.scheduler = Scheduler;
+    // Client-only: only the client's devices have PIDs that are known up front.
+    it("returns the user device by default", () => {
       assert.strictEqual(group_leader(), StandardDevices.userPid);
     });
 
-    // Client-only: the BEAM always has a scheduler.
-    it("returns the group leader that was set, with and without the scheduler", () => {
-      ERTS.groupLeader = ERTS.INIT_PID;
-      assert.strictEqual(group_leader(), ERTS.INIT_PID);
-
-      StandardDevices.reset();
-      ERTS.scheduler = Scheduler;
-      assert.strictEqual(group_leader(), StandardDevices.userPid);
-
-      ERTS.groupLeader = ERTS.INIT_PID;
+    // Client-only: it sets the group leader in the client's scheduler. The group_leader/2 tests
+    // cover the behavior.
+    it("returns the group leader that was set", () => {
+      Scheduler.current().groupLeader = ERTS.INIT_PID;
       assert.strictEqual(group_leader(), ERTS.INIT_PID);
     });
 
     // Client-only: it sets the group leader in the client's scheduler. The group_leader/2 tests
     // cover the behavior.
     it("returns the group leader of the spawned process that calls it", () => {
-      ERTS.scheduler = Scheduler;
-
       const results = [];
 
       const pid = Erlang["spawn/1"](
         syncFunFixture([], (_context) => {
           results.push(group_leader());
-          ERTS.groupLeader = StandardDevices.standardErrorPid;
+          Scheduler.current().groupLeader = StandardDevices.standardErrorPid;
           results.push(group_leader());
 
           return Type.atom("ok");
@@ -23502,7 +23281,6 @@ describe("Erlang", () => {
         );
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         assertRaises();
@@ -23513,7 +23291,6 @@ describe("Erlang", () => {
         assert.deepStrictEqual(Scheduler.current().mailbox.toArray(), [atomA]);
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
   });
@@ -24590,16 +24367,6 @@ describe("Erlang", () => {
   describe("is_process_alive/1", () => {
     const is_process_alive = Erlang["is_process_alive/1"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("the process itself", () => {
       assertBoxedTrue(is_process_alive(Scheduler.current().pid));
     });
@@ -24662,35 +24429,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("is_process_alive", Type.list([Type.atom("abc")])),
       ]);
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("only the root process is alive when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      const {node, segments} = ERTS.INIT_PID;
-      const copy = Type.pid(node, segments.slice());
-
-      assertBoxedTrue(is_process_alive(ERTS.INIT_PID));
-      assertBoxedTrue(is_process_alive(copy));
-      assertBoxedFalse(is_process_alive(Scheduler.pidFor(1)));
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assertBoxedError(
-        () => is_process_alive(Type.atom("abc")),
-        "ArgumentError",
-        buildArgumentErrorMsg(1, "not a pid"),
-      );
-
-      assertBoxedError(
-        () => is_process_alive(Type.pid("a@host", [5, 0, 7])),
-        "ArgumentError",
-        buildArgumentErrorMsg(1, "not a local pid"),
-      );
     });
   });
 
@@ -24998,16 +24736,6 @@ describe("Erlang", () => {
     const link = Erlang["link/1"];
     const remotePid = Type.pid("a@host", [5, 0, 7]);
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -25188,19 +24916,6 @@ describe("Erlang", () => {
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace("erlang", Erlang, "link", [atomA], "_link", 2);
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const arg of [ERTS.INIT_PID, atomA]) {
-        assert.throw(
-          () => link(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("link/2", () => {
@@ -25214,16 +24929,6 @@ describe("Erlang", () => {
       Type.list([priority]),
       Type.list([priority, priority]),
     ];
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     function deadPid() {
       const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
@@ -25442,17 +25147,6 @@ describe("Erlang", () => {
         [atomA, Type.list()],
         "_link",
         2,
-      );
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => link(ERTS.INIT_PID, Type.list()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
       );
     });
   });
@@ -32411,16 +32105,6 @@ describe("Erlang", () => {
     const remotePid = Type.pid("a@host", [5, 0, 7]);
     const timeOffset = Type.atom("time_offset");
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     function spawnWaiting() {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -32734,19 +32418,6 @@ describe("Erlang", () => {
         3,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const type of [processAtom, atomA]) {
-        assert.throw(
-          () => monitor(type, ERTS.INIT_PID),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("monitor/3", () => {
@@ -32783,16 +32454,6 @@ describe("Erlang", () => {
 
     const end = (process) =>
       Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("with no options is like monitor/2", () => {
       const process = spawnWaiting();
@@ -33133,19 +32794,6 @@ describe("Erlang", () => {
         assert.deepStrictEqual(catchError(() => monitor(...args)).stacktrace, [
           ertsErrorFrame("monitor", Type.list(args), cause),
         ]);
-      }
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const options of [Type.list(), atomA]) {
-        assert.throw(
-          () => monitor(processAtom, ERTS.INIT_PID, options),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
       }
     });
   });
@@ -36546,16 +36194,6 @@ describe("Erlang", () => {
         }).map(([key, value]) => [Type.atom(key), Type.boolean(value)]),
       ]);
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("sets trap_exit and gives its old value", () => {
       const caller = Scheduler.current();
 
@@ -36984,19 +36622,6 @@ describe("Erlang", () => {
         [ertsErrorFrame("process_flag", Type.list([saveCalls, atomA]), "none")],
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid flag", () => {
-      ERTS.scheduler = null;
-
-      for (const flag of [trapExit, atomA]) {
-        assert.throw(
-          () => process_flag(flag, Type.boolean(true)),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("process_info/2", () => {
@@ -37050,13 +36675,11 @@ describe("Erlang", () => {
     beforeEach(() => {
       ERTS.callStack.reset();
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       ERTS.callStack.reset();
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     function endedPid() {
@@ -37215,7 +36838,7 @@ describe("Erlang", () => {
           const pid = Scheduler.current().pid;
           assertInfo(pid, "group_leader", StandardDevices.userPid);
 
-          ERTS.groupLeader = leader;
+          Scheduler.current().groupLeader = leader;
           assertInfo(pid, "group_leader", leader);
         });
       });
@@ -38397,6 +38020,17 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: Elixir code can't tell a copy of a PID from the PID.
+    it("takes a copy of the root process's PID", () => {
+      const {node, segments} = ERTS.INIT_PID;
+
+      assertInfo(
+        Type.pid(node, segments.slice()),
+        "status",
+        Type.atom("running"),
+      );
+    });
+
     it("returns :undefined for a process that has ended", () => {
       const pid = endedPid();
       const items = itemNames.map((name) => Type.atom(name));
@@ -38491,217 +38125,12 @@ describe("Erlang", () => {
         }
       }
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    describe("when the build doesn't ship the scheduler", () => {
-      beforeEach(() => {
-        ERTS.scheduler = null;
-      });
-
-      it("gives the current function, location, stacktrace and backtrace of the root process", () => {
-        ERTS.callStack.push({
-          module: "my_module",
-          moduleIsAtom: true,
-          function: "my_fun",
-          arityOrArgs: 1,
-          file: "my_module.erl",
-          line: 3,
-          errorInfo: null,
-          hidden: false,
-        });
-
-        const mfa = [Type.atom("my_module"), Type.atom("my_fun"), integer1];
-
-        const location = Type.tuple([
-          ...mfa,
-          Type.list([
-            Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
-            Type.tuple([Type.atom("line"), integer3]),
-          ]),
-        ]);
-
-        assertInfo(ERTS.INIT_PID, "current_function", Type.tuple(mfa));
-        assertInfo(ERTS.INIT_PID, "current_location", location);
-
-        assertInfo(
-          ERTS.INIT_PID,
-          "backtrace",
-          Type.bitstring(
-            "Program counter: (my_module:my_fun/1 at my_module.erl:3)\n",
-          ),
-        );
-
-        assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list([location]));
-      });
-
-      it("gives the dictionary of the root process", () => {
-        const dictionary = Type.atom("dictionary");
-        ERTS.processDictionary.put(atomA, integer1);
-
-        assertInfo(
-          ERTS.INIT_PID,
-          "dictionary",
-          Type.list([Type.tuple([atomA, integer1])]),
-        );
-
-        assertInfo(ERTS.INIT_PID, Type.tuple([dictionary, atomA]), integer1);
-
-        assertInfo(
-          ERTS.INIT_PID,
-          Type.tuple([dictionary, atomB]),
-          Type.atom("undefined"),
-        );
-      });
-
-      it("gives the label of the root process", () => {
-        ERTS.processDictionary.put(Type.atom("$process_label"), atomA);
-
-        assertInfo(ERTS.INIT_PID, "label", atomA);
-      });
-
-      it("gives the other items of the root process", () => {
-        const maxHeapSize = Type.map([
-          [Type.atom("size"), integer0],
-          [Type.atom("error_logger"), Type.boolean(true)],
-          [Type.atom("include_shared_binaries"), Type.boolean(false)],
-          [Type.atom("kill"), Type.boolean(true)],
-        ]);
-
-        for (const [name, expected] of [
-          ["async_dist", Type.boolean(false)],
-          ["backtrace", Type.bitstring("")],
-          ["binary", Type.list()],
-          ["catchlevel", integer0],
-          ["current_function", Type.atom("undefined")],
-          ["current_location", Type.atom("undefined")],
-          ["error_handler", Type.atom("error_handler")],
-          ["fullsweep_after", Type.integer(65535)],
-          [
-            "garbage_collection",
-            Type.keywordList([
-              [Type.atom("max_heap_size"), maxHeapSize],
-              [Type.atom("min_bin_vheap_size"), Type.integer(46422)],
-              [Type.atom("min_heap_size"), Type.integer(233)],
-              [Type.atom("fullsweep_after"), Type.integer(65535)],
-              [Type.atom("minor_gcs"), integer0],
-            ]),
-          ],
-          ["group_leader", StandardDevices.userPid],
-          ["heap_size", integer0],
-          [
-            "initial_call",
-            Type.tuple([Type.atom("erl_init"), Type.atom("start"), integer2]),
-          ],
-          ["label", Type.atom("undefined")],
-          ["last_calls", Type.boolean(false)],
-          ["links", Type.list()],
-          ["magic_ref", Type.list()],
-          ["max_heap_size", maxHeapSize],
-          ["message_queue_data", Type.atom("on_heap")],
-          ["message_queue_len", integer0],
-          ["messages", Type.list()],
-          ["min_bin_vheap_size", Type.integer(46422)],
-          ["min_heap_size", Type.integer(233)],
-          ["monitored_by", Type.list()],
-          ["monitors", Type.list()],
-          ["parent", Type.atom("undefined")],
-          ["priority", Type.atom("normal")],
-          ["priority_messages", Type.boolean(false)],
-          ["reductions", integer0],
-          ["sequential_trace_token", Type.list()],
-          ["stack_size", integer0],
-          ["status", Type.atom("running")],
-          ["suspending", Type.list()],
-          ["trace", integer0],
-          ["trap_exit", Type.boolean(false)],
-        ]) {
-          assertInfo(ERTS.INIT_PID, name, expected);
-        }
-
-        const registeredName = Type.atom("registered_name");
-
-        assert.deepStrictEqual(
-          process_info(ERTS.INIT_PID, registeredName),
-          Type.list(),
-        );
-
-        assert.deepStrictEqual(
-          process_info(ERTS.INIT_PID, Type.list([registeredName])),
-          Type.list([Type.tuple([registeredName, Type.list()])]),
-        );
-      });
-
-      it("gives the items of a list in its order", () => {
-        const status = Type.atom("status");
-        const links = Type.atom("links");
-
-        assert.deepStrictEqual(
-          process_info(ERTS.INIT_PID, Type.list([status, links])),
-          Type.list([
-            Type.tuple([status, Type.atom("running")]),
-            Type.tuple([links, Type.list()]),
-          ]),
-        );
-      });
-
-      it("takes a copy of the root process's PID", () => {
-        const {node, segments} = ERTS.INIT_PID;
-
-        assertInfo(
-          Type.pid(node, segments.slice()),
-          "status",
-          Type.atom("running"),
-        );
-      });
-
-      it("returns :undefined for any other PID of the client's node", () => {
-        for (const pid of [Scheduler.pidFor(9), StandardDevices.userPid]) {
-          for (const item of ["current_stacktrace", "links", "memory"]) {
-            assert.deepStrictEqual(
-              process_info(pid, Type.atom(item)),
-              Type.atom("undefined"),
-            );
-          }
-        }
-      });
-
-      it("raises ArgumentError if the item is invalid", () => {
-        for (const pid of [ERTS.INIT_PID, Scheduler.pidFor(9)]) {
-          assertInvalid([pid, atomA], invalidItemMsg);
-        }
-      });
-
-      it("raises ArgumentError if the first argument is not a PID", () => {
-        assertInvalid(
-          [atomA, Type.atom("links")],
-          buildArgumentErrorMsg(1, "not a pid"),
-        );
-      });
-
-      it("throws the error of a function that isn't ported for another valid item", () => {
-        assert.throw(
-          () => process_info(ERTS.INIT_PID, Type.atom("memory")),
-          HologramInterpreterError,
-          "Function :erlang.process_info/2 is not yet ported for the :memory item.\n",
-        );
-      });
-    });
   });
 
   describe("processes/0", () => {
     const processes = Erlang["processes/0"];
 
     const spawnWaiting = () => Scheduler.spawn(() => Scheduler.pause(null), []);
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("lists the process that asks and another one", () => {
       const {pid} = spawnWaiting();
@@ -38735,20 +38164,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(count, Type.integer(5));
       assert.deepStrictEqual(Erlang["length/1"](processes()), count);
     });
-
-    // Client-only: the server always has a scheduler.
-    it("lists the root process and the standard output devices without a scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.deepStrictEqual(
-        processes(),
-        Type.list([
-          ERTS.INIT_PID,
-          StandardDevices.userPid,
-          StandardDevices.standardErrorPid,
-        ]),
-      );
-    });
   });
 
   describe("put/2", () => {
@@ -38762,7 +38177,6 @@ describe("Erlang", () => {
     afterEach(() => {
       // Clears the process dictionary too.
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("returns :undefined for a missing key", () => {
@@ -38814,7 +38228,6 @@ describe("Erlang", () => {
     });
 
     it("leaves the dictionary of another process as it was", () => {
-      ERTS.scheduler = Scheduler;
       put(atomA, integer1);
 
       let results = null;
@@ -39459,12 +38872,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -39506,17 +38917,6 @@ describe("Erlang", () => {
         ertsErrorFrame("read_timer", Type.list([atomA])),
       ]);
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => read_timer(Erlang["make_ref/0"]()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-    });
   });
 
   describe("read_timer/2", () => {
@@ -39531,12 +38931,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -39631,17 +39029,6 @@ describe("Erlang", () => {
         ertsErrorFrame("read_timer", Type.list(args)),
       ]);
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => read_timer(Erlang["make_ref/0"](), Type.list()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-    });
   });
 
   describe("ref_to_list/1", () => {
@@ -39712,16 +39099,6 @@ describe("Erlang", () => {
     function waitingPid() {
       return Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("registers the process itself and returns true", () => {
       assertBoxedTrue(register(name, ERTS.INIT_PID));
@@ -39957,22 +39334,6 @@ describe("Erlang", () => {
         [ertsErrorFrame("register", Type.list([name, ERTS.INIT_PID]), "none")],
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const args of [
-        [name, ERTS.INIT_PID],
-        [integer1, integer2],
-      ]) {
-        assert.throw(
-          () => register(...args),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("registered/0", () => {
@@ -39982,16 +39343,6 @@ describe("Erlang", () => {
 
     // The standard output devices always have a name.
     const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("returns the names of all processes that have one", () => {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
@@ -40053,13 +39404,6 @@ describe("Erlang", () => {
         registered(),
         Type.list([Type.atom("standard_error")]),
       );
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("returns only the standard output devices when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
   });
 
@@ -40198,16 +39542,6 @@ describe("Erlang", () => {
       return process.pid;
     }
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("resumes a process that the caller suspends", () => {
       const process = spawnWaiting();
       Scheduler.suspend(Scheduler.current(), process);
@@ -40277,19 +39611,6 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError if the argument is not a PID", () => {
-      assertInvalid(atomA, buildArgumentErrorMsg(1, "not a pid"));
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, after checking the argument", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => resume_process(ERTS.INIT_PID),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-
       assertInvalid(atomA, buildArgumentErrorMsg(1, "not a pid"));
     });
   });
@@ -40452,16 +39773,6 @@ describe("Erlang", () => {
   describe("self/0", () => {
     const self = Erlang["self/0"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Client-only: the BEAM has no code that runs outside a process.
     it("returns the root process's PID outside a spawned process", () => {
       assert.strictEqual(self(), ERTS.INIT_PID);
@@ -40477,13 +39788,6 @@ describe("Erlang", () => {
 
       assert.strictEqual(process.status, "done");
       assert.strictEqual(process.result, process.pid);
-    });
-
-    // Client-only: a build without pausable execution runs everything in the root process.
-    it("returns the root process's PID when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.strictEqual(self(), ERTS.INIT_PID);
     });
   });
 
@@ -40520,16 +39824,6 @@ describe("Erlang", () => {
 
       return process;
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends to the process itself", () => {
       assert.strictEqual(send(Erlang["self/0"](), message), message);
@@ -40741,26 +40035,6 @@ describe("Erlang", () => {
         Erlang["_send/3"] = privatePort;
       }
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid destination", () => {
-      const expectedMessage =
-        "client processes need pausable execution, which is off";
-
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => send(ERTS.INIT_PID, message),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-
-      assert.throw(
-        () => send(integer1, message),
-        HologramInterpreterError,
-        expectedMessage,
-      );
-    });
   });
 
   describe("send/3", () => {
@@ -40785,16 +40059,6 @@ describe("Erlang", () => {
     ];
 
     const mailbox = () => Scheduler.current().mailbox.toArray();
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("sends to each kind of local destination, with each option", () => {
       Scheduler.register(name, Scheduler.current());
@@ -40994,17 +40258,6 @@ describe("Erlang", () => {
         Erlang["_send/3"] = privatePort;
       }
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => send(ERTS.INIT_PID, message, Type.list()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-    });
   });
 
   describe("send_after/3", () => {
@@ -41019,12 +40272,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -41229,22 +40480,6 @@ describe("Erlang", () => {
         5,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const args of [
-        [integer1, ERTS.INIT_PID, message],
-        [atomA, integer5, message],
-      ]) {
-        assert.throw(
-          () => send_after(...args),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("send_after/4", () => {
@@ -41263,13 +40498,11 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       clock.tick(1_000);
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -41534,22 +40767,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(catchError(() => send_after(...args)).stacktrace, [
         ertsErrorFrame("send_after", Type.list(args)),
       ]);
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const args of [
-        [integer1, ERTS.INIT_PID, message, Type.list()],
-        [atomA, integer5, message, atomB],
-      ]) {
-        assert.throw(
-          () => send_after(...args),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
     });
   });
 
@@ -41819,7 +41036,6 @@ describe("Erlang", () => {
 
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       // A failed process logs its error.
       sinon.stub(console, "error");
@@ -41828,7 +41044,6 @@ describe("Erlang", () => {
     afterEach(() => {
       sinon.restore();
       Scheduler.reset();
-      ERTS.scheduler = null;
       delete globalThis.Erlang_Spawn_Test;
     });
 
@@ -42037,21 +41252,6 @@ describe("Erlang", () => {
         ertsErrorFrame("spawn", Type.list([integer1])),
       ]);
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      const fun = syncFunFixture([], (_context) => atomA);
-
-      ERTS.scheduler = null;
-
-      for (const arg of [fun, integer1]) {
-        assert.throw(
-          () => spawn(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("spawn/3", () => {
@@ -42065,7 +41265,6 @@ describe("Erlang", () => {
 
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       // A failed process logs its error.
       sinon.stub(console, "error");
@@ -42074,7 +41273,6 @@ describe("Erlang", () => {
     afterEach(() => {
       sinon.restore();
       Scheduler.reset();
-      ERTS.scheduler = null;
       delete globalThis.Erlang_Spawn_Test;
     });
 
@@ -42294,38 +41492,12 @@ describe("Erlang", () => {
         ertsErrorFrame("spawn", Type.list(args)),
       ]);
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const args of [
-        [module, fun, Type.list()],
-        [integer1, integer2, integer3],
-      ]) {
-        assert.throw(
-          () => spawn(...args),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("spawn_link/3", () => {
     const spawnLink = Erlang["spawn_link/3"];
     const boom = Type.atom("boom");
     const erlang = Type.atom("erlang");
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("links the new process to the caller before it runs", () => {
       const parent = Scheduler.current();
@@ -42433,22 +41605,6 @@ describe("Erlang", () => {
         5,
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const args of [
-        [erlang, atomA, Type.list()],
-        [integer1, integer2, integer3],
-      ]) {
-        assert.throw(
-          () => spawnLink(...args),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("spawn_opt/4", () => {
@@ -42461,16 +41617,6 @@ describe("Erlang", () => {
     const monitor = Type.atom("monitor");
 
     const option = (key, value) => Type.tuple([Type.atom(key), value]);
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("with no options spawns the process without a link or a monitor", () => {
       const pid = spawnOpt(erlang, isAtom, args, Type.list());
@@ -43216,22 +42362,6 @@ describe("Erlang", () => {
         ]);
       }
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
-      ERTS.scheduler = null;
-
-      for (const callArgs of [
-        [erlang, isAtom, args, Type.list()],
-        [integer1, integer2, integer3, atomA],
-      ]) {
-        assert.throw(
-          () => spawnOpt(...callArgs),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("spawn_request_abandon/1", () => {
@@ -43239,7 +42369,6 @@ describe("Erlang", () => {
 
     it("returns false for a spawn request, which is answered already", () => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         const ref = Erlang_Erts_Internal["spawn_request/4"](
@@ -43255,7 +42384,6 @@ describe("Erlang", () => {
         assert.equal(Scheduler.current().mailbox.length, 1);
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -43420,12 +42548,10 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -43498,17 +42624,6 @@ describe("Erlang", () => {
         [ertsErrorFrame("start_timer", Type.list(args))],
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => start_timer(integer1, ERTS.INIT_PID, message),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
-    });
   });
 
   describe("start_timer/4", () => {
@@ -43524,13 +42639,11 @@ describe("Erlang", () => {
       });
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
       clock.tick(1_000);
     });
 
     afterEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = null;
       clock.restore();
     });
 
@@ -43606,17 +42719,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(
         catchError(() => start_timer(...args)).stacktrace,
         [ertsErrorFrame("start_timer", Type.list(args), "badopt")],
-      );
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => start_timer(integer1, ERTS.INIT_PID, message, Type.list()),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
       );
     });
   });
@@ -43801,7 +42903,6 @@ describe("Erlang", () => {
     });
 
     it("changes the heap defaults of the processes spawned after it", () => {
-      ERTS.scheduler = Scheduler;
       Scheduler.reset();
 
       try {
@@ -43832,7 +42933,6 @@ describe("Erlang", () => {
         }
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     });
 
@@ -44374,16 +43474,6 @@ describe("Erlang", () => {
       // Spawns a process that waits, and returns it.
       const spawnWaiting = () => spawnSetter(wallTime, off).process;
 
-      beforeEach(() => {
-        ERTS.scheduler = Scheduler;
-        Scheduler.reset();
-      });
-
-      afterEach(() => {
-        Scheduler.reset();
-        ERTS.scheduler = null;
-      });
-
       it("counts the multi_scheduling blocks of a process", () => {
         for (const [action, state] of [
           ["unblock", "enabled"],
@@ -44560,28 +43650,6 @@ describe("Erlang", () => {
         assert.deepStrictEqual(system_info(systemLogger), logger);
       });
 
-      // Client-only: the BEAM always has a scheduler.
-      it("work without a scheduler", () => {
-        ERTS.scheduler = null;
-
-        assert.deepStrictEqual(
-          system_flag(multiScheduling, Type.atom("block")),
-          Type.atom("blocked"),
-        );
-
-        system_flag(wallTime, on);
-        assert.deepStrictEqual(system_flag(wallTime, off), on);
-
-        for (const flag of [sequentialTracer, systemLogger]) {
-          system_flag(flag, ERTS.INIT_PID);
-
-          assert.deepStrictEqual(
-            system_flag(flag, ERTS.INIT_PID),
-            ERTS.INIT_PID,
-          );
-        }
-      });
-
       it("raises ArgumentError on an invalid value", () => {
         const ended = spawnWaiting();
         end(ended);
@@ -44690,13 +43758,11 @@ describe("Erlang", () => {
     // Runs the function with a scheduler, which the items that answer in a message need.
     const withScheduler = (fun) => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         fun();
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
     };
 
@@ -45147,7 +44213,6 @@ describe("Erlang", () => {
       const item = Type.atom("process_count");
 
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       try {
         // The root process, user and standard_error
@@ -45162,18 +44227,7 @@ describe("Erlang", () => {
         assert.deepStrictEqual(system_info(item), Type.integer(3));
       } finally {
         Scheduler.reset();
-        ERTS.scheduler = null;
       }
-    });
-
-    // Client-only: on the server there's always a scheduler.
-    it("returns the same process count without a scheduler", () => {
-      assert.isNull(ERTS.scheduler);
-
-      assert.deepStrictEqual(
-        system_info(Type.atom("process_count")),
-        Type.integer(3),
-      );
     });
 
     it("returns that schedulers aren't bound to CPUs", () => {
@@ -45614,8 +44668,8 @@ describe("Erlang", () => {
         );
       });
 
-      // Client-only: on the server there's always a scheduler.
-      it("returns the root process and the devices without a scheduler", () => {
+      // Client-only: on the BEAM there are always other processes.
+      it("returns the root process and the devices when there are no other processes", () => {
         assert.strictEqual(
           report("procs"),
           `=proc:${root}\nState: Running\nSpawned as: erl_init:start/2\nMessage queue length: 0\nReductions: 0\n` +
@@ -45918,15 +44972,9 @@ describe("Erlang", () => {
     describe("a PID saved by an earlier page load", () => {
       const clientCreation = ERTS.nodeTable.clientCreation;
 
-      beforeEach(() => {
-        Scheduler.reset();
-        ERTS.scheduler = Scheduler;
-      });
-
       afterEach(() => {
         ERTS.nodeTable.clientCreation = clientCreation;
         Scheduler.reset();
-        ERTS.scheduler = null;
       });
 
       function spawnWaiting() {
@@ -47386,16 +46434,6 @@ describe("Erlang", () => {
     const send = Erlang["send/2"];
     const unalias = Erlang["unalias/1"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("takes the alias away, so messages to it are dropped", () => {
       const ref = alias(Type.list());
       send(ref, integer1);
@@ -47451,19 +46489,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(catchError(() => unalias(atomA)).stacktrace, [
         ertsErrorFrame("unalias", Type.list([atomA])),
       ]);
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const arg of [Erlang["make_ref/0"](), atomA]) {
-        assert.throw(
-          () => unalias(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
     });
   });
 
@@ -48148,16 +47173,6 @@ describe("Erlang", () => {
     const link = Erlang["link/1"];
     const unlink = Erlang["unlink/1"];
 
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("takes the link away from both ends", () => {
       const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       Scheduler.run();
@@ -48229,19 +47244,6 @@ describe("Erlang", () => {
         ertsErrorFrame("unlink", Type.list([atomA])),
       ]);
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const arg of [ERTS.INIT_PID, atomA]) {
-        assert.throw(
-          () => unlink(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("unregister/1", () => {
@@ -48256,16 +47258,6 @@ describe("Erlang", () => {
         buildArgumentErrorMsg(1, "not a pid"),
       );
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     // Client-only: only a page has web workers.
     it("raises ArgumentError for a standard output device of the page in a web worker", () => {
@@ -48349,19 +47341,6 @@ describe("Erlang", () => {
         [ertsErrorFrame("unregister", Type.list([integer1]))],
       );
     });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      ERTS.scheduler = null;
-
-      for (const arg of [name, integer1]) {
-        assert.throw(
-          () => unregister(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
-    });
   });
 
   describe("whereis/1", () => {
@@ -48375,16 +47354,6 @@ describe("Erlang", () => {
         buildArgumentErrorMsg(1, "not an atom"),
       );
     }
-
-    beforeEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     it("returns the PID of the process itself", () => {
       Scheduler.register(name, Scheduler.current());
@@ -48485,22 +47454,6 @@ describe("Erlang", () => {
       assert.deepStrictEqual(catchError(() => whereis(integer1)).stacktrace, [
         ertsErrorFrame("whereis", Type.list([integer1])),
       ]);
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("finds only the standard output devices when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.strictEqual(whereis(Type.atom("user")), StandardDevices.userPid);
-
-      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
-    });
-
-    // Client-only: the BEAM always has a scheduler.
-    it("raises ArgumentError for a non-atom also when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assertNotAnAtom(integer1);
     });
   });
 

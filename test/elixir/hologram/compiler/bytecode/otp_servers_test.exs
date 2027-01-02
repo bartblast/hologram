@@ -665,21 +665,6 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       assert raw_text =~ "internal_log_event => true"
     end
 
-    test "prints a broken message without its error with pausable execution off", %{
-      tmp_dir: tmp_dir
-    } do
-      {results, printed} =
-        @failing_source
-        |> compile_erlang()
-        |> run_js_with_console([sync_bad_format: []], tmp_dir,
-          pausable: nil,
-          setup_js: log_level_js("debug") <> "ERTS.scheduler = null;\n"
-        )
-
-      assert results == [ok: :ok]
-      assert printed == [error: ~s'[error] FORMATTER CRASH: {"~p",[a,b]}']
-    end
-
     # A message fun gets its domain from what it returns first, then from the process, whose metadata is
     # read after the fun ran.
     test "leaves out the reports that Logger does by default", %{tmp_dir: tmp_dir} do

@@ -38,7 +38,7 @@ defmodule Hologram.Compiler.BodyAtomsTest do
   end
 
   defp list_compiled(beam_file, opts) do
-    js = Bytecode.compile(beam_file, BytecodeRunner.families(), opts)
+    js = Bytecode.compile(beam_file, Bytecode.families(), opts)
     names = list(js)
 
     {extracted_js, shared_names} = SharedNames.extract(js)

@@ -178,7 +178,8 @@ export default class Interpreter {
       : defaultValue;
   }
 
-  // The :erlang.apply/3 that plain code calls. A function that waits raises where it would wait (see
+  // The :erlang.apply/3 that compiled code calls for a function that has no entry block, so it can't
+  // pause. A function that waits all the same, through a port, raises where it would wait (see
   // raiseCantWaitHereError()).
   static applySync(module, fun, args) {
     return Erlang["apply/3"](module, fun, args);
@@ -428,7 +429,7 @@ export default class Interpreter {
     return Interpreter.#callCheckedFun(fun, argsArray);
   }
 
-  // The callAnonymousFunction() code that can't wait makes: plain code, the ports and the manually
+  // The callAnonymousFunction() code that can't wait makes: callFun(), the ports and the manually
   // ported functions that call a callback. A callback that waits raises where it would wait (see
   // raiseCantWaitHereError()). The caller, when given, is the text that names the function making the
   // call, which that error then names.
@@ -492,25 +493,10 @@ export default class Interpreter {
     return fun.lambda(...argsArray, ...fun.env);
   }
 
-  // Calls the fun in bytecode-compiled code's call_fun and call_fun2. Raises badfun for a term that
-  // isn't a fun.
+  // Calls the fun in bytecode-compiled code's call_fun and call_fun2 when it has no entry block, so it
+  // can't pause. Raises badfun for a term that isn't a fun.
   static callFun(fun, argsArray) {
     return Interpreter.callAnonymousFunctionSync(fun, argsArray);
-  }
-
-  // Calls the fun in bytecode-compiled code's tail fun call, made of call_fun or call_fun2
-  // followed by deallocate and return, which the BEAM drops the caller's frame on. The fun runs
-  // with that frame hidden. When the fun can't take the args, the BEAM instead keeps that frame,
-  // at the call's line, and the BEAM's interpreter also keeps the frame below it, the one the
-  // caller returns to. Hologram follows the interpreter, which the ARM JIT differs from here.
-  static callFunLast(fun, argsArray) {
-    if (!Interpreter.canCallFun(fun, argsArray)) {
-      Interpreter.raiseFunCallError(fun, argsArray);
-    }
-
-    Interpreter.markTailCall();
-
-    return Interpreter.callCheckedFunSync(fun, argsArray);
   }
 
   // Whether the call of fun with the args (a JS array of terms) gets as far as running the fun. When
@@ -734,7 +720,7 @@ export default class Interpreter {
   // args, and returns what Scheduler.remoteAsk() gives when it has to ask. So an answer of the slot's own needs
   // no pause. In any other code, and when JS code calls it, it isn't given true. When it has to ask, it then
   // calls raisePortCantWaitError(), or does what it can without an answer, like link/1,2 and
-  // is_process_alive/1. Without the scheduler there's only the root process, so it's a plain port then.
+  // is_process_alive/1.
   static defineAskingPort(moduleExName, functionName, arity, port) {
     const fun = Interpreter.defineErlangFunction(
       moduleExName,
@@ -743,10 +729,8 @@ export default class Interpreter {
       port,
     );
 
-    if (ERTS.scheduler !== null) {
-      const frame = CallStack.newFrame(moduleExName, functionName, arity);
-      fun.entry = ERTS.scheduler.askingPortEntry(frame, fun, arity);
-    }
+    const frame = CallStack.newFrame(moduleExName, functionName, arity);
+    fun.entry = ERTS.scheduler.askingPortEntry(frame, fun, arity);
 
     return fun;
   }
@@ -980,7 +964,7 @@ export default class Interpreter {
   // A function defined with client stacktraces off has its bare code as the entry block, so its calls
   // don't read the setting, which would make them slower, and never have a call stack frame. One
   // defined with them on reads the setting on each call, like a plain function. So Hologram.config
-  // and ERTS.scheduler have to be set before the functions are defined.
+  // has to be set before the functions are defined.
   //
   // The code and the function returned both keep a call stack frame of the function, which tells what a
   // waiting process is in when it has no frames (see Scheduler.stackFrames()). The code of a group of functions,
@@ -999,7 +983,7 @@ export default class Interpreter {
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
     Type.atom(functionName);
 
-    const fun = (...args) => Interpreter.scheduler().callEntry(fun.entry, args);
+    const fun = (...args) => ERTS.scheduler.callEntry(fun.entry, args);
 
     if (catches) {
       code.catches = true;
@@ -1010,7 +994,7 @@ export default class Interpreter {
     fun.frame = frame;
 
     fun.entry = globalThis.Hologram.config.stacktraces
-      ? Interpreter.scheduler().tracedEntry(frame, code)
+      ? ERTS.scheduler.tracedEntry(frame, code)
       : code;
 
     const moduleProxy = globalThis[moduleJsName];
@@ -1039,24 +1023,12 @@ export default class Interpreter {
   // Registers a port that waits: a JS function that takes terms and returns a promise of a term. The
   // module is given by its atom text, also an Elixir one. A process that calls the port waits for the
   // promise, while the other processes go on, and an error the promise is rejected with is thrown
-  // where the process waits. In code that can't wait, and in a build without pausable execution, a
-  // call raises before the port runs.
+  // where the process waits. In code that can't wait, a call raises before the port runs.
   //
   // What the port does before its first await runs as a part of the calling process. After it,
   // another process can be the running one, so the port has to read what it needs of its process, and
   // raise errors that need a stacktrace, before that.
   static defineWaitingPort(moduleExName, functionName, arity, port) {
-    if (ERTS.scheduler === null) {
-      // Without the scheduler all the code runs in the root process.
-      return Interpreter.defineErlangFunction(
-        moduleExName,
-        functionName,
-        arity,
-        () =>
-          Interpreter.raisePortCantWaitError(moduleExName, functionName, arity),
-      );
-    }
-
     return Interpreter.definePausableFunction(
       moduleExName,
       functionName,
@@ -1946,18 +1918,6 @@ export default class Interpreter {
     throw new HologramInterpreterError(message, {isUnported: true});
   }
 
-  // For compiled receive: called when no message matches and the process would have to wait for one
-  // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
-  // its process wait instead of running a wait, so only plain code calls it for one.
-  static raiseReceiveWouldWait() {
-    // The next receive has to start at the first message.
-    Interpreter.receiveReset();
-
-    throw new HologramInterpreterError(
-      "receive has no matching message and would have to wait, which compiled code can't do yet",
-    );
-  }
-
   // Raises in place of a call to a function that runs only on the server, which
   // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/1). The
   // caller is the Module.function/arity text of the function making the call,
@@ -2005,51 +1965,48 @@ export default class Interpreter {
 
   // For compiled receive: ties the marker that receiveMarkerReserve() gave to the reference made after
   // it (the recv_marker_bind instruction).
-  //
-  // Unlike the other receive functions, the marker ones do nothing in a build without the scheduler,
-  // since a function can make a reference there and return without reaching its receive.
   static receiveMarkerBind(marker, ref) {
-    ERTS.scheduler?.bindMarker(marker, ref);
+    ERTS.scheduler.bindMarker(marker, ref);
   }
 
   // For compiled receive: drops the marker of the reference (the recv_marker_clear instruction).
   static receiveMarkerClear(ref) {
-    ERTS.scheduler?.clearMarker(ref);
+    ERTS.scheduler.clearMarker(ref);
   }
 
   // For compiled receive: marks the end of the mailbox before a reference is made (the
   // recv_marker_reserve instruction). Returns the marker, or null when there's nothing to skip.
   static receiveMarkerReserve() {
-    return ERTS.scheduler?.reserveMarker() ?? null;
+    return ERTS.scheduler.reserveMarker();
   }
 
   // For compiled receive: makes the receive skip the messages older than the reference (the
   // recv_marker_use instruction).
   static receiveMarkerUse(ref) {
-    ERTS.scheduler?.useMarker(ref);
+    ERTS.scheduler.useMarker(ref);
   }
 
   // For compiled receive: moves on to the next message (the loop_rec_end instruction).
   static receiveNext() {
-    Interpreter.scheduler().nextMessage();
+    ERTS.scheduler.nextMessage();
   }
 
   // For compiled receive: the message to match next, or undefined when there are no more messages
   // (the loop_rec instruction).
   static receivePeek() {
-    return Interpreter.scheduler().peekMessage();
+    return ERTS.scheduler.peekMessage();
   }
 
   // For compiled receive: takes the message that matched out of the mailbox (the remove_message
   // instruction). The next receive starts at the first message.
   static receiveRemove() {
-    Interpreter.scheduler().removeMessage();
+    ERTS.scheduler.removeMessage();
   }
 
   // For compiled receive: makes the next receive start at the first message (the timeout
   // instruction).
   static receiveReset() {
-    Interpreter.scheduler().resetReceive();
+    ERTS.scheduler.resetReceive();
   }
 
   // For compiled receive: the timeout term of an after clause as a JS number of milliseconds, or
@@ -2067,16 +2024,6 @@ export default class Interpreter {
     Interpreter.receiveReset();
 
     throw new HologramBoxedError(Type.atom("timeout_value"));
-  }
-
-  // For compiled receive: called when no message matches and the receive has a timeout (the
-  // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
-  // the timeout instruction, runs the after clause. A pausable function makes its process wait
-  // instead, so only plain code calls it.
-  static receiveWaitTimeout(term) {
-    if (Interpreter.receiveTimeout(term) !== 0) {
-      Interpreter.raiseReceiveWouldWait();
-    }
   }
 
   // With keepsExisting, an alias that is already bound stays as it is: a script loaded later has its
@@ -2130,18 +2077,6 @@ export default class Interpreter {
     }
 
     return null;
-  }
-
-  // Returns the scheduler's class (see erts/scheduler.mjs), or throws in a build that doesn't ship
-  // it.
-  static scheduler() {
-    if (ERTS.scheduler === null) {
-      throw new HologramInterpreterError(
-        "client processes need pausable execution, which is off",
-      );
-    }
-
-    return ERTS.scheduler;
   }
 
   // Records where execution has reached on the current frame, so the frame
@@ -3453,10 +3388,10 @@ export default class Interpreter {
   }
 
   // The error handler module that the current process set with the error_handler flag, or null when it
-  // has the default one. A build without the scheduler has no flags.
+  // has the default one.
   static #errorHandler() {
     const errorHandler =
-      ERTS.scheduler?.current().flags?.get("error_handler") ?? null;
+      ERTS.scheduler.current().flags?.get("error_handler") ?? null;
 
     return errorHandler === null ||
       Type.atomToString(errorHandler) === "error_handler"
@@ -3876,7 +3811,7 @@ export default class Interpreter {
     };
 
     fun.entry = () => {
-      const scheduler = Interpreter.scheduler();
+      const scheduler = ERTS.scheduler;
 
       return scheduler.enterFunction(
         ...callFor(scheduler.state.x.slice(0, arity)),

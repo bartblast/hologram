@@ -71,7 +71,6 @@ describe("WorkerRuntime", () => {
         "keptTimeOffset",
         "lastNowMicroseconds",
         "localTermHashSeed",
-        "scheduler",
         "threads",
         "workerPool",
       ],
@@ -81,7 +80,10 @@ describe("WorkerRuntime", () => {
     [TrustedTypes, ["cachedPolicy"]],
     [Threads, ["handlers"]],
     [WorkerRuntime, ["dataLayer", "failureReason"]],
-    [globalThis, ["addEventListener", "importScripts", "postMessage"]],
+    [
+      globalThis,
+      ["addEventListener", "document", "importScripts", "postMessage"],
+    ],
     [
       globalThis.Hologram,
       ["assetManifest", "pendingDataModel", "pendingScripts", "sync"],
@@ -184,7 +186,6 @@ describe("WorkerRuntime", () => {
     Scheduler.reset();
     Threads.reset();
     Threads.handlers = {};
-    ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
     ERTS.workerPool = {maxSize: 1};
 
@@ -485,6 +486,9 @@ describe("WorkerRuntime", () => {
     it("fails when the data model bundle left nothing behind", () => {
       delete globalThis.Hologram.sync;
       scriptBodies[DATA_MODEL_PATH] = () => {};
+
+      // A worker has none.
+      delete globalThis.document;
 
       start({scripts: [scriptA]});
 

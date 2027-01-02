@@ -63,7 +63,6 @@ describe("WorkerPool", () => {
         "keptTimeOffset",
         "lastNowMicroseconds",
         "localTermHashSeed",
-        "scheduler",
         "threads",
         "workerPool",
       ],
@@ -303,7 +302,6 @@ describe("WorkerPool", () => {
     Threads.handlers = {};
     ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
-    ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
     ERTS.workerPool = WorkerPool;
 

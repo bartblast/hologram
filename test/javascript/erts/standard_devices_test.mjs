@@ -102,17 +102,6 @@ describe("StandardDevices", () => {
     );
   });
 
-  describe("groupLeader", () => {
-    it("is the user device by default", () => {
-      assert.strictEqual(StandardDevices.groupLeader, StandardDevices.userPid);
-    });
-
-    it("can be set", () => {
-      StandardDevices.groupLeader = ERTS.INIT_PID;
-      assert.strictEqual(StandardDevices.groupLeader, ERTS.INIT_PID);
-    });
-  });
-
   describe("display()", () => {
     it("prints the term in Erlang syntax as a line on user", () => {
       StandardDevices.display(tuple([atom("a"), bin("b"), list([int(1)])]));
@@ -951,7 +940,7 @@ describe("StandardDevices", () => {
       assert.deepStrictEqual(calls, [["log", "b"]]);
     });
 
-    it("drops the held line, the terminal and the group leader", () => {
+    it("drops the held line and the terminal", () => {
       StandardDevices.write("user", "a");
       StandardDevices.reset();
       clock.runAll();
@@ -960,11 +949,9 @@ describe("StandardDevices", () => {
       assert.strictEqual(clock.countTimers(), 0);
 
       StandardDevices.terminal = {write: () => {}};
-      StandardDevices.groupLeader = ERTS.INIT_PID;
       StandardDevices.reset();
 
       assert.isNull(StandardDevices.terminal);
-      assert.strictEqual(StandardDevices.groupLeader, StandardDevices.userPid);
     });
   });
 

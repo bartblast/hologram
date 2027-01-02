@@ -52,7 +52,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   def encode({:call_fun2, _tag, arity, fun}, context), do: encode_call(context, fun, arity)
 
   # The pseudo-instructions the layout makes of a fun call followed by deallocate and return.
-  # callFunLast() hides the caller's frame itself, after checking the call, since the BEAM keeps
+  # $.callFunLast() hides the caller's frame itself, after checking the call, since the BEAM keeps
   # it when the fun can't take the args.
   def encode({:call_fun_last, arity}, context),
     do: encode_tail_call(context, {:x, arity}, arity)
@@ -60,9 +60,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   def encode({:call_fun2_last, _tag, arity, fun}, context),
     do: encode_tail_call(context, fun, arity)
 
-  # In pausable code the scheduler makes the call: it enters a fun that can pause through its loop,
-  # and calls any other fun as plain code does.
-  defp encode_call(%Context{mode: :pausable} = context, fun, arity) do
+  # The scheduler makes the call: it enters a fun that can pause through its loop, and calls any other
+  # fun directly.
+  defp encode_call(context, fun, arity) do
     {args_js, args_context} = call_args_js(context, fun, arity)
 
     target_js = %{
@@ -76,24 +76,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     {[Context.location_js(context), js], new_context}
   end
 
-  defp encode_call(context, fun, arity) do
-    {args_js, args_context} = call_args_js(context, fun, arity)
-    {x0, new_context} = Context.register(args_context, {:x, 0})
-
-    {[Context.location_js(context), "#{x0} = Interpreter.callFun(#{args_js});"], new_context}
-  end
-
-  defp encode_tail_call(%Context{mode: :pausable} = context, fun, arity) do
+  defp encode_tail_call(context, fun, arity) do
     {args_js, new_context} = call_args_js(context, fun, arity)
 
     {[Context.location_js(context), "return $.callFunLast(", args_js, ");"], new_context}
-  end
-
-  defp encode_tail_call(context, fun, arity) do
-    {args_js, new_context} = call_args_js(context, fun, arity)
-    result = "Interpreter.callFunLast(#{args_js})"
-
-    {[Context.location_js(context), Context.return_js(context, result)], new_context}
   end
 
   # The args of the runtime function that calls the fun.

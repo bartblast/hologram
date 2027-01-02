@@ -91,9 +91,10 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
     :ok
   end
 
-  # Runs the calls with plain functions and as pausable code, which has to give the same.
+  # Runs the calls with the pausable functions of a build and with every function pausable, which has to
+  # give the same.
   defp run(calls, tmp_dir) do
-    results = run(calls, tmp_dir, nil)
+    results = run(calls, tmp_dir, :listed)
     assert run(calls, tmp_dir, :all) == results
 
     results
@@ -116,7 +117,9 @@ defmodule Hologram.Compiler.Bytecode.HologramLoggerTest do
     |> run_js(calls, tmp_dir,
       other_modules: other_modules,
       pausable: pausable,
-      ported: erlang_ports ++ CallGraph.manually_ported_elixir_mfas(),
+      ported:
+        [{:bytecode_runner_js, :printed, 0} | erlang_ports] ++
+          CallGraph.manually_ported_elixir_mfas(),
       setup_js: ported_functions_js() <> console_js()
     )
   end

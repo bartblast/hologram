@@ -867,7 +867,6 @@ describe("Scheduler", () => {
     });
 
     it("spawn() in a web worker puts the worker's slot in the PID, as spawner and home", () => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -880,14 +879,12 @@ describe("Scheduler", () => {
         assert.strictEqual(ProcessNumber.homeSlot(process1.id), 2);
         assert.strictEqual(ProcessNumber.spawnerSlot(process1.id), 2);
       } finally {
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Threads.reset();
       }
     });
 
     it("lookup() finds a web worker's process by the PID list_to_pid/1 reads back", () => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
 
@@ -899,7 +896,6 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(pid, process.pid);
         assert.strictEqual(Scheduler.lookup(pid), process);
       } finally {
-        ERTS.scheduler = null;
         ERTS.threads = null;
         Threads.reset();
       }
@@ -945,10 +941,8 @@ describe("Scheduler", () => {
 
   describe("in a web worker", () => {
     const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
-    const originalScheduler = ERTS.scheduler;
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       Threads.ownSlot = 2;
     });
@@ -956,7 +950,6 @@ describe("Scheduler", () => {
     afterEach(() => {
       Scheduler.reset();
       Threads.reset();
-      ERTS.scheduler = originalScheduler;
       ERTS.threads = null;
     });
 
@@ -3562,16 +3555,8 @@ describe("Scheduler", () => {
       );
     });
 
-    it("the root process starts with the one of the standard output devices", () => {
-      StandardDevices.groupLeader = pid1;
-      assert.strictEqual(Scheduler.current().groupLeader, pid1);
-
-      StandardDevices.groupLeader = pid2;
-      assert.strictEqual(Scheduler.current().groupLeader, pid1);
-    });
-
     it("the standard output devices have the user device", () => {
-      StandardDevices.groupLeader = pid1;
+      Scheduler.current().groupLeader = pid1;
 
       for (const pid of [
         StandardDevices.userPid,
@@ -5776,8 +5761,6 @@ describe("Scheduler", () => {
     }
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-
       for (const functionName of ["undefined_function", "undefined_lambda"]) {
         Interpreter.defineErlangFunction("aaa_handler", functionName, 3, () =>
           Type.atom("asked"),
@@ -5789,7 +5772,6 @@ describe("Scheduler", () => {
       delete globalThis.Erlang_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Handler;
       Scheduler.reset();
-      ERTS.scheduler = null;
     });
 
     it("waits for an exported function that waits", async () => {
@@ -7158,7 +7140,6 @@ describe("Scheduler", () => {
 
     it("gives the member of a group that waits for a promise, in the promise's own then()", () => {
       globalThis.Hologram.config.stacktraces = false;
-      ERTS.scheduler = Scheduler;
       const answers = [];
 
       // Asks directly, and in a function that JS calls in the process.
@@ -7187,11 +7168,7 @@ describe("Scheduler", () => {
         return Scheduler.awaitPromise(new MyPromise(() => {}), stack.pop());
       }, []);
 
-      try {
-        Scheduler.run();
-      } finally {
-        ERTS.scheduler = null;
-      }
+      Scheduler.run();
 
       assert.strictEqual(process.status, "waiting");
 
@@ -11734,13 +11711,11 @@ describe("Scheduler", () => {
           };
 
           beforeEach(() => {
-            ERTS.scheduler = Scheduler;
             globalThis.Hologram.config.stacktraces = true;
           });
 
           afterEach(() => {
             globalThis.Hologram.config.stacktraces = false;
-            ERTS.scheduler = null;
           });
 
           for (const [handlerKind, define] of [
@@ -11852,14 +11827,9 @@ describe("Scheduler", () => {
           );
         }
 
-        beforeEach(() => {
-          ERTS.scheduler = Scheduler;
-        });
-
         afterEach(() => {
           delete globalThis.Erlang_Aaa_Handler;
           Scheduler.reset();
-          ERTS.scheduler = null;
         });
 
         it("gives the entry of undefined_function/3 for a missing function", () => {
@@ -12437,6 +12407,18 @@ describe("Scheduler", () => {
       Scheduler.callFunLast(fun, [c]);
       assert.deepStrictEqual(x, [a]);
     });
+
+    it("callFunLast() hides the caller's frame when the fun's code isn't on the page, unlike callFun()", () => {
+      const fun = buildCompiledFun(1, [], Interpreter.PENDING_LAMBDA);
+
+      enterCaller();
+
+      assert.throw(() => Scheduler.callFun(fun, [a]));
+      assert.isFalse(CallStack.peek().hidden);
+
+      assert.throw(() => Scheduler.callFunLast(fun, [a]));
+      assert.isTrue(CallStack.peek().hidden);
+    });
   });
 
   describe("call stacks", () => {
@@ -12546,15 +12528,6 @@ describe("Scheduler", () => {
     const name1 = Type.atom("my_name_1");
     const name2 = Type.atom("my_name_2");
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Spawns a process that takes both names and then runs the given block.
     function spawnNamed(next) {
       return Scheduler.spawn(() => {
@@ -12620,15 +12593,6 @@ describe("Scheduler", () => {
     const requester2 = Type.atom("my_requester_2");
     const resource = Type.atom("my_resource");
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     // Spawns a process that takes the lock and then runs the given block.
     function spawnLocking(next) {
       return Scheduler.spawn(() => {
@@ -12683,15 +12647,6 @@ describe("Scheduler", () => {
   describe("ETS tables of ended processes", () => {
     const data = Type.atom("my_data");
     const tableName = Type.atom("my_table");
-
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
 
     function createTable(options = {}) {
       return EtsTables.create({
@@ -13430,8 +13385,6 @@ describe("Scheduler", () => {
   });
 
   describe("limit per turn of the event loop", () => {
-    const originalScheduler = ERTS.scheduler;
-
     let log, now;
 
     // Takes the given number of milliseconds, and logs the name.
@@ -13527,8 +13480,6 @@ describe("Scheduler", () => {
     beforeEach(() => {
       log = [];
       now = 1_000;
-
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
       sinon.stub(performance, "now").callsFake(() => now);
     });
@@ -13536,8 +13487,6 @@ describe("Scheduler", () => {
     afterEach(() => {
       Scheduler.reset();
       Threads.reset();
-
-      ERTS.scheduler = originalScheduler;
       ERTS.threads = null;
     });
 
@@ -14514,7 +14463,6 @@ describe("Scheduler", () => {
         });
 
         it("is thrown by a pausable function JS code calls, and ends the process", () => {
-          ERTS.scheduler = Scheduler;
           Interpreter.definePausableFunction(
             "call_entry_test",
             "exit_self",
@@ -14542,7 +14490,6 @@ describe("Scheduler", () => {
             assert.throws(() => module["exit_self/0"](), ProcessExit);
           } finally {
             delete globalThis[Interpreter.moduleJsName("call_entry_test")];
-            ERTS.scheduler = null;
           }
         });
       });
@@ -14644,8 +14591,6 @@ describe("Scheduler", () => {
     });
 
     it("starts the process here with the worker pool when no other slot is set", () => {
-      const originalScheduler = ERTS.scheduler;
-      ERTS.scheduler = Scheduler;
       ERTS.threads = Threads;
 
       try {
@@ -14654,7 +14599,6 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(pid, clientPid(3));
         assert.strictEqual(Scheduler.lookup(pid).status, "runnable");
       } finally {
-        ERTS.scheduler = originalScheduler;
         ERTS.threads = null;
         Threads.reset();
       }
@@ -15818,8 +15762,6 @@ describe("Scheduler", () => {
       });
 
       it("keeps linked processes and ETS tables after a turn, until the process crashes", () => {
-        ERTS.scheduler = Scheduler;
-
         try {
           let linked;
           let table;
@@ -15856,7 +15798,6 @@ describe("Scheduler", () => {
           assert.strictEqual(EtsTables.owned.size, 0);
         } finally {
           Scheduler.reset();
-          ERTS.scheduler = null;
         }
       });
 

@@ -28,7 +28,6 @@ defineRuntimeGlobals();
 
 describe("SharedState", () => {
   const originalHandlers = Threads.handlers;
-  const originalScheduler = ERTS.scheduler;
 
   const app = Type.atom("my_app");
   const key = Type.atom("my_key");
@@ -135,7 +134,6 @@ describe("SharedState", () => {
     Scheduler.reset();
     Threads.reset();
     Threads.handlers = {};
-    ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
 
     ApplicationEnv.clear();
@@ -158,7 +156,6 @@ describe("SharedState", () => {
     Threads.handlers = originalHandlers;
     ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
-    ERTS.scheduler = originalScheduler;
     ERTS.threads = null;
     ERTS.workingDirectory = "/$hologram/files";
   });

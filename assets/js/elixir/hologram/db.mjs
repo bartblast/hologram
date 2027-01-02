@@ -80,7 +80,7 @@ function aliasName(value) {
 // batch can also be the one of an action that has nothing to do with the process. An action runs in
 // its component's process (see ComponentProcesses), which doesn't count as a spawned one.
 function currentBatch(verb) {
-  if (ERTS.scheduler?.isSpawnedProcessRunning()) {
+  if (ERTS.scheduler.isSpawnedProcessRunning()) {
     Interpreter.raiseMisuseError(
       `${verb} was called in a spawned process - only an action's own code can write, not a process it spawned`,
     );

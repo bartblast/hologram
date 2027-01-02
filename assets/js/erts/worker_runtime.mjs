@@ -7,7 +7,6 @@ import Deserializer from "../deserializer.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramRuntimeError from "../errors/runtime_error.mjs";
-import Interpreter from "../interpreter.mjs";
 import NodeTable from "./node_table.mjs";
 import PageCode from "../page_code.mjs";
 import PortedFunctions from "../ported_functions.mjs";
@@ -121,7 +120,7 @@ export default class WorkerRuntime {
         Type.ignoringNewAtoms(() => Deserializer.deserialize(serializedCall)),
       );
 
-      const scheduler = Interpreter.scheduler();
+      const scheduler = ERTS.scheduler;
 
       // A promise when the function pauses.
       const result = await scheduler.start(

@@ -654,8 +654,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       module = :exceptions_test_pausable_frames
 
-      for pausable <- [nil, :all] do
+      for pausable <- [:listed, :all] do
         assert run_js(compile_erlang(source), [{:f, [3]}], tmp_dir,
+                 ported: [{:bytecode_runner_js, :frames, 0}],
                  stacktraces: true,
                  setup_js: frames_js(module),
                  pausable: pausable
@@ -1208,7 +1209,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
         log: []
       ]
 
-      assert run_js(compile_erlang(source), calls, tmp_dir, setup_js: setup_js) == [
+      ported = [{:bytecode_runner_js, :log, 0}, {:bytecode_runner_js, :observe, 1}]
+      opts = [ported: ported, setup_js: setup_js]
+
+      assert run_js(compile_erlang(source), calls, tmp_dir, opts) == [
                {:ok, {:error, :a}},
                {:ok, {:throw, :a}},
                {:ok, :a},

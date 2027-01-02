@@ -1320,12 +1320,10 @@ export function resetNodeTable() {
 
 // Calls the function in a spawned process, and returns what it returned or throws what it threw.
 export function runInProcess(callable) {
-  const previousScheduler = ERTS.scheduler;
   let outcome = null;
 
   ComponentProcesses.reset();
   Scheduler.reset();
-  ERTS.scheduler = Scheduler;
 
   try {
     Scheduler.spawn((stack) => {
@@ -1342,7 +1340,6 @@ export function runInProcess(callable) {
   } finally {
     ComponentProcesses.reset();
     Scheduler.reset();
-    ERTS.scheduler = previousScheduler;
   }
 
   if ("error" in outcome) {
@@ -1382,6 +1379,29 @@ export function setDevTools() {
 // What the snapshot of the given entry is kept under when its page is under the address bar's URL.
 export function snapshotKeyOf(historyId) {
   return PageSnapshots.key(historyId, ownUrl());
+}
+
+// Stubs the action/3 function of every component with the given body, and returns the stub, which gets
+// the action's name, params and component struct. The functions looked up for anything else are the real
+// ones. A promise the body returns is what starting a process that waits gives. The caller restores
+// Interpreter.namedFunction.
+export function stubActionFunction(body) {
+  const actionStub = sinon.stub().callsFake(body);
+
+  const namedFunctionStub = sinon
+    .stub(Interpreter, "namedFunction")
+    .callsFake((module, functionNameStr, args, context) =>
+      functionNameStr === "action"
+        ? actionStub
+        : namedFunctionStub.wrappedMethod(
+            module,
+            functionNameStr,
+            args,
+            context,
+          ),
+    );
+
+  return actionStub;
 }
 
 export function syncFunFixture(paramNames, body) {

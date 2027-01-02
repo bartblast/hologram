@@ -21,7 +21,6 @@ const INTERVAL = 16;
 
 describe("ProcessStatus", () => {
   const originalHandlers = Threads.handlers;
-  const originalScheduler = ERTS.scheduler;
   const originalWorkerPool = ERTS.workerPool;
 
   const killAtom = Type.atom("kill");
@@ -187,7 +186,6 @@ describe("ProcessStatus", () => {
       told: sinon.spy(),
     };
 
-    ERTS.scheduler = Scheduler;
     ERTS.threads = Threads;
   });
 
@@ -201,7 +199,6 @@ describe("ProcessStatus", () => {
     Threads.handlers = originalHandlers;
     ERTS.clockFloor = 0;
     ERTS.clockOffset = 0;
-    ERTS.scheduler = originalScheduler;
     ERTS.threads = null;
     ERTS.workerPool = originalWorkerPool;
   });

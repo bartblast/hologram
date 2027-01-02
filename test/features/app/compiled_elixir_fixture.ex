@@ -12,7 +12,7 @@ defmodule HologramFeatureTests.CompiledElixirFixture do
     for <<byte <- binary>>, into: "", do: <<byte, byte>>
   end
 
-  # Calls a function it's given, so it runs on the scheduler when pausable execution is on.
+  # Calls a function it's given, so it runs on the scheduler.
   def rescue_argument_error(fun) do
     {:called, fun.()}
   rescue

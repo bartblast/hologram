@@ -53,7 +53,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.PathTest do
     paths = patterns ++ [String.to_charlist("#{dir}/many/*"), [dir, "/one/*"]] ++ wrong_patterns
 
     # The terms the run makes up are left out: one like ~c"*" lists the working directory, which is
-    # "/$hologram/files" on the client. A function that waits raises in code that can't.
+    # "/$hologram/files" on the client.
     assert_module_runs_like_beam(Path, tmp_dir,
       args: %{
         {:wildcard, 1} => Enum.map(paths, &[&1]),
@@ -67,7 +67,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.PathTest do
       calls: 0,
       only: [wildcard: 1, wildcard: 2],
       other_modules: @other_modules,
-      pausable: :listed,
       ported: Keyword.fetch!(otp_opts, :ported),
       setup_js: BytecodeRunner.files_js(dir)
     )

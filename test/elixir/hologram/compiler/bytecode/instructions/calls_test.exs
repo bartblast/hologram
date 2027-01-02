@@ -93,7 +93,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     pausable_mfas = MapSet.new(beam_file.functions, &{beam_file.module, &1.name, &1.arity})
 
     js =
-      Bytecode.compile(beam_file, families(), pausable_mfas: pausable_mfas, stacktraces?: false)
+      Bytecode.compile(beam_file, Bytecode.families(),
+        pausable_mfas: pausable_mfas,
+        stacktraces?: false
+      )
 
     grouped =
       ~r/definePausableFunction\(m, "([^"]+)", (\d+), \(S\) => f\d+g\(/
@@ -311,22 +314,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/(x0) => {\nreturn Erlang["atom_to_list\/1"](x0);\n});\n/
     end
 
-    test "calls to erlang:yield/0 call the port" do
-      assert compile([{:call_ext, 0, {:extfunc, :erlang, :yield, 0}}, :return]) =~
-               ~s/\nreturn Erlang["yield\/0"]();\n/
-
-      assert compile([{:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}}]) =~
-               ~s/(x0) => {\nreturn Erlang["yield\/0"]();\n});\n/
-    end
-
-    test "an external tail call to erlang:apply/2,3 marks the frame" do
-      assert compile([{:call_ext_only, 2, {:extfunc, :erlang, :apply, 2}}], {~c"m.erl", 9}) =~
-               ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Erlang["apply\/2"](/
-
-      assert compile([{:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}}], {~c"m.erl", 9}) =~
-               ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Interpreter.applySync(/
-    end
-
     test "a call to erlang:error/1,2,3 passes the function that raises" do
       for {arity, args} <- [{1, "x0"}, {2, "x0, x1"}, {3, "x0, x1, x2"}] do
         mfa = {:extfunc, :erlang, :error, arity}
@@ -467,28 +454,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       refute js =~ "raiseServerOnlyCallError"
       assert js =~ ~s/["sql\/1"](x0)/
-    end
-
-    test "an external call to erlang:apply/3 raises for a promise" do
-      assert compile([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
-               ~s/\nreturn Interpreter.applySync(x0, x1, x2);\n/
-    end
-
-    test "apply" do
-      assert compile([{:apply, 1}, :return], {~c"m.erl", 4}) =~
-               ~s/(x0) => {\nlet x1, x2;\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
-                 ~s/x0 = Interpreter.applySync(x1, x2, Type.list([x0]));\nreturn x0;\n});\n/
-    end
-
-    test "apply_last marks the frame" do
-      assert compile([{:apply_last, 1, 2}], {~c"m.erl", 4}) =~
-               ~s/(x0) => {\nlet x1, x2;\nInterpreter.markTailCall("m.erl", 4);\n/ <>
-                 ~s/return Interpreter.applySync(x1, x2, Type.list([x0]));\n});\n/
-    end
-
-    test "apply with no args" do
-      assert compile([{:apply, 0}, :return]) =~
-               ~s/\nreturn Interpreter.applySync(x0, x1, Type.list([]));\n/
     end
 
     test "frame instructions leave no output and no blank line" do
@@ -1821,12 +1786,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext, 1, {:extfunc, :aaa, :port, 1}},
             {:call_ext_only, 1, {:extfunc, :aaa, :port, 1}},
             {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
-            {:call_ext, 0, {:extfunc, :erlang, :yield, 0}},
-            {:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}},
-            {:call_ext, 0, {:extfunc, :erlang, :hibernate, 0}},
-            {:call_ext_only, 0, {:extfunc, :erlang, :hibernate, 0}},
-            {:call_ext, 3, {:extfunc, :erlang, :hibernate, 3}},
-            {:call_ext_only, 3, {:extfunc, :erlang, :hibernate, 3}},
             {:call_ext, 3, {:extfunc, IO, :inspect, 3}},
             {:call_ext_only, 3, {:extfunc, IO, :inspect, 3}},
             {:call_ext, 2, {:extfunc, IO, :warn, 2}},
@@ -1844,13 +1803,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext, 3, {:extfunc, :error_handler, :undefined_lambda, 3}},
             {:call_ext_only, 3, {:extfunc, :error_handler, :undefined_lambda, 3}},
             {:call_ext, 1, {:extfunc, :file, :format_error, 1}},
-            {:call_ext_only, 1, {:extfunc, :file, :format_error, 1}},
-            {:apply, 1},
-            {:apply_last, 1, 0},
-            {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},
-            {:call_ext_last, 2, {:extfunc, :erlang, :apply, 2}, 0},
-            {:call_ext, 3, {:extfunc, :erlang, :apply, 3}},
-            {:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}}
+            {:call_ext_only, 1, {:extfunc, :file, :format_error, 1}}
           ] do
         {_plain_js, plain} = Calls.encode(instruction, Context.for_function(module_context, f))
 
@@ -2399,7 +2352,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert run_js(binary, calls, tmp_dir, pausable: pausable) == run_beam(binary, calls)
     end
 
-    test "bad apply calls raise as in plain code", %{tmp_dir: tmp_dir} do
+    test "bad apply calls raise as on the BEAM", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_pausable_apply_bad).
       -export([inst/2, inst_tail/2, ext/3, ext_tail/3, funs/2, funs_tail/2, one/1]).
@@ -2504,9 +2457,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     # trace/2 returns the reason and the stacktrace of the error a call raises.
-    test "bad apply calls, also behind erlang:apply, have the frames of plain code", %{
-      tmp_dir: tmp_dir
-    } do
+    test "bad apply calls, also behind erlang:apply, have the same frames when the called function can pause",
+         %{
+           tmp_dir: tmp_dir
+         } do
       source = """
       -module(calls_test_pausable_apply_apply_bad).
       -export([f/2, one/1]).
@@ -2546,22 +2500,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       const testedModule = globalThis[Interpreter.moduleJsName("#{module}")];
 
       testedModule["trace/2"] = (...args) => {
-        const f = testedModule["f/2"];
-        let error;
+        const process = Scheduler.spawn(testedModule["f/2"].entry, args);
+        Scheduler.run();
 
-        if (f.entry === undefined) {
-          try {
-            f(...args);
-          } catch (thrown) {
-            error = thrown;
-          }
-        } else {
-          const process = Scheduler.spawn(f.entry, args);
-          Scheduler.run();
-          error = process.error;
-        }
-
-        return Type.tuple([error.value, Interpreter.boxStacktrace(error)]);
+        return Type.tuple([process.error.value, Interpreter.boxStacktrace(process.error)]);
       };
       """
 
@@ -2585,16 +2527,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           for via <- three_args_vias, args <- three_args, do: [via, args]
 
       trace_calls = Enum.map(calls, &{:trace, &1})
-      plain_results = run_js(binary, trace_calls, tmp_dir, stacktraces: true, setup_js: setup_js)
+      results = run_js(binary, trace_calls, tmp_dir, stacktraces: true, setup_js: setup_js)
 
       assert run_js(binary, trace_calls, tmp_dir,
                stacktraces: true,
                setup_js: setup_js,
                pausable: :all
-             ) == plain_results
+             ) == results
 
       frames =
-        for {:ok, {_reason, stacktrace}} <- plain_results,
+        for {:ok, {_reason, stacktrace}} <- results,
             do: for({^module, name, _arity, _location} <- stacktrace, do: name)
 
       assert length(frames) == length(calls)
@@ -2809,6 +2751,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       expected = [tail_result, tail_result, tail_result, body_result]
 
       assert run_js(binary, calls, tmp_dir,
+               ported: [{:bytecode_runner_js, :frames, 0}],
                stacktraces: true,
                setup_js: frames_js(module),
                pausable: :all
@@ -2820,6 +2763,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         for {name, arity} <- [f: 2, via: 2, inst: 2, ext: 2, funs: 2], do: {module, name, arity}
 
       assert run_js(binary, calls, tmp_dir,
+               ported: [{:bytecode_runner_js, :frames, 0}],
                stacktraces: true,
                setup_js: frames_js(module),
                pausable: pausable
@@ -3883,6 +3827,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       js_results =
         run_js(binary, calls, tmp_dir,
           other_modules: [%{erlang_beam_file | functions: functions}],
+          ported: [{:erlang, :big_binary_to_int, 2}],
           stacktraces: true,
           timeout: 120_000
         )
@@ -3991,10 +3936,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       source = """
       -module(calls_test_not_ported).
       -export([h/1]).
-      h(X) -> erlang:process_info(X, status).
+      h(X) -> erlang:port_info(X, name).
       """
 
-      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2);/
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "port_info", 2);/
 
       assert [{:crash, message}] =
                run_js(compile_erlang(source), [{:h, ["a"]}], tmp_dir, setup_js: setup_js)

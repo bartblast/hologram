@@ -615,7 +615,7 @@ const Erlang_Erts_Internal = {
 
     return Type.boolean(
       ERTS.codeTable.isInOldCode(
-        ERTS.scheduler?.current(),
+        ERTS.scheduler.current(),
         Type.atomToString(module),
       ),
     );
@@ -784,8 +784,7 @@ const Erlang_Erts_Internal = {
   // reached. The answer is a message to the caller, sent before the function returns.
   // Start dist_spawn_request/4
   "dist_spawn_request/4": (node, mfa, options, type) => {
-    // First, so that a build without the scheduler raises for bad arguments too.
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     const badarg = Type.atom("badarg");
 
@@ -952,26 +951,14 @@ const Erlang_Erts_Internal = {
       ]);
     }
 
-    if (ERTS.scheduler !== null) {
-      const slot = ERTS.scheduler.remoteSlotOf(pid);
+    const slot = ERTS.scheduler.remoteSlotOf(pid);
 
-      // A slot that can't have a process has nobody to answer, so the process counts as ended.
-      if (slot !== null) {
-        return ERTS.threads.canHaveProcess(slot) ? Type.boolean(false) : badarg;
-      }
-
-      return ERTS.scheduler.setGroupLeader(pid, groupLeader) ? ok : badarg;
+    // A slot that can't have a process has nobody to answer, so the process counts as ended.
+    if (slot !== null) {
+      return ERTS.threads.canHaveProcess(slot) ? Type.boolean(false) : badarg;
     }
 
-    // Without the scheduler only the root process and the standard output devices live. Nothing reads
-    // the group leader of a device, so it isn't kept.
-    if (Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
-      ERTS.groupLeader = groupLeader;
-
-      return ok;
-    }
-
-    return ERTS.standardDevices.isDevice(pid) ? ok : badarg;
+    return ERTS.scheduler.setGroupLeader(pid, groupLeader) ? ok : badarg;
   },
   // End group_leader/2
   // Deps: [:io.put_chars/2]
@@ -994,7 +981,7 @@ const Erlang_Erts_Internal = {
       ]);
     }
 
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const result = Erlang_Erts_Internal["group_leader/2"](groupLeader, pid);
 
     if (Type.isFalse(result)) {
@@ -1534,7 +1521,7 @@ const Erlang_Erts_Internal = {
   // other than the caller. :erlang.process_flag/3 takes both.
   // Start process_flag/3
   "process_flag/3": (pid, flag, value) => {
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isPid(pid)) {
       return Type.atom("badtype");
@@ -1677,7 +1664,7 @@ const Erlang_Erts_Internal = {
       raiseBadarg();
     }
 
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const slot = scheduler.remoteSlotOf(pid);
 
     // A slot that can't have a process has nobody to answer, so the process counts as ended.
@@ -1728,8 +1715,7 @@ const Erlang_Erts_Internal = {
   // process runs, so it comes ahead of the process's EXIT and DOWN messages.
   // Start spawn_request/4
   "spawn_request/4": (module, fun, args, options) => {
-    // First, so that a build without the scheduler raises for bad arguments too.
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
       return Type.atom("badarg");
@@ -1809,7 +1795,7 @@ const Erlang_Erts_Internal = {
       }
     }
 
-    const scheduler = Interpreter.scheduler();
+    const scheduler = ERTS.scheduler;
     const slot = scheduler.remoteSlotOf(pid);
 
     // A slot that can't have a process has nobody to answer, so the process counts as ended.

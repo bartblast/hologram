@@ -14,12 +14,6 @@ defmodule :hologram_logger do
   @behaviour :logger_handler
 
   @doc """
-  Returns whether a process can be spawned, which takes pausable execution. Implemented in JavaScript.
-  """
-  @spec can_spawn() :: boolean
-  def can_spawn, do: :erlang.nif_error(:client_only)
-
-  @doc """
   Accepts any config, since the formatter reads none.
   """
   @impl :logger_formatter
@@ -119,7 +113,7 @@ defmodule :hologram_logger do
   # event is itself such a message, OTP's function prints the new one without the log handlers, so a
   # formatter that fails on every message can't loop.
   defp log_crash(event, formatter, config, reason) do
-    if :logger.allow(:debug, __MODULE__) and can_spawn() do
+    if :logger.allow(:debug, __MODULE__) do
       location = %{
         file: ~c"lib/hologram/logger.ex",
         line: __ENV__.line,

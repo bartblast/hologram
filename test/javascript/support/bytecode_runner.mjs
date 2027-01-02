@@ -6,6 +6,7 @@
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
@@ -195,7 +196,7 @@ export function installMissingImportStubs(stubbedImports, absentImports) {
       };
 
       fun.entry = () => {
-        const scheduler = Interpreter.scheduler();
+        const scheduler = ERTS.scheduler;
 
         return scheduler.enterFunction(
           ...callFor(scheduler.state.x.slice(0, arity)),
@@ -236,7 +237,7 @@ function hideStubsFromFunctionExported(stubbedKeys) {
 // Calls the function in the current process and returns {returned: value} or {thrown: error}, both as
 // they are. A pausable function runs to its end there too, so it can't wait for a message. A promise
 // the function returns is the value.
-export function callRaw(moduleProxy, name, args) {
+function callRaw(moduleProxy, name, args) {
   try {
     const result = moduleProxy[`${name}/${args.length}`](...args);
 
