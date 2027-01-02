@@ -553,6 +553,57 @@ defmodule Hologram.Test.StdlibPageTest do
              ) == [%{"case" => {:ok, :ran}}, %{"init" => {:ok, :no_context}}]
     end
 
+    test "gives an ExUnit test the stacktrace depth and the caller of ExUnit's runner, and a Common Test case neither",
+         %{tmp_dir: tmp_dir} do
+      # The case gives the depth and its current stacktrace, without an entry of its own, and changes the
+      # depth, which the case after it doesn't find.
+      functions_js = """
+      __ex_unit__: () => Type.map([[Type.atom("tests"), Type.list([test])]]),
+      my_case: (_config) => {
+        const {callStack} = ERTS;
+        const depth = Type.integer(callStack.backtraceDepth);
+        const stacktrace = callStack.boxFrames(callStack.snapshot());
+        callStack.backtraceDepth = 3;
+
+        return Type.tuple([depth, stacktrace]);
+      },
+      """
+
+      helpers_js = """
+      #{ex_unit_js()}
+
+      const test = Type.map([
+        [Type.atom("name"), Type.atom("my_case")],
+        [Type.atom("tags"), Type.map()],
+      ]);
+
+      Interpreter.defineErlangFunction("stdlib_page_test_suite", "__ex_unit__", 1, () =>
+        Type.map([
+          [Type.atom("async?"), Type.boolean(false)],
+          [Type.atom("group"), Type.nil()],
+        ]));
+
+      Interpreter.defineErlangFunction("stdlib_page_test_suite", "__ex_unit__", 2, (_kind, context) => context);
+      """
+
+      calls = [["runCase", "my_case"], ["runCase", "my_case"]]
+
+      for scheduler_js <- @page_modes,
+          {run_js, expected} <- [
+            {~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}',
+             {20, [{ExUnit.Runner, :exec_test, 2, []}]}},
+            {~s'{kind: "otp"}', {8, []}}
+          ] do
+        answers =
+          run_calls(tmp_dir, calls, [], functions_js,
+            helpers_js: scheduler_js <> helpers_js,
+            run_js: run_js
+          )
+
+        assert answers == [%{"case" => {:ok, expected}}, %{"case" => {:ok, expected}}]
+      end
+    end
+
     test "gives an ExUnit test the path of an empty folder for its tmp_dir tag", %{
       tmp_dir: tmp_dir
     } do
