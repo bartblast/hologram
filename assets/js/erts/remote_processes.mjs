@@ -74,14 +74,16 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "exit": an exit signal sent to a PID, as reason and kind (see Scheduler.exitSignal()).
 // - "aliasExit": an exit signal sent to an alias, as ref, reason and isPriority, with no number.
 //
-// These let a process wait for something that only another slot can tell or do (see Scheduler.ask()):
+// These let a process wait for something that only another slot can tell or do (see Scheduler.ask()), or get it
+// in a message later (see Scheduler.askForMessage()):
 //
 // - "ask": a question, as the op, which names one of the askHandlers, its args, and the id that the asking
 //   thread has given it. It comes after everything that its slot has sent before, like an exit signal.
 // - "answer": what came of the ask with the id, as status and content. For "ok" the content is the term that
 //   the handler returned. For "error" it's {Kind, Reason} of the Erlang error that the handler threw, or that
 //   writing its term did, and the asker raises the same one. For "failure" it's the text of anything else
-//   that was thrown, and the asker fails with it. Every ask gets an answer.
+//   that was thrown, and the asker fails with it. Every ask gets an answer. An asker that gets a message gets
+//   false in it for an "error" and a "failure".
 export default class RemoteProcesses {
   // The functions that answer the asks, by their op. Each takes the args as an array of terms, the slot that
   // asks and the one that is asked, and returns a term or throws an Erlang error. It can't wait, so two
@@ -89,6 +91,16 @@ export default class RemoteProcesses {
   // process, and has to name its slot in what it posts.
   static askHandlers = {
     cancelTimer: ([ref]) => timerResult(ERTS.scheduler.cancelTimer(ref)),
+
+    // The code table of this thread, since each thread loads modules for itself. Without its script no module
+    // has old code.
+    checkProcessCode: ([pid, module]) =>
+      Type.boolean(
+        ERTS.codeTable?.isInOldCode(
+          ERTS.scheduler.lookup(pid),
+          Type.atomToString(module),
+        ) ?? false,
+      ),
 
     isAlive: ([pid]) => Type.boolean(ERTS.scheduler.lookup(pid) !== null),
 

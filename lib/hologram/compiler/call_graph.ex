@@ -867,8 +867,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_beam_chunks, 1}},
     {{:erts_internal, :beamfile_module_md5, 1}, {:erts_internal, :_has_valid_beam_tables, 1}},
     {{:erts_internal, :binary_to_integer, 2}, {:erts_internal, :_parse_integer, 2}},
-    {{:erts_internal, :check_process_code, 3}, {:erlang, :self, 0}},
-    {{:erts_internal, :check_process_code, 3}, {:erts_internal, :check_process_code, 1}},
     {{:erts_internal, :counters_add, 3}, {:atomics, :_get_atomic, 3}},
     {{:erts_internal, :counters_add, 3}, {:atomics, :_get_increment, 1}},
     {{:erts_internal, :counters_get, 2}, {:atomics, :_get_atomic, 3}},

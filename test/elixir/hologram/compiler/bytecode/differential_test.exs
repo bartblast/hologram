@@ -821,7 +821,30 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {:purge_module, 1} => [[module], [1], ["lists"]]
       },
       calls: 0,
-      only: [check_process_code: 2, check_process_code: 3, purge_module: 1]
+      only: [check_process_code: 2, check_process_code: 3, purge_module: 1],
+      other_modules: [:erts_internal]
+    )
+  end
+
+  # The calls that succeed need a PID, so they're in code_loading_test.exs.
+  test ":erts_internal.check_process_code/3", %{tmp_dir: tmp_dir} do
+    module = :nosuch_hologram
+
+    args = [
+      [1, module, []],
+      [:abc, 1, [async: 1]],
+      [1, module, [async: 1, allow_gc: false]],
+      [1, module, [:abc]],
+      [1, module, :abc],
+      [1, module, [abc: 1]],
+      [1, module, [{:async, 1} | 1]],
+      [1, 1, [allow_gc: 1]]
+    ]
+
+    assert_module_runs_like_beam(:erts_internal, tmp_dir,
+      args: %{{:check_process_code, 3} => args},
+      calls: 0,
+      only: [check_process_code: 3]
     )
   end
 

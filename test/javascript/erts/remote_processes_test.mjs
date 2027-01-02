@@ -6016,6 +6016,397 @@ describe("RemoteProcesses", () => {
     });
   });
 
+  // OTP's compiled erlang:garbage_collect/2 and erts_internal:check_process_code/3 aren't here, so the processes
+  // of these tests do what they do.
+  describe("erts_internal:request_system_task/3", () => {
+    const inherit = Type.atom("inherit");
+    const major = Type.atom("major");
+    const ok = Type.atom("ok");
+
+    const requestSystemTask = Erlang_Erts_Internal["request_system_task/3"];
+
+    // Starts a process on the slot that requests the task of the process with the PID and then waits for
+    // messages. Returns it with the ID of its request, by default a new reference.
+    const startRequesting = (slot, pid, name, arg, customId = null) => {
+      let id;
+
+      const process = startOn(slot, () => {
+        id = customId ?? ERTS.uniqueReference();
+        const request = Type.tuple([Type.atom(name), id, arg]);
+
+        assert.deepStrictEqual(requestSystemTask(pid, inherit, request), ok);
+      });
+
+      assert.strictEqual(process.status, "waiting");
+
+      return {process, id, name};
+    };
+
+    const answer = (name, id, result) =>
+      Type.tuple([Type.atom(name), id, Type.boolean(result)]);
+
+    // Waits for the message with the result.
+    const assertResult = async ({process, id, name}, result) => {
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        answer(name, id, result),
+      ]);
+    };
+
+    // The body of an ask with the id, whatever it is.
+    const assertAsk = (body, op, args) =>
+      assert.deepStrictEqual(body, {
+        type: "ask",
+        id: body.id,
+        op: op,
+        args: args.map((term) => Serializer.serialize(term, "client")),
+      });
+
+    // A PID that can be written for another thread but not read there, since the serializer's delimiter is in
+    // the name of its node.
+    const unreadablePid = Type.pid("a\x7Fb@host", [1, 2, 3]);
+
+    for (const [name, op, arg, argsFor] of [
+      ["garbage_collect", "isAlive", major, (pid) => [pid]],
+      [
+        "check_process_code",
+        "checkProcessCode",
+        Type.atom("lists"),
+        (pid) => [pid, Type.atom("lists")],
+      ],
+    ]) {
+      // No process here runs old code of the module.
+      const isGarbageCollect = name === "garbage_collect";
+
+      describe(name, () => {
+        it("answers at once for a process of the slot's own", () => {
+          adoptSlot(1);
+
+          for (const slot of [0, 1]) {
+            const target = startOn(slot);
+            const {process, id} = startRequesting(slot, target.pid, name, arg);
+
+            assert.deepStrictEqual(process.mailbox.toArray(), [
+              answer(name, id, isGarbageCollect),
+            ]);
+          }
+        });
+
+        for (const [slot, targetSlot] of [
+          [0, 1],
+          [1, 0],
+        ]) {
+          it(`has slot ${targetSlot} answer slot ${slot}, both of this thread`, async () => {
+            adoptSlot(1);
+
+            const target = startOn(targetSlot);
+            const requesting = startRequesting(slot, target.pid, name, arg);
+
+            assert.strictEqual(requesting.process.mailbox.length, 0);
+
+            await assertResult(requesting, isGarbageCollect);
+            assert.strictEqual(target.mailbox.length, 0);
+          });
+        }
+
+        for (const [description, makeId] of [
+          ["a term", () => Type.list([a, Type.float(1.5)])],
+          ["a fun that can't be written for another thread", unwritableFun],
+          ["a PID that another thread can't read", () => unreadablePid],
+          [
+            "a tuple with a PID that another thread can't read",
+            () => Type.tuple([a, unreadablePid]),
+          ],
+        ]) {
+          it(`takes ${description} as the ID`, async () => {
+            adoptSlot(1);
+
+            const id = makeId();
+            const target = startOn(1);
+
+            await assertResult(
+              startRequesting(0, target.pid, name, arg, id),
+              isGarbageCollect,
+            );
+          });
+        }
+
+        it("gives false for a process of another slot that has ended", async () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          kill(target);
+
+          await assertResult(startRequesting(0, target.pid, name, arg), false);
+        });
+
+        it("gives false for a made-up PID of another slot", async () => {
+          adoptSlot(1);
+
+          await assertResult(
+            startRequesting(0, remotePid(1, 999), name, arg),
+            false,
+          );
+        });
+
+        it("gives false at once for a made-up PID of a slot that can't have a process, and posts nothing", () => {
+          const post = sinon.spy(Threads, "post");
+          const {process, id} = startRequesting(0, remotePid(5), name, arg);
+
+          assert.deepStrictEqual(process.mailbox.toArray(), [
+            answer(name, id, false),
+          ]);
+
+          sinon.assert.notCalled(post);
+        });
+
+        it("asks a worker, and gives its answer in a message", async () => {
+          const received = connectWorker(1);
+          const pid = remotePid(1);
+          const requesting = startRequesting(0, pid, name, arg);
+          const [{body}] = await receive(received, 1);
+
+          assertAsk(body, op, argsFor(pid));
+
+          postFrom(1, {
+            type: "answer",
+            id: body.id,
+            status: "ok",
+            content: Serializer.serialize(Type.boolean(true), "client"),
+          });
+
+          await assertResult(requesting, true);
+        });
+
+        for (const [status, content] of [
+          ["error", Type.tuple([Type.atom("error"), a])],
+          ["failure", "my message"],
+        ]) {
+          it(`gives false for an answer with the status ${status}`, async () => {
+            const received = connectWorker(1);
+            const requesting = startRequesting(0, remotePid(1), name, arg);
+            const [{body}] = await receive(received, 1);
+
+            postFrom(1, {
+              type: "answer",
+              id: body.id,
+              status: status,
+              content:
+                status === "error"
+                  ? Serializer.serialize(content, "client")
+                  : content,
+            });
+
+            await assertResult(requesting, false);
+          });
+        }
+
+        it("answers a worker", async () => {
+          const received = connectWorker(1);
+          const target = startOn(0);
+
+          postFrom(1, {
+            type: "ask",
+            id: 7,
+            op: op,
+            args: argsFor(target.pid).map((term) =>
+              Serializer.serialize(term, "client"),
+            ),
+          });
+
+          const [{body}] = await receive(received, 1);
+
+          assert.deepStrictEqual(body, {
+            type: "answer",
+            id: 7,
+            status: "ok",
+            content: Serializer.serialize(
+              Type.boolean(isGarbageCollect),
+              "client",
+            ),
+          });
+        });
+
+        it("asks the page from a worker, and gives its answer in a message", async () => {
+          becomeWorker(1);
+          const received = connectWorker(0, 1);
+          const pid = remotePid(0);
+          const requesting = startRequesting(1, pid, name, arg);
+          const [{body}] = await receive(received, 1);
+
+          assertAsk(body, op, argsFor(pid));
+
+          postFrom(0, {
+            type: "answer",
+            id: body.id,
+            status: "ok",
+            content: Serializer.serialize(Type.boolean(true), "client"),
+          });
+
+          await assertResult(requesting, true);
+        });
+
+        it("sends nothing to a process that ended before the answer", async () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          const {process} = startRequesting(0, target.pid, name, arg);
+          const handleAnswer = sinon.spy(Scheduler, "handleAnswer");
+          const originalReportError = globalThis.reportError;
+          globalThis.reportError = sinon.stub();
+
+          try {
+            kill(process);
+            await settle(0, 1);
+            await settle(1, 0);
+
+            // Its mailbox is gone, so a message would give an error.
+            sinon.assert.calledOnce(handleAnswer);
+            sinon.assert.notCalled(globalThis.reportError);
+            assert.strictEqual(process.mailbox, null);
+          } finally {
+            globalThis.reportError = originalReportError;
+          }
+        });
+
+        it("gives the result after what the process sent before", async () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          const requesting = startRequesting(0, target.pid, name, arg);
+
+          // Before the slot of the process has handled the request.
+          actingFor(1, () => Scheduler.send(requesting.process.pid, b));
+
+          await waitUntil(() => requesting.process.mailbox.length === 2);
+
+          assert.deepStrictEqual(requesting.process.mailbox.toArray(), [
+            b,
+            answer(name, requesting.id, isGarbageCollect),
+          ]);
+        });
+
+        it("raises for a bad request, with nothing posted", () => {
+          adoptSlot(1);
+
+          const target = startOn(1);
+          const post = sinon.spy(Threads, "post");
+          const request = Type.tuple([Type.atom(name), a, Type.integer(1)]);
+
+          assert.throws(() => requestSystemTask(target.pid, inherit, request));
+
+          sinon.assert.notCalled(post);
+        });
+      });
+    }
+
+    it("garbage_collect answers at once in code that can't wait, from what this thread knows, and posts nothing", () => {
+      adoptSlot(1);
+
+      const process = Scheduler.current();
+      const {pid} = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      for (const [target, id] of [
+        [pid, a],
+        [remotePid(1, 999), b],
+      ]) {
+        assert.deepStrictEqual(
+          requestSystemTask(
+            target,
+            inherit,
+            Type.tuple([Type.atom("garbage_collect"), id, major]),
+          ),
+          ok,
+        );
+      }
+
+      assert.deepStrictEqual(process.mailbox.toArray(), [
+        answer("garbage_collect", a, true),
+        answer("garbage_collect", b, false),
+      ]);
+
+      sinon.assert.notCalled(post);
+    });
+
+    it("check_process_code asks in code that can't wait too", async () => {
+      adoptSlot(1);
+
+      const process = Scheduler.current();
+      const name = "check_process_code";
+
+      assert.deepStrictEqual(
+        requestSystemTask(
+          startOn(1).pid,
+          inherit,
+          Type.tuple([Type.atom(name), a, b]),
+        ),
+        ok,
+      );
+
+      assert.strictEqual(process.mailbox.length, 0);
+      await assertResult({process, id: a, name}, false);
+    });
+
+    it("garbage_collect gives false for a process that ends by a signal sent before", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      const id = Type.integer(1);
+
+      const process = startOn(0, () => {
+        Erlang["exit/2"](target.pid, Type.atom("kill"));
+
+        requestSystemTask(
+          target.pid,
+          inherit,
+          Type.tuple([Type.atom("garbage_collect"), id, major]),
+        );
+      });
+
+      await assertResult({process, id, name: "garbage_collect"}, false);
+    });
+
+    describe("check_process_code with the code table", () => {
+      const originalCodeTable = ERTS.codeTable;
+      const module = Type.atom("my_module");
+
+      afterEach(() => {
+        ERTS.codeTable = originalCodeTable;
+      });
+
+      it("asks the code table of the process's thread", async () => {
+        adoptSlot(1);
+
+        const target = startOn(1);
+        const other = startOn(1);
+
+        ERTS.codeTable = {
+          isInOldCode: (process, name) =>
+            process === target && name === "my_module",
+        };
+
+        const check = (pid, checkedModule) =>
+          startRequesting(0, pid, "check_process_code", checkedModule);
+
+        await assertResult(check(target.pid, module), true);
+        await assertResult(check(target.pid, a), false);
+        await assertResult(check(other.pid, module), false);
+      });
+
+      it("gives false on a thread without it", async () => {
+        adoptSlot(1);
+        ERTS.codeTable = null;
+
+        await assertResult(
+          startRequesting(0, startOn(1).pid, "check_process_code", module),
+          false,
+        );
+      });
+    });
+  });
+
   describe("the page's own processes, from a worker", () => {
     let receivedByPage;
 

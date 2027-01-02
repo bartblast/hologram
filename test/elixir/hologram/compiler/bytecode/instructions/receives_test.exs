@@ -762,6 +762,84 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
                pausable: :all
              ) == run_beam(compile_erlang(source), calls)
     end
+
+    # The BEAM runs the same calls with all processes on its one node.
+    test "answers for processes of another thread", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_garbage_collect_other_thread).
+      -export([close/0, f/1]).
+      close() -> bytecode_runner_js:close_other_thread().
+      f(Runtime) ->
+        {Live, _} = spawn_waiting(Runtime),
+        {Dead, Monitor} = spawn_waiting(Runtime),
+        Dead ! stop,
+        receive {'DOWN', Monitor, process, Dead, normal} -> ok end,
+        Results = [collect(Pid) || Pid <- [Live, Dead]],
+        IsAlive = is_process_alive(Live),
+        {Results, IsAlive, receive M -> M after 0 -> none end}.
+      collect(Pid) ->
+        Async = erlang:garbage_collect(Pid, [{async, {id, 1}}]),
+        Result = receive {garbage_collect, {id, 1}, Answer} -> Answer end,
+        {erlang:garbage_collect(Pid), erlang:garbage_collect(Pid, [{type, minor}]), Async, Result}.
+      spawn_waiting(Runtime) ->
+        case Runtime of
+          beam -> ok;
+          js -> bytecode_runner_js:pick_other_thread()
+        end,
+        spawn_monitor(fun() -> receive stop -> ok end end).
+      """
+
+      binary = compile_erlang(source)
+
+      expected =
+        {:ok, {[{true, true, :async, true}, {false, false, :async, false}], true, :none}}
+
+      assert run_beam(binary, f: [:beam]) == [expected]
+
+      opts = [pausable: :all, setup_js: other_thread_js()] ++ otp_module_opts([:erlang])
+
+      assert run_js(binary, [f: [:js], close: []], tmp_dir, opts) == [expected, {:ok, :ok}]
+    end
+
+    # A call from JS can't wait for the other thread. Nothing keeps the BEAM from waiting, so it has no such
+    # case.
+    test "answers for processes of another thread in code that can't wait", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_garbage_collect_cant_wait).
+      -export([close/0, collect/2, f/0]).
+      close() -> bytecode_runner_js:close_other_thread().
+      f() ->
+        {Live, _} = spawn_waiting(),
+        {Dead, Monitor} = spawn_waiting(),
+        Dead ! stop,
+        receive {'DOWN', Monitor, process, Dead, normal} -> ok end,
+        Results = [receives_test_js:collect(Pid, Id) || Pid <- [Live, Dead], Id <- [{id, 1}, fun() -> ok end]],
+        {Results, receive M -> M after 0 -> none end}.
+      collect(Pid, Id) ->
+        Async = erlang:garbage_collect(Pid, [{async, Id}]),
+        Result = receive {garbage_collect, Id, Answer} -> Answer after 0 -> none end,
+        {erlang:garbage_collect(Pid), erlang:garbage_collect(Pid, [{type, minor}]), Async, Result}.
+      spawn_waiting() ->
+        bytecode_runner_js:pick_other_thread(),
+        spawn_monitor(fun() -> receive stop -> ok end end).
+      """
+
+      collect_js = """
+      Interpreter.defineErlangFunction("receives_test_js", "collect", 2, (pid, id) =>
+        Erlang_Receives_Test_Garbage_Collect_Cant_Wait["collect/2"](pid, id),
+      );
+      """
+
+      live = {true, true, :async, true}
+      dead = {false, false, :async, false}
+      expected = {:ok, {[live, live, dead, dead], :none}}
+
+      opts =
+        [pausable: :all, setup_js: other_thread_js() <> collect_js] ++ otp_module_opts([:erlang])
+
+      assert run_js(compile_erlang(source), [f: [], close: []], tmp_dir, opts) ==
+               [expected, {:ok, :ok}]
+    end
   end
 
   describe "erlang:hibernate/0" do

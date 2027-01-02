@@ -99,8 +99,7 @@ defmodule Hologram.Compiler do
     {:erlang, :pre_loaded, 0},
     {:erts_code_purger, :purge, 1},
     {:erts_code_purger, :soft_purge, 1},
-    {:erts_internal, :check_process_code, 1},
-    {:erts_internal, :check_process_code, 3}
+    {:erts_internal, :check_process_code, 1}
   ]
 
   # The names the regex chunks have in place of struct types (see put_regex_chunks/2).

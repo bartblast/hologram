@@ -222,7 +222,7 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
       -module(code_loading_test_purged).
       -export([
         calls/1, waits/1, tail_applies/1, tail_calls/1, tail_calls_fun/1,
-        checks/1, purges/1, soft_purges/1, tail_checks/1, tail_purges/1, tail_soft_purges/1
+        async_checks/1, checks/1, purges/1, soft_purges/1, tail_checks/1, tail_purges/1, tail_soft_purges/1
       ]).
 
       waits(Parent) -> Parent ! {ready, self()}, receive stop -> ok end.
@@ -237,6 +237,10 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
       checks(Module) ->
         erlang:delete_module(Module),
         {erlang:check_process_code(self(), Module), erts_internal:check_process_code(Module)}.
+      async_checks(Module) ->
+        erlang:delete_module(Module),
+        Async = erlang:check_process_code(self(), Module, [{async, my_id}]),
+        {Async, receive {check_process_code, my_id, Result} -> Result end}.
       tail_checks(Module) ->
         erlang:delete_module(Module),
         erlang:check_process_code(self(), Module).
@@ -300,6 +304,7 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
       for {runner, names} <- [
             checks_process: [:calls, :tail_applies, :tail_calls, :tail_calls_fun, :waits],
             runs: [
+              :async_checks,
               :checks,
               :purges,
               :soft_purges,
@@ -314,7 +319,7 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
     main = compile_erlang(source)
     beam_results = run_beam(main, calls)
 
-    erlang_opts = otp_module_opts([:erlang])
+    erlang_opts = otp_module_opts([:erlang, :erts_internal])
 
     for stacktraces? <- [true, false] do
       opts = [
@@ -330,6 +335,113 @@ defmodule Hologram.Compiler.Bytecode.CodeLoadingTest do
 
       assert run_js(main, calls, tmp_dir, opts ++ erlang_opts) == beam_results
     end
+  end
+
+  # The BEAM runs the same calls with all processes on its one node.
+  test "checking a process of another thread for old code runs like on the BEAM", %{
+    tmp_dir: tmp_dir
+  } do
+    loaded =
+      compile_erlang("""
+      -module(code_loading_test_other_thread_loaded).
+      -export([waits/0]).
+      waits() -> receive stop -> ok end.
+      """)
+
+    source = """
+    -module(code_loading_test_other_thread).
+    -export([check/2, close/0]).
+
+    check(Runtime, Binary) ->
+      Module = code_loading_test_other_thread_loaded,
+      {module, Module} = erlang:load_module(Module, Binary),
+      case Runtime of
+        beam -> ok;
+        js -> bytecode_runner_js:pick_other_thread()
+      end,
+      {Pid, Monitor} = spawn_monitor(Module, waits, []),
+      Current = checks(Pid, Module),
+      true = erlang:delete_module(Module),
+      Old = checks(Pid, Module),
+      Other = checks(Pid, nosuch_hologram),
+      Pid ! stop,
+      receive {'DOWN', Monitor, process, Pid, normal} -> ok end,
+      Ended = checks(Pid, Module),
+      erts_code_purger:purge(Module),
+      {Current, Old, Other, Ended, receive Message -> Message after 0 -> none end}.
+
+    close() -> bytecode_runner_js:close_other_thread().
+
+    checks(Pid, Module) ->
+      Async = erlang:check_process_code(Pid, Module, [{async, 1}, {async, {id, 2}}]),
+      Result = receive {check_process_code, {id, 2}, Answer} -> Answer end,
+      {erlang:check_process_code(Pid, Module),
+       erlang:check_process_code(Pid, Module, [{allow_gc, false}]), Async, Result}.
+    """
+
+    on_exit(fn ->
+      :code.purge(:code_loading_test_other_thread_loaded)
+      :code.delete(:code_loading_test_other_thread_loaded)
+      :code.purge(:code_loading_test_other_thread_loaded)
+    end)
+
+    main = compile_erlang(source)
+    no = {false, false, :async, false}
+    expected = {:ok, {no, {true, true, :async, true}, no, no, :none}}
+
+    assert run_beam(main, [{:check, [:beam, loaded]}]) == [expected]
+
+    opts = [
+      pausable: :all,
+      setup_js: loadable_modules_js([loaded]) <> other_thread_js()
+    ]
+
+    js_calls = [check: [:js, loaded], close: []]
+    otp_opts = otp_module_opts([:erlang, :erts_internal])
+
+    assert run_js(main, js_calls, tmp_dir, opts ++ otp_opts) == [expected, {:ok, :ok}]
+  end
+
+  # A call from JS can't wait for the other thread. Nothing keeps the BEAM from waiting, so it has no such case.
+  test "checking a process of another thread in code that can't wait raises, except with the async option",
+       %{tmp_dir: tmp_dir} do
+    source = """
+    -module(code_loading_test_cant_wait).
+    -export([check/2, close/0, f/1]).
+    close() -> bytecode_runner_js:close_other_thread().
+
+    f(Kind) ->
+      bytecode_runner_js:pick_other_thread(),
+      Pid = spawn(fun() -> receive stop -> ok end end),
+      Result = code_loading_test_js:check(Kind, Pid),
+      {Result, receive {check_process_code, Id, Answer} -> {is_reference(Id) orelse Id, Answer} end}.
+
+    check(two, Pid) -> reason(fun() -> erlang:check_process_code(Pid, lists) end);
+    check(three, Pid) -> reason(fun() -> erlang:check_process_code(Pid, lists, []) end);
+    check(async, Pid) -> erlang:check_process_code(Pid, lists, [{async, my_id}]).
+
+    reason(Fun) -> try Fun() catch error:Reason -> Reason end.
+    """
+
+    check_js = """
+    Interpreter.defineErlangFunction("code_loading_test_js", "check", 2, (kind, pid) =>
+      Erlang_Code_Loading_Test_Cant_Wait["check/2"](kind, pid),
+    );
+    """
+
+    opts = [pausable: :all, setup_js: other_thread_js() <> check_js]
+    otp_opts = otp_module_opts([:erlang, :erts_internal])
+    calls = [f: [:two], f: [:three], f: [:async], close: []]
+
+    # The answer comes after the error too.
+    assert [
+             {:ok, {%Hologram.MisuseError{message: message}, {true, false}}},
+             {:ok, {:badarg, {true, false}}},
+             {:ok, {:async, {:my_id, false}}},
+             {:ok, :ok}
+           ] = run_js(compile_erlang(source), calls, tmp_dir, opts ++ otp_opts)
+
+    assert message =~ "can't wait for a message here"
   end
 
   describe "loading modules at run time" do

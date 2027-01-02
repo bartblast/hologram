@@ -623,95 +623,6 @@ const Erlang_Erts_Internal = {
   // End check_process_code/1
   // Deps: []
 
-  // The process is checked at once, also with the async option, which sends the result to the caller
-  // before the function returns. The allow_gc option changes nothing, since a check never needs
-  // garbage collection here.
-  // Start check_process_code/3
-  "check_process_code/3": (pid, module, options) => {
-    let requestId = null;
-
-    const isValidOption = (option) => {
-      if (!Type.isTupleOfSize(option, 2)) {
-        return false;
-      }
-
-      const [key, value] = Type.tupleToArray(option);
-
-      if (Interpreter.isStrictlyEqual(key, Type.atom("async"))) {
-        requestId = value;
-        return true;
-      }
-
-      return (
-        Interpreter.isStrictlyEqual(key, Type.atom("allow_gc")) &&
-        Type.isBoolean(value)
-      );
-    };
-
-    if (
-      !Type.isProperList(options) ||
-      !Type.listToArray(options).every(isValidOption)
-    ) {
-      Interpreter.raiseBifError(
-        "bad_option",
-        "erts_internal",
-        "check_process_code",
-        [pid, module, options],
-        null,
-      );
-    }
-
-    const self = Erlang["self/0"]();
-
-    if (requestId === null && Interpreter.isStrictlyEqual(pid, self)) {
-      return Erlang_Erts_Internal["check_process_code/1"](module);
-    }
-
-    // A PID of the client's node from another creation is fine, its process has ended.
-    if (
-      !Type.isPid(pid) ||
-      pid.node !== ERTS.nodeTable.CLIENT_NODE ||
-      !Type.isAtom(module)
-    ) {
-      // The function that sends the request to the process on the BEAM.
-      Interpreter.raiseBifError(
-        "badarg",
-        "erts_internal",
-        "request_system_task",
-        [
-          pid,
-          Type.atom("inherit"),
-          Type.tuple([
-            Type.atom("check_process_code"),
-            requestId ?? ERTS.uniqueReference(),
-            module,
-          ]),
-        ],
-      );
-    }
-
-    // No process, so false, when it has ended.
-    const result = Type.boolean(
-      ERTS.codeTable.isInOldCode(
-        ERTS.scheduler?.lookup(pid),
-        Type.atomToString(module),
-      ),
-    );
-
-    if (requestId === null) {
-      return result;
-    }
-
-    Interpreter.scheduler().send(
-      self,
-      Type.tuple([Type.atom("check_process_code"), requestId, result]),
-    );
-
-    return Type.atom("async");
-  },
-  // End check_process_code/3
-  // Deps: [:erlang.self/0, :erts_internal.check_process_code/1]
-
   // Start cmp_term/2
   "cmp_term/2": (term1, term2) => {
     return Type.integer(Interpreter.compareTermsExactly(term1, term2));
@@ -1687,9 +1598,10 @@ const Erlang_Erts_Internal = {
   // End purge_module/2
   // Deps: []
 
-  // The answer to a request is a message to the caller. The JS engine collects garbage on its own, so a
-  // garbage_collect request only gets its answer. A check_process_code request needs the code table's
-  // script only when a module has old code, which it can't have without that script.
+  // The answer to a request is a message to the caller. For a process of another slot, it comes once that slot
+  // has told the result, except as said below. The JS engine collects garbage on its own, so a garbage_collect request only gets
+  // its answer. A check_process_code request needs the code table's script only when a module has old code,
+  // which it can't have without that script.
   // Start request_system_task/3
   "request_system_task/3": (pid, priority, request) => {
     const raiseBadarg = () =>
@@ -1741,11 +1653,41 @@ const Erlang_Erts_Internal = {
     }
 
     const scheduler = Interpreter.scheduler();
-    const process = scheduler.lookup(pid);
+    const slot = scheduler.remoteSlotOf(pid);
 
-    const result = isCodeCheck
-      ? (ERTS.codeTable?.isInOldCode(process, Type.atomToString(mode)) ?? false)
-      : process !== null;
+    // A slot that can't have a process has nobody to answer, so the process counts as ended.
+    const isRemote = slot !== null && ERTS.threads.canHaveProcess(slot);
+
+    // Code that can't wait gets the answer to a garbage_collect request at once, as is_process_alive/1 gives it
+    // there, so that the receive of :erlang.garbage_collect/2 finds it. What old code a process of another
+    // thread runs isn't known here, so that one is asked for in any code. A caller that waits raises in its
+    // receive then, and the message still comes later, as with the async option, which nothing in the request
+    // tells from a wait.
+    if (isRemote && (isCodeCheck || scheduler.canWait())) {
+      scheduler.askForMessage(
+        slot,
+        isCodeCheck ? "checkProcessCode" : "isAlive",
+        isCodeCheck ? [pid, mode] : [pid],
+        name,
+        id,
+      );
+
+      return Type.atom("ok");
+    }
+
+    let result;
+
+    if (isCodeCheck) {
+      result =
+        ERTS.codeTable?.isInOldCode(
+          scheduler.lookup(pid),
+          Type.atomToString(mode),
+        ) ?? false;
+    } else {
+      result = isRemote
+        ? scheduler.isKnownAlive(pid)
+        : scheduler.lookup(pid) !== null;
+    }
 
     scheduler.send(
       scheduler.current().pid,

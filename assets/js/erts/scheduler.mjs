@@ -377,7 +377,9 @@ import WaitingCall from "./waiting_call.mjs";
 // that ask each other can't wait in a circle. An answer that comes once the wait is over does nothing.
 //
 // Where OTP's own code waits for such a thing, in a receive, its port posts a request with Scheduler.request()
-// instead. The slot sends the result as a message, which only that receive takes.
+// instead. The slot sends the result as a message, which only that receive takes. When the message has a term
+// that the caller picked, which may not be fit for another thread, the port asks with
+// Scheduler.askForMessage(), and this thread makes the message once the answer is there.
 //
 // Code that can't wait finds out whether a process of another slot is alive with isKnownAlive(), from what the
 // threads tell each other of the processes that start and end (see erts/process_status.mjs). An end can be
@@ -552,8 +554,9 @@ let activeSignals = null;
 // The id of the last unlink of a process on another slot (see the header).
 let lastUnlinkId = 0;
 
-// The asks that wait for their answer (see Scheduler.ask()), as a map from the id of each to the wake() of its
-// wait (see awaitSettled()).
+// The asks that have no answer yet, as a map from the id of each to the function that takes the answer, as a
+// function that gives its term or throws its error. For Scheduler.ask() it's the wake() of the wait (see
+// awaitSettled()), and for Scheduler.askForMessage() it puts the message in the mailbox.
 const pendingAsks = new Map();
 
 // The id of the last ask. Never starts over, so an answer from before a reset() matches no later ask.
@@ -1783,6 +1786,20 @@ function ownSlot() {
   return ERTS.threads?.actingSlot ?? 0;
 }
 
+// Asks the slot for the acting one to run the handler of the op with the args. take() gets the answer (see
+// pendingAsks). Raises, with nothing posted, when an arg can't be written.
+function postAsk(slot, op, args, take) {
+  const id = ++lastAskId;
+
+  ERTS.threads.remoteProcesses.ask(
+    slot,
+    {id: id, op: op, args: args},
+    ownSlot(),
+  );
+
+  pendingAsks.set(id, take);
+}
+
 // The number that the PID is made from (see erts/process_number.mjs), or null when it belongs to another
 // node or creation, or its id is one that no process here gets.
 function processNumber(pid) {
@@ -2487,18 +2504,33 @@ export default class Scheduler {
     return awaitSettled(
       next,
       "wait for an answer from another thread",
-      (wake) => {
-        const id = ++lastAskId;
-
-        ERTS.threads.remoteProcesses.ask(
-          slot,
-          {id: id, op: op, args: args},
-          ownSlot(),
-        );
-
-        pendingAsks.set(id, wake);
-      },
+      (wake) => postAsk(slot, op, args, wake),
     );
+  }
+
+  // Asks another slot like ask(), but doesn't wait, so it also works in code that can't. The current process
+  // gets the message {tag, ref, result} once the answer is there, after what the slot has sent it before. The
+  // ref can be any term, since it stays in this thread. The result is the answer's term, or false when the
+  // handler threw, since the process may wait for the message with no timeout. Nothing is sent when the process
+  // has ended by then.
+  static askForMessage(slot, op, args, tag, ref) {
+    const process = Scheduler.current();
+
+    postAsk(slot, op, args, (takeTerm) => {
+      if (!Scheduler.isLive(process)) {
+        return;
+      }
+
+      let result;
+
+      try {
+        result = takeTerm();
+      } catch {
+        result = Type.boolean(false);
+      }
+
+      deliver(process, Type.tuple([tag, ref, result]));
+    });
   }
 
   // Makes the entry block of a port that can ask another slot (see 12 in the header). In code that can't
@@ -2742,6 +2774,11 @@ export default class Scheduler {
     return timeLeft;
   }
 
+  // For ports: whether the running code can wait, so whether a receive of its caller can.
+  static canWait() {
+    return canPause();
+  }
+
   // For receive: drops the current process's marker of the reference, if it has one
   // (recv_marker_clear).
   static clearMarker(ref) {
@@ -2935,13 +2972,14 @@ export default class Scheduler {
       : null;
   }
 
-  // Ends the wait of the ask with the id. takeTerm() returns the answer's term or throws its error, and is
-  // called once the process runs. Does nothing when the process has ended or reset() dropped the ask.
+  // Ends the wait of the ask with the id, or sends its message. takeTerm() returns the answer's term or throws
+  // its error. A process that waits calls it once it runs. Does nothing when the process has ended or reset()
+  // dropped the ask.
   static handleAnswer(id, takeTerm) {
-    const wake = pendingAsks.get(id);
+    const take = pendingAsks.get(id);
 
     pendingAsks.delete(id);
-    wake?.(takeTerm);
+    take?.(takeTerm);
   }
 
   // The handle functions of links, monitors and exit signals do what a process on another slot asks for, over the
