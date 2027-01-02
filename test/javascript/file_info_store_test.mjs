@@ -7,7 +7,12 @@ import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBK
 import FDBObjectStore from "../../assets/node_modules/fake-indexeddb/build/esm/FDBObjectStore.js";
 import forceCloseDatabase from "../../assets/node_modules/fake-indexeddb/build/esm/forceCloseDatabase.js";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {
+  assert,
+  defineRuntimeGlobals,
+  installOpfs,
+  sinon,
+} from "./support/helpers.mjs";
 
 import FileInfoStore from "../../assets/js/file_info_store.mjs";
 
@@ -19,7 +24,18 @@ describe("FileInfoStore", () => {
   const ENTRY_1 = {changedAt: 2, modifiedAt: 1};
   const ENTRY_2 = {changedAt: 4, modifiedAt: 3};
 
-  let originalIndexedDB, originalKeyRange, rawConnections, store;
+  let opfs,
+    originalIndexedDB,
+    originalKeyRange,
+    originalLocks,
+    originalStorage,
+    rawConnections,
+    store;
+
+  const restoreNavigator = (name, original) =>
+    original
+      ? Object.defineProperty(navigator, name, original)
+      : delete navigator[name];
 
   const restoreGlobal = (name, original) => {
     if (original) {
@@ -133,6 +149,12 @@ describe("FileInfoStore", () => {
     setGlobal("indexedDB", {value: fakeIndexedDB});
     setGlobal("IDBKeyRange", {value: FDBKeyRange});
 
+    originalLocks = Object.getOwnPropertyDescriptor(navigator, "locks");
+    originalStorage = Object.getOwnPropertyDescriptor(navigator, "storage");
+
+    // The store tests with it how names are folded.
+    opfs = installOpfs();
+
     rawConnections = [];
     store = await FileInfoStore.open();
   });
@@ -144,6 +166,9 @@ describe("FileInfoStore", () => {
     await FileInfoStore.reset();
     rawConnections.forEach((db) => db.close());
     await deleteDatabase();
+
+    restoreNavigator("locks", originalLocks);
+    restoreNavigator("storage", originalStorage);
   });
 
   after(() => {
@@ -254,6 +279,289 @@ describe("FileInfoStore", () => {
         '["a"]': ENTRY_1,
         '["a","b"]': ENTRY_1,
       });
+    });
+  });
+
+  describe("folding of names", () => {
+    const UPPER = "\u00C9";
+    const LOWER = "\u00E9";
+    const UPPER_DECOMPOSED = "E\u0301";
+    const LOWER_DECOMPOSED = "e\u0301";
+    const SPELLINGS = [UPPER, LOWER, UPPER_DECOMPOSED, LOWER_DECOMPOSED];
+
+    let getDirectory;
+
+    // Puts another OPFS in place, and counts from then on how often its root is asked for.
+    const install = (opts) => {
+      opfs = installOpfs(opts);
+      getDirectory = sinon.spy(navigator.storage, "getDirectory");
+    };
+
+    // Opens a new connection.
+    const reopen = async () => {
+      await FileInfoStore.reset();
+      store = await FileInfoStore.open();
+    };
+
+    // Gives the answers that are kept in the database, without the store.
+    const readKept = async () => {
+      const db = await openRaw();
+
+      const kept = await resultOf(
+        db.transaction(["meta"]).objectStore("meta").get("folding"),
+      );
+
+      db.close();
+
+      return kept;
+    };
+
+    // Gives the spellings that have the entry of the first one.
+    const sameSpellings = async () => {
+      await store.update(["dir", UPPER], () => ENTRY_1);
+      const same = [];
+
+      for (const name of SPELLINGS) {
+        if ((await store.get(["dir", name])) !== null) {
+          same.push(name);
+        }
+      }
+
+      return same;
+    };
+
+    // The outer setup's connection has kept its answers.
+    beforeEach(async () => {
+      await FileInfoStore.reset();
+      await deleteDatabase();
+    });
+
+    const mixes = [
+      [
+        "case and composition",
+        {foldCase: true, foldComposition: true},
+        SPELLINGS,
+      ],
+      ["case only", {foldCase: true, foldComposition: false}, [UPPER, LOWER]],
+      [
+        "composition only",
+        {foldCase: false, foldComposition: true},
+        [UPPER, UPPER_DECOMPOSED],
+      ],
+      ["neither", {foldCase: false, foldComposition: false}, [UPPER]],
+    ];
+
+    for (const [label, folding, same] of mixes) {
+      it(`gives one entry to the spellings of one file, ${label}`, async () => {
+        install(folding);
+        await reopen();
+
+        assert.deepStrictEqual(await sameSpellings(), same);
+        assert.deepStrictEqual(await readKept(), folding);
+
+        // The folder of the test is gone.
+        assert.equal(opfs.files.size, 0);
+      });
+    }
+
+    it("clears the entries in any spelling, and puts the given one", async () => {
+      install({foldCase: true, foldComposition: true});
+      await reopen();
+      await putAll([[UPPER], [UPPER, "a"], ["b"]]);
+
+      await store.clear([LOWER_DECOMPOSED], ENTRY_2);
+
+      assert.deepStrictEqual(await store.get([UPPER]), ENTRY_2);
+      assert.isNull(await store.get([UPPER, "a"]));
+      assert.deepStrictEqual(await store.get(["B"]), ENTRY_1);
+    });
+
+    it("is tested once per database", async () => {
+      install({foldCase: true, foldComposition: true});
+      await reopen();
+      await reopen();
+
+      sinon.assert.calledOnce(getDirectory);
+      assert.deepStrictEqual(await sameSpellings(), SPELLINGS);
+    });
+
+    it("is tested again after the database was deleted", async () => {
+      install({foldCase: true, foldComposition: true});
+      await reopen();
+      await FileInfoStore.reset();
+      await deleteDatabase();
+
+      await reopen();
+
+      sinon.assert.calledTwice(getDirectory);
+      assert.deepStrictEqual(await sameSpellings(), SPELLINGS);
+    });
+
+    it("gives no connection and keeps no answer when the test fails", async () => {
+      install({foldCase: true, foldComposition: true});
+      getDirectory.restore();
+
+      const failing = sinon
+        .stub(navigator.storage, "getDirectory")
+        .rejects(new DOMException("", "SecurityError"));
+
+      const close = sinon.spy(FDBDatabase.prototype, "close");
+
+      assert.isNull(await FileInfoStore.open());
+      sinon.assert.calledOnce(close);
+      assert.isUndefined(await readKept());
+
+      // The next call tests again.
+      failing.restore();
+      store = await FileInfoStore.open();
+
+      assert.deepStrictEqual(await sameSpellings(), SPELLINGS);
+    });
+
+    it("gives no connection without OPFS", async () => {
+      delete navigator.storage;
+
+      assert.isNull(await FileInfoStore.open());
+    });
+
+    it("deletes the folder of the test when a lookup fails", async () => {
+      install({foldCase: true, foldComposition: true});
+      const root = await navigator.storage.getDirectory();
+      const {getDirectoryHandle} = root;
+
+      sinon.stub(root, "getDirectoryHandle").callsFake((name, opts) => {
+        if (opts?.create) {
+          return getDirectoryHandle(name, opts);
+        }
+
+        throw new DOMException("", "UnknownError");
+      });
+
+      getDirectory.restore();
+      sinon.stub(navigator.storage, "getDirectory").resolves(root);
+
+      assert.isNull(await FileInfoStore.open());
+      assert.isUndefined(await readKept());
+      assert.equal(opfs.files.size, 0);
+    });
+
+    it("keeps the answers when the folder of the test can't be deleted", async () => {
+      install({foldCase: true, foldComposition: true});
+      const root = await navigator.storage.getDirectory();
+      sinon.stub(root, "removeEntry").rejects(new DOMException("", "Error"));
+      getDirectory.restore();
+      sinon.stub(navigator.storage, "getDirectory").resolves(root);
+
+      await reopen();
+
+      assert.deepStrictEqual(await sameSpellings(), SPELLINGS);
+
+      assert.deepStrictEqual(await readKept(), {
+        foldCase: true,
+        foldComposition: true,
+      });
+    });
+
+    it("fails the test when its folder is gone before the lookups", async () => {
+      install({foldCase: true, foldComposition: true});
+      const root = await navigator.storage.getDirectory();
+      const {getDirectoryHandle} = root;
+
+      sinon.stub(root, "getDirectoryHandle").callsFake(async (name, opts) => {
+        const handle = await getDirectoryHandle(name, opts);
+        opfs.files.clear();
+
+        return handle;
+      });
+
+      getDirectory.restore();
+      sinon.stub(navigator.storage, "getDirectory").resolves(root);
+
+      assert.isNull(await FileInfoStore.open());
+      assert.isUndefined(await readKept());
+    });
+
+    it("uses another folder for each test", async () => {
+      install();
+      const root = await navigator.storage.getDirectory();
+      const removeEntry = sinon.spy(root, "removeEntry");
+      getDirectory.restore();
+      sinon.stub(navigator.storage, "getDirectory").resolves(root);
+
+      await reopen();
+      await FileInfoStore.reset();
+      await deleteDatabase();
+      await reopen();
+
+      sinon.assert.calledTwice(removeEntry);
+      assert.notEqual(removeEntry.args[0][0], removeEntry.args[1][0]);
+    });
+
+    it("gives no connection when the kept answers can't be read", async () => {
+      install({foldCase: true, foldComposition: true});
+      await reopen();
+      await putAll([[UPPER]]);
+      await FileInfoStore.reset();
+
+      const {get} = FDBObjectStore.prototype;
+
+      const failing = sinon
+        .stub(FDBObjectStore.prototype, "get")
+        .callsFake(function (...args) {
+          const request = get.apply(this, args);
+          this.transaction._abort("UnknownError");
+
+          return request;
+        });
+
+      const close = sinon.spy(FDBDatabase.prototype, "close");
+
+      assert.isNull(await FileInfoStore.open());
+      sinon.assert.calledOnce(close);
+
+      // The next call tries again, and finds the entry by its folded key.
+      failing.restore();
+      store = await FileInfoStore.open();
+      assert.deepStrictEqual(await store.get([LOWER]), ENTRY_1);
+    });
+
+    it("uses the answers when the disk is too full to keep them", async () => {
+      install({foldCase: true, foldComposition: true});
+      fillDisk();
+      await reopen();
+      sinon.restore();
+
+      assert.isUndefined(await readKept());
+      assert.deepStrictEqual(await sameSpellings(), SPELLINGS);
+    });
+
+    it("takes the answers that another tab kept first", async () => {
+      install();
+      const root = await navigator.storage.getDirectory();
+      const {removeEntry} = root;
+      const kept = {foldCase: true, foldComposition: true};
+
+      // The last step of the test.
+      sinon.stub(root, "removeEntry").callsFake(async (name) => {
+        const db = await openRaw();
+
+        await resultOf(
+          db
+            .transaction(["meta"], "readwrite")
+            .objectStore("meta")
+            .put(kept, "folding"),
+        );
+
+        return removeEntry(name);
+      });
+
+      getDirectory.restore();
+      sinon.stub(navigator.storage, "getDirectory").resolves(root);
+
+      await reopen();
+
+      assert.deepStrictEqual(await sameSpellings(), SPELLINGS);
+      assert.deepStrictEqual(await readKept(), kept);
     });
   });
 
