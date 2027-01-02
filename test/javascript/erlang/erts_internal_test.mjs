@@ -5130,7 +5130,7 @@ describe("Erlang_Erts_Internal", () => {
 
     // How many times the caller suspends the process.
     const suspendCount = (process) =>
-      Scheduler.current().suspending?.get(process) ?? 0;
+      Scheduler.current().suspending?.get(process.id)?.count ?? 0;
 
     function assertResult(pid, options, result, messages = []) {
       assert.deepStrictEqual(suspendProcess(pid, options), result);

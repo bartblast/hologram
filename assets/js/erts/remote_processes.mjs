@@ -74,8 +74,13 @@ const serialize = (term) => Serializer.serialize(term, "client");
 // - "exit": an exit signal sent to a PID, as reason and kind (see Scheduler.exitSignal()).
 // - "aliasExit": an exit signal sent to an alias, as ref, reason and isPriority, with no number.
 //
+// These are about suspends, with number and from as above. A suspend itself is an "ask":
+//
+// - "resume": the process from has taken its last suspend of the other away, or has ended.
+// - "suspendEnd": the process from has ended, and the other suspended it.
+//
 // These let a process wait for something that only another slot can tell or do (see Scheduler.ask()), or get it
-// in a message later (see Scheduler.askForMessage()):
+// in a message later (see Scheduler.askForMessage() and Scheduler.suspendRemote()):
 //
 // - "ask": a question, as the op, which names one of the askHandlers, its args, and the id that the asking
 //   thread has given it. It comes after everything that its slot has sent before, like an exit signal.
@@ -83,7 +88,7 @@ const serialize = (term) => Serializer.serialize(term, "client");
 //   the handler returned. For "error" it's {Kind, Reason} of the Erlang error that the handler threw, or that
 //   writing its term did, and the asker raises the same one. For "failure" it's the text of anything else
 //   that was thrown, and the asker fails with it. Every ask gets an answer. An asker that gets a message gets
-//   false in it for an "error" and a "failure".
+//   false in it for an "error" and a "failure", or badarg for a suspend.
 export default class RemoteProcesses {
   // The functions that answer the asks, by their op. Each takes the args as an array of terms, the slot that
   // asks and the one that is asked, and returns a term or throws an Erlang error. It can't wait, so two
@@ -117,6 +122,9 @@ export default class RemoteProcesses {
       Erlang["_process_info/3"](pid, itemOrItems, true),
 
     readTimer: ([ref]) => timerResult(ERTS.scheduler.readTimer(ref)),
+
+    suspend: ([pid, fromPid]) =>
+      Type.boolean(ERTS.scheduler.acceptSuspend(pid, fromPid)),
   };
 
   // The functions that handle the bodies, by their type (see Threads.handlers). A message goes straight to
@@ -167,7 +175,12 @@ export default class RemoteProcesses {
 
     request: RemoteProcesses.handleRequest,
 
+    resume: ({from, number}) => ERTS.scheduler.handleResume(number, from),
+
     spawn: RemoteProcesses.handleSpawn,
+
+    suspendEnd: ({from, number}) =>
+      ERTS.scheduler.handleSuspendEnd(number, from),
 
     timerEvent: ({event, keys}) => ERTS.scheduler.handleTimerEvent(keys, event),
 
@@ -361,6 +374,11 @@ export default class RemoteProcesses {
     );
   }
 
+  // Takes the suspends by the process with the number from of the process with the number away.
+  static resume({from, number}) {
+    $.#postPairBody({type: "resume", number: number, from: from});
+  }
+
   // Sends the message from the given slot to the process with the number, which lives on another one. Drops
   // it when no process can have the number, and raises when it can't be written.
   static send(number, message, isPriority, slot) {
@@ -443,6 +461,11 @@ export default class RemoteProcesses {
       from: from,
       reason: $.#serializeReason(reason),
     });
+  }
+
+  // Tells the process with the number, which suspends the process with the number from, that this has ended.
+  static sendSuspendEnd({from, number}) {
+    $.#postPairBody({type: "suspendEnd", number: number, from: from});
   }
 
   // Sends the message from the given slot to the alias ref, which the other given slot made. Drops and
@@ -619,7 +642,7 @@ export default class RemoteProcesses {
     ERTS.threads.post(peerSlot, body, slot);
   }
 
-  // Posts the body, which is about a link or a monitor, from the slot of the process from to the one of the
+  // Posts the body, which is about a link, a monitor or a suspend, from the slot of the process from to the one of the
   // process with the number.
   static #postPairBody(body) {
     $.#post(

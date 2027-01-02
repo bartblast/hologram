@@ -4,7 +4,10 @@
 
 import {
   assert,
+  assertBoxedError,
+  buildArgumentErrorMsg,
   defineRuntimeGlobals,
+  drainMailbox,
   sinon,
   waitForEventLoop,
 } from "../support/helpers.mjs";
@@ -6404,6 +6407,848 @@ describe("RemoteProcesses", () => {
           false,
         );
       });
+    });
+  });
+
+  describe("erts_internal:suspend_process/2 and erlang:resume_process/1", () => {
+    const asynchronous = Type.atom("asynchronous");
+    const badarg = Type.atom("badarg");
+    const no = Type.boolean(false);
+    const suspended = Type.atom("suspended");
+    const tag = Type.atom("my_tag");
+    const tagged = Type.tuple([asynchronous, tag]);
+    const unlessSuspending = Type.atom("unless_suspending");
+    const yes = Type.boolean(true);
+
+    const resumeProcess = Erlang["resume_process/1"];
+
+    const suspend = (pid, ...options) =>
+      Erlang_Erts_Internal["suspend_process/2"](pid, Type.list(options));
+
+    const runSuspend = (process, pid, ...options) =>
+      runIn(process, () => suspend(pid, ...options));
+
+    const assertResumes = (process, pid) =>
+      assert.deepStrictEqual(
+        runIn(process, () => resumeProcess(pid)),
+        yes,
+      );
+
+    const assertCantResume = (process, pid) =>
+      runIn(process, () => {
+        assertBoxedError(
+          () => resumeProcess(pid),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "process is not suspended or is not alive"),
+        );
+      });
+
+    const suspendCount = (process, target) =>
+      process.suspending?.get(target.id)?.count ?? 0;
+
+    // Everything sent both ways between the slots 0 and 1 of this thread has come then, with the answers.
+    const settleBoth = async () => {
+      await settle(0, 1);
+      await settle(1, 0);
+      await settle(0, 1);
+    };
+
+    // Suspends the process for the suspender, and returns once its slot has answered.
+    const suspendAndSettle = async (process, target) => {
+      const ref = runSuspend(process, target.pid);
+      await settleBoth();
+
+      assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+    };
+
+    const suspendAskBody = (id, pid, fromPid) => ({
+      type: "ask",
+      id: id,
+      op: "suspend",
+      args: [pid, fromPid].map((term) => Serializer.serialize(term, "client")),
+    });
+
+    const answerBody = (id, term) => ({
+      type: "answer",
+      id: id,
+      status: "ok",
+      content: Serializer.serialize(term, "client"),
+    });
+
+    it("suspends at once for a process of the slot's own", () => {
+      adoptSlot(1);
+
+      for (const slot of [0, 1]) {
+        const target = startOn(slot);
+        let result;
+
+        const process = startOn(slot, () => {
+          result = suspend(target.pid);
+        });
+
+        assert.deepStrictEqual(result, yes);
+        assert.isNotNull(target.suspendedBy);
+
+        actingFor(slot, () => assertResumes(process, target.pid));
+        assert.isNull(target.suspendedBy);
+      }
+    });
+
+    for (const [slot, targetSlot] of [
+      [0, 1],
+      [1, 0],
+    ]) {
+      it(`has slot ${targetSlot} suspend it for slot ${slot}, both of this thread`, async () => {
+        adoptSlot(1);
+
+        const target = startOn(targetSlot);
+        let ref;
+
+        const process = startOn(slot, () => {
+          ref = suspend(target.pid);
+        });
+
+        assert.isTrue(Type.isReference(ref));
+        assert.isNull(target.suspendedBy);
+
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+        assert.isTrue(target.suspendedBy.has(process.id));
+
+        actingFor(slot, () => assertResumes(process, target.pid));
+        await settleBoth();
+
+        assert.isNull(target.suspendedBy);
+        actingFor(slot, () => assertCantResume(process, target.pid));
+      });
+    }
+
+    it("keeps the process from running until the resume has come", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      await suspendAndSettle(process, target);
+
+      Scheduler.resume(target);
+      Scheduler.run();
+      assert.isNull(target.exitReason);
+
+      assertResumes(process, target.pid);
+      await waitUntil(() => target.exitReason !== null);
+    });
+
+    it("counts nested suspends, and sends only the first suspend and the last resume", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      await suspendAndSettle(process, target);
+
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(runSuspend(process, target.pid), yes);
+      assert.deepStrictEqual(
+        runSuspend(process, target.pid, asynchronous),
+        yes,
+      );
+      assert.strictEqual(suspendCount(process, target), 3);
+
+      assertResumes(process, target.pid);
+      assertResumes(process, target.pid);
+      sinon.assert.notCalled(post);
+
+      assertResumes(process, target.pid);
+      sinon.assert.calledOnce(post);
+
+      assertCantResume(process, target.pid);
+      assert.deepStrictEqual(drainMailbox(process), []);
+
+      await settleBoth();
+      assert.isNull(target.suspendedBy);
+    });
+
+    it("goes on once processes of both slots have resumed it", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      const other = startOn(1);
+
+      Scheduler.suspend(other, target);
+      await suspendAndSettle(process, target);
+
+      assertResumes(process, target.pid);
+      await settleBoth();
+      assert.isNotNull(target.suspendedBy);
+
+      Scheduler.unsuspend(other, target);
+      assert.isNull(target.suspendedBy);
+    });
+
+    it("waits for the answer on a suspend before the first one is confirmed too", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+
+      const ref1 = runSuspend(process, target.pid);
+      const ref2 = runSuspend(process, target.pid);
+
+      await settleBoth();
+
+      assert.deepStrictEqual(drainMailbox(process), [
+        Type.tuple([ref1, yes]),
+        Type.tuple([ref2, yes]),
+      ]);
+
+      assert.strictEqual(suspendCount(process, target), 2);
+      assert.strictEqual(target.suspendedBy.size, 1);
+    });
+
+    describe("unless_suspending", () => {
+      it("suspends a process that the caller doesn't suspend", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        Scheduler.suspend(startOn(1), target);
+
+        const ref = runSuspend(process, target.pid, unlessSuspending);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+        assert.strictEqual(suspendCount(process, target), 1);
+      });
+
+      it("gives false at once for one that the caller suspends, confirmed or not", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        runSuspend(process, target.pid, asynchronous);
+
+        const post = sinon.spy(Threads, "post");
+
+        for (const options of [
+          [unlessSuspending],
+          [unlessSuspending, asynchronous],
+        ]) {
+          assert.deepStrictEqual(
+            runSuspend(process, target.pid, ...options),
+            no,
+          );
+        }
+
+        sinon.assert.notCalled(post);
+        await settleBoth();
+        post.resetHistory();
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, unlessSuspending),
+          no,
+        );
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, unlessSuspending, tagged),
+          no,
+        );
+
+        sinon.assert.notCalled(post);
+        assert.strictEqual(suspendCount(process, target), 1);
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+        ]);
+      });
+
+      it("sends the reply of a tag once an unconfirmed suspend is confirmed", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        runSuspend(process, target.pid, asynchronous);
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, unlessSuspending, tagged),
+          no,
+        );
+
+        assert.deepStrictEqual(drainMailbox(process), []);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+        ]);
+
+        assert.strictEqual(suspendCount(process, target), 1);
+      });
+    });
+
+    describe("asynchronous", () => {
+      it("gives true at once and sends nothing without a tag", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        assert.deepStrictEqual(
+          runSuspend(process, target.pid, asynchronous),
+          yes,
+        );
+
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), []);
+        assert.isNotNull(target.suspendedBy);
+      });
+
+      it("sends the reply with any tag, also one that can't be written for another thread", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        for (const term of [tag, unwritableFun()]) {
+          const option = Type.tuple([asynchronous, term]);
+
+          assert.deepStrictEqual(runSuspend(process, target.pid, option), yes);
+          await settleBoth();
+
+          assert.deepStrictEqual(drainMailbox(process), [
+            Type.tuple([term, suspended]),
+          ]);
+        }
+      });
+
+      it("sends the reply after a resume too, with the process going on", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runSuspend(process, target.pid, tagged);
+        assertResumes(process, target.pid);
+        assertCantResume(process, target.pid);
+
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+        ]);
+
+        assert.isNull(target.suspendedBy);
+        assertCantResume(process, target.pid);
+      });
+
+      it("keeps a suspend made after a resume, before the first answer", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runSuspend(process, target.pid, asynchronous);
+        assertResumes(process, target.pid);
+        runSuspend(process, target.pid, asynchronous);
+
+        await settleBoth();
+
+        assert.strictEqual(suspendCount(process, target), 1);
+        assert.isTrue(target.suspendedBy.has(process.id));
+
+        assertResumes(process, target.pid);
+        await settleBoth();
+        assert.isNull(target.suspendedBy);
+      });
+    });
+
+    for (const [description, makePid] of [
+      [
+        "a process of another slot that has ended",
+        () => {
+          const target = startOn(1);
+          kill(target);
+
+          return target.pid;
+        },
+      ],
+      ["a made-up PID of another slot", () => remotePid(1, 999)],
+    ]) {
+      it(`gives badarg for ${description}`, async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const pid = makePid();
+
+        for (const options of [[], [unlessSuspending]]) {
+          const ref = runSuspend(process, pid, ...options);
+          await settleBoth();
+
+          assert.deepStrictEqual(drainMailbox(process), [
+            Type.tuple([ref, badarg]),
+          ]);
+        }
+
+        assert.deepStrictEqual(runSuspend(process, pid, asynchronous), yes);
+        await settleBoth();
+        assert.deepStrictEqual(drainMailbox(process), []);
+
+        assert.deepStrictEqual(runSuspend(process, pid, tagged), yes);
+        await settleBoth();
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, badarg]),
+        ]);
+
+        assert.strictEqual(process.suspending.size, 0);
+        assertCantResume(process, pid);
+      });
+    }
+
+    it("counts a made-up PID of a slot that can't have a process as ended, and posts nothing", () => {
+      const process = startOn(0);
+      const pid = remotePid(5);
+      const post = sinon.spy(Threads, "post");
+
+      assert.deepStrictEqual(runSuspend(process, pid), badarg);
+      assert.deepStrictEqual(runSuspend(process, pid, tagged), yes);
+
+      assert.deepStrictEqual(drainMailbox(process), [
+        Type.tuple([tag, badarg]),
+      ]);
+
+      assertCantResume(process, pid);
+      sinon.assert.notCalled(post);
+    });
+
+    it("can't resume a process that only another one suspends", async () => {
+      adoptSlot(1);
+
+      const target = startOn(1);
+      await suspendAndSettle(startOn(0), target);
+
+      const post = sinon.spy(Threads, "post");
+
+      assertCantResume(startOn(0), target.pid);
+      sinon.assert.notCalled(post);
+      assert.isNotNull(target.suspendedBy);
+    });
+
+    describe("when a process with a made-up PID starts between two asks", () => {
+      const answerWith = async (received, results) => {
+        const asks = (await bodiesSoFar(received)).filter(
+          ({type}) => type === "ask",
+        );
+
+        asks.forEach(({id}, index) =>
+          postFrom(1, answerBody(id, results[index])),
+        );
+
+        await settleFrom(1);
+      };
+
+      const entryOf = (process) =>
+        process.suspending.get(ProcessNumber.encode(1, 1, 3));
+
+      it("the failed suspend doesn't count, and the other can be resumed", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, tagged);
+        runSuspend(process, pid, tagged);
+        await answerWith(received, [no, yes]);
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, badarg]),
+          Type.tuple([tag, suspended]),
+        ]);
+
+        assert.strictEqual(entryOf(process).count, 1);
+
+        assertResumes(process, pid);
+        assertCantResume(process, pid);
+
+        const bodies = await bodiesSoFar(received);
+        assert.strictEqual(bodies.at(-1).type, "resume");
+      });
+
+      it("a suspend is left to resume after a resume before the answers", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, asynchronous);
+        assertResumes(process, pid);
+        await answerWith(received, [no, yes]);
+
+        assert.strictEqual(entryOf(process).count, 1);
+        assertResumes(process, pid);
+      });
+
+      it("a suspend is left to resume when the later ask was for a reply only", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, unlessSuspending, tagged);
+        await answerWith(received, [no, yes]);
+
+        assert.strictEqual(entryOf(process).count, 1);
+        assertResumes(process, pid);
+      });
+
+      it("a failed ask that was for a reply only takes no suspend away", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, unlessSuspending, tagged);
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, asynchronous);
+        await answerWith(received, [no, no, yes, yes]);
+
+        assert.strictEqual(entryOf(process).count, 2);
+      });
+
+      it("no suspend is left when all asks fail", async () => {
+        const received = connectWorker(1);
+        const process = startOn(0);
+        const pid = remotePid(1);
+
+        runSuspend(process, pid, asynchronous);
+        runSuspend(process, pid, unlessSuspending, tagged);
+        runSuspend(process, pid, asynchronous);
+        await answerWith(received, [no, no, no]);
+
+        assert.isUndefined(entryOf(process));
+        assertCantResume(process, pid);
+      });
+    });
+
+    it("leaves nothing suspended when one of two processes that suspend each other ends", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const other = startOn(1);
+
+      // A suspended process doesn't run, so both have to ask first.
+      runSuspend(process, other.pid, asynchronous);
+      actingFor(1, () => runSuspend(other, process.pid, asynchronous));
+      await settleBoth();
+
+      assert.isNotNull(process.suspendedBy);
+      assert.isNotNull(other.suspendedBy);
+
+      kill(process);
+      await settleBoth();
+
+      assert.isNull(other.suspendedBy);
+      assert.strictEqual(other.suspending.size, 0);
+    });
+
+    it("suspends and resumes the page's root process for a worker", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const root = Scheduler.current();
+
+      postFrom(1, suspendAskBody(7, root.pid, remotePid(1)));
+      await settleFrom(1);
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [answerBody(7, yes)]);
+      assert.isTrue(root.suspendedBy.has(from));
+
+      postFrom(1, {type: "resume", number: root.id, from: from});
+      await settleFrom(1);
+      assert.isNull(root.suspendedBy);
+    });
+
+    describe("when the suspended process ends", () => {
+      it("before the ask arrives, no suspend is left", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        const ref = runSuspend(process, target.pid);
+        kill(target);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([ref, badarg]),
+        ]);
+
+        assertCantResume(process, target.pid);
+      });
+
+      it("between two asks, no suspend is left", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runSuspend(process, target.pid, tagged);
+        await settle(0, 1);
+        runSuspend(process, target.pid, tagged);
+        kill(target);
+        await settleBoth();
+
+        assert.deepStrictEqual(drainMailbox(process), [
+          Type.tuple([tag, suspended]),
+          Type.tuple([tag, badarg]),
+        ]);
+
+        assertCantResume(process, target.pid);
+      });
+
+      it("its suspenders on other slots have no suspend left", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        await suspendAndSettle(process, target);
+        runSuspend(process, target.pid);
+
+        kill(target);
+        assert.isNull(target.suspendedBy);
+        await settleBoth();
+
+        assert.strictEqual(suspendCount(process, target), 0);
+        assert.deepStrictEqual(drainMailbox(process), []);
+        assertCantResume(process, target.pid);
+      });
+
+      it("the suspend is gone when the DOWN message comes", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        runIn(process, () =>
+          Erlang["monitor/2"](Type.atom("process"), target.pid),
+        );
+
+        await suspendAndSettle(process, target);
+
+        let countAtDown = null;
+
+        sinon.stub(process.mailbox, "add").callsFake(() => {
+          countAtDown = suspendCount(process, target);
+        });
+
+        kill(target);
+        await waitUntil(() => countAtDown !== null);
+
+        assert.strictEqual(countAtDown, 0);
+      });
+    });
+
+    describe("when the suspender ends", () => {
+      it("its suspends on other slots are gone", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+
+        await suspendAndSettle(process, target);
+        runSuspend(process, target.pid);
+
+        kill(process);
+        await settleBoth();
+
+        assert.isNull(target.suspendedBy);
+      });
+
+      it("a suspend without an answer yet is gone too, and the answer does nothing", async () => {
+        adoptSlot(1);
+
+        const process = startOn(0);
+        const target = startOn(1);
+        const handleAnswer = sinon.spy(Scheduler, "handleAnswer");
+        runSuspend(process, target.pid, tagged);
+
+        kill(process);
+        await settleBoth();
+
+        sinon.assert.calledOnce(handleAnswer);
+        assert.isUndefined(handleAnswer.firstCall.exception);
+
+        assert.isNull(target.suspendedBy);
+      });
+    });
+
+    it("asks a worker, and tells it about the last resume", async () => {
+      const received = connectWorker(1);
+      const process = startOn(0);
+      const pid = remotePid(1);
+      const ref = runSuspend(process, pid);
+      const [{body}] = await receive(received, 1);
+
+      assert.deepStrictEqual(body, suspendAskBody(body.id, pid, process.pid));
+
+      postFrom(1, answerBody(body.id, yes));
+      await waitUntil(() => process.mailbox.length > 0);
+      assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+
+      assertResumes(process, pid);
+
+      assert.deepStrictEqual((await bodiesSoFar(received)).slice(1), [
+        {
+          type: "resume",
+          number: ProcessNumber.encode(1, 1, 3),
+          from: process.id,
+        },
+      ]);
+    });
+
+    it("gives badarg when the answer is an error", async () => {
+      const received = connectWorker(1);
+      const process = startOn(0);
+      const ref = runSuspend(process, remotePid(1));
+      const [{body}] = await receive(received, 1);
+
+      postFrom(1, {
+        type: "answer",
+        id: body.id,
+        status: "failure",
+        content: "my message",
+      });
+
+      await waitUntil(() => process.mailbox.length > 0);
+
+      assert.deepStrictEqual(drainMailbox(process), [
+        Type.tuple([ref, badarg]),
+      ]);
+
+      assert.strictEqual(process.suspending.size, 0);
+    });
+
+    it("suspends and resumes for a worker, and tells it about the end", async () => {
+      const received = connectWorker(1);
+      const from = ProcessNumber.encode(1, 1, 3);
+      const fromPid = remotePid(1);
+      const target = startOn(0);
+
+      postFrom(1, suspendAskBody(7, target.pid, fromPid));
+      await settleFrom(1);
+
+      assert.deepStrictEqual(await bodiesSoFar(received), [answerBody(7, yes)]);
+      assert.deepStrictEqual([...target.suspendedBy], [from]);
+
+      postFrom(1, {type: "resume", number: target.id, from: from});
+      await settleFrom(1);
+      assert.isNull(target.suspendedBy);
+
+      postFrom(1, suspendAskBody(8, target.pid, fromPid));
+      await settleFrom(1);
+      kill(target);
+
+      assert.deepStrictEqual((await bodiesSoFar(received)).slice(1), [
+        answerBody(8, yes),
+        {type: "suspendEnd", number: from, from: target.id},
+      ]);
+    });
+
+    it("suspends the page's process from a worker", async () => {
+      becomeWorker(1);
+      const received = connectWorker(0, 1);
+      const pid = remotePid(0);
+      let ref;
+
+      const process = startOn(1, () => {
+        ref = suspend(pid);
+      });
+
+      const [{body}] = await receive(received, 1);
+      assert.deepStrictEqual(body, suspendAskBody(body.id, pid, process.pid));
+
+      postFrom(0, answerBody(body.id, yes));
+      await waitUntil(() => process.mailbox.length > 0);
+      assert.deepStrictEqual(drainMailbox(process), [Type.tuple([ref, yes])]);
+
+      postFrom(0, {
+        type: "suspendEnd",
+        number: process.id,
+        from: ProcessNumber.encode(0, 0, 3),
+      });
+
+      await settleFrom(0);
+      assert.strictEqual(process.suspending.size, 0);
+    });
+
+    it("does nothing for a resume or an end that comes late", async () => {
+      connectWorker(1);
+
+      const from = ProcessNumber.encode(1, 1, 3);
+      const live = startOn(0);
+      const ended = startOn(0);
+      kill(ended);
+
+      for (const type of ["resume", "suspendEnd"]) {
+        for (const {id} of [live, ended]) {
+          postFrom(1, {type: type, number: id, from: from});
+        }
+      }
+
+      await settleFrom(1);
+
+      assert.isNull(live.suspendedBy);
+      assert.isNull(live.exitReason);
+    });
+
+    it("raises in code that can't wait only when it has to wait, with nothing done", async () => {
+      adoptSlot(1);
+
+      const root = Scheduler.current();
+      const target = startOn(1);
+      const post = sinon.spy(Threads, "post");
+
+      assert.throws(() => suspend(target.pid), /wait for a message/);
+      sinon.assert.notCalled(post);
+      assert.strictEqual(suspendCount(root, target), 0);
+
+      assert.deepStrictEqual(suspend(target.pid, asynchronous), yes);
+      await settleBoth();
+
+      assert.deepStrictEqual(suspend(target.pid), yes);
+      assert.deepStrictEqual(suspend(target.pid, unlessSuspending), no);
+      assert.strictEqual(suspendCount(root, target), 2);
+
+      assert.deepStrictEqual(resumeProcess(target.pid), yes);
+      assert.deepStrictEqual(resumeProcess(target.pid), yes);
+      await settleBoth();
+
+      assert.isNull(target.suspendedBy);
+    });
+
+    it("pauses the timers of the process, and sends it on with the time left", async () => {
+      adoptSlot(1);
+
+      const process = startOn(0);
+      const target = startOn(1);
+      const ref = ERTS.uniqueReference();
+
+      actingFor(1, () => Scheduler.startTimer(ref, target.pid, a, 60_000));
+      await suspendAndSettle(process, target);
+
+      const left = actingFor(1, () => Scheduler.readTimer(ref));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.strictEqual(
+        actingFor(1, () => Scheduler.readTimer(ref)),
+        left,
+      );
+
+      assertResumes(process, target.pid);
+      await settleBoth();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.isBelow(
+        actingFor(1, () => Scheduler.readTimer(ref)),
+        left,
+      );
     });
   });
 

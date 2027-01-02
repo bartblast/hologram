@@ -301,6 +301,123 @@ defmodule Hologram.Compiler.Bytecode.SuspendedProcessesTest do
         context
       )
     end
+
+    # The BEAM runs the same calls with all processes on its one node.
+    test "processes of another thread", context do
+      source =
+        source(
+          :suspended_test_other_thread,
+          "close/0, dead/2, nested/1, pending/1, suspender_ends/1, target_ends/1",
+          """
+          close() -> bytecode_runner_js:close_other_thread().
+          nested(Runtime) ->
+            Pid = reporter_on(Runtime, fun() -> receive go -> done end end),
+            true = erlang:suspend_process(Pid),
+            true = erlang:suspend_process(Pid),
+            false = erlang:suspend_process(Pid, [unless_suspending]),
+            true = erlang:suspend_process(Pid, [{asynchronous, t}]),
+            Reply = next(5000),
+            Pid ! go,
+            true = erlang:resume_process(Pid),
+            true = erlang:resume_process(Pid),
+            Early = {next(20), status(Pid)},
+            true = erlang:resume_process(Pid),
+            {Result, _Time} = next(5000),
+            {Reply, Early, Result, resumes(Pid), next(0)}.
+          dead(Runtime, Options) ->
+            Pid = reporter_on(Runtime, fun() -> ok end),
+            Ref = monitor(process, Pid),
+            receive {ok, _Time} -> ok end,
+            receive {'DOWN', Ref, process, Pid, _Reason} -> ok end,
+            Result = call(fun() -> erlang:suspend_process(Pid, Options) end),
+            Reply = case Options of
+              [{asynchronous, _} | _] -> next(5000);
+              _ -> next(20)
+            end,
+            {Result, Reply, resumes(Pid)}.
+          pending(Runtime) ->
+            Pid = reporter_on(Runtime, fun() -> receive go -> done end end),
+            true = erlang:suspend_process(Pid, [{asynchronous, t1}]),
+            false = erlang:suspend_process(Pid, [unless_suspending]),
+            false = erlang:suspend_process(Pid, [unless_suspending, {asynchronous, t2}]),
+            true = erlang:resume_process(Pid),
+            Replies = [receive {t1, R1} -> R1 end, receive {t2, R2} -> R2 end],
+            Pid ! go,
+            {Result, _Time} = next(5000),
+            {Replies, Result, resumes(Pid), next(0)}.
+          suspender_ends(Runtime) ->
+            Pid = reporter_on(Runtime, fun() -> receive go -> done end end),
+            Suspender = suspender(Pid, fun() -> ok end),
+            Pid ! go,
+            Early = {next(20), status(Pid), resumes(Pid)},
+            Suspender ! go,
+            {Result, _Time} = next(5000),
+            {Early, Result}.
+          target_ends(Runtime) ->
+            Pid = reporter_on(Runtime, fun() -> receive go -> done end end),
+            Ref = monitor(process, Pid),
+            erlang:suspend_process(Pid),
+            exit(Pid, kill),
+            {'DOWN', Ref, process, Pid, Reason} = next(5000),
+            {Reason, resumes(Pid), next(0)}.
+          reporter_on(Runtime, Fun) ->
+            case Runtime of
+              beam -> ok;
+              js -> bytecode_runner_js:pick_other_thread()
+            end,
+            Parent = self(),
+            spawn(fun() -> Result = Fun(), Parent ! {Result, now_ms()} end).
+          """
+        )
+
+      binary = compile_erlang(source)
+
+      option_lists = [
+        [],
+        [:unless_suspending],
+        [:asynchronous],
+        [{:asynchronous, :t}],
+        [{:asynchronous, :t}, :unless_suspending]
+      ]
+
+      calls_for = fn runtime ->
+        dead_calls = for options <- option_lists, do: {:dead, [runtime, options]}
+
+        [
+          {:nested, [runtime]},
+          {:pending, [runtime]},
+          {:suspender_ends, [runtime]},
+          {:target_ends, [runtime]}
+        ] ++
+          dead_calls
+      end
+
+      expected = [
+        {:ok, {{:t, :suspended}, {:none, :suspended}, :done, 0, :none}},
+        {:ok, {[:suspended, :suspended], :done, 0, :none}},
+        {:ok, {{:none, :suspended, 0}, :done}},
+        {:ok, {:killed, 0, :none}},
+        {:ok, {:badarg, :none, 0}},
+        {:ok, {:badarg, :none, 0}},
+        {:ok, {true, :none, 0}},
+        {:ok, {true, {:t, :badarg}, 0}},
+        {:ok, {true, {:t, :badarg}, 0}}
+      ]
+
+      assert run_beam(binary, calls_for.(:beam)) == expected
+
+      thread_calls = calls_for.(:js)
+      js_calls = Enum.concat(thread_calls, close: [])
+
+      js_results =
+        run_js(binary, js_calls, context.tmp_dir,
+          other_modules: [context.erlang_beam_file],
+          pausable: :all,
+          setup_js: other_thread_js()
+        )
+
+      assert js_results == Enum.concat(expected, ok: :ok)
+    end
   end
 
   describe "process_info/2" do

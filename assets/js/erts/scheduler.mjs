@@ -134,8 +134,9 @@ import WaitingCall from "./waiting_call.mjs";
 //
 // closeProcess() runs no code of the app and sends nothing to a process. It takes the process fully apart,
 // gives its ETS tables to their heirs, and collects what the end sends in a list of signals: what tells the
-// timers on other slots, the ETS-TRANSFER messages to the heirs, the exit signals of the links, the DOWN
-// messages of the monitors on it, then what takes its own monitors on processes of other slots away.
+// processes on other slots that suspend it, what tells the timers on other slots that send to it, the
+// ETS-TRANSFER messages to the heirs, the exit signals of the links, the DOWN messages of the monitors on it,
+// then what takes its own monitors on processes of other slots and its suspends of them away.
 // deliverExitSignals() sends them in that order. Only the timers on other slots of a process that it had
 // suspended hear at once that they go on, like the local ones.
 //
@@ -348,6 +349,17 @@ import WaitingCall from "./waiting_call.mjs";
 // exit signal ends it at once, or becomes a message when it traps exits. The process that is switched
 // in is never suspended, since only another process can suspend it and none runs meanwhile.
 //
+// suspendRemote() and unsuspendPid() do the same for a process on another slot. The suspender has the entry with
+// the count, and the slot of the suspended one knows only who suspends it, so once the entry is confirmed, only
+// the last resume goes over the channel. The entry is there from the first suspend on, but it's confirmed only
+// once the slot has answered. A suspend before that asks too, so a caller that waits goes on only when the
+// process is really suspended. When the process ends later, its slot says so before it sends the exit signals
+// and the DOWN messages, so a suspender that got one of them has no entry left.
+//
+// When there's no such process, the answer to the last ask takes the entry away. The one to an earlier ask only
+// takes its own suspend away, and never the last one: a process with a made-up PID can start between two asks,
+// so the later one can still suspend it, and the suspender needs the entry to resume it.
+//
 // While a process is suspended, the timeout of its receive and the message timers to it are paused.
 // They go on with the time they had left when its last suspend is gone, and a message timer set
 // meanwhile starts then, with its full time. A message timer to a name goes on, also when a suspended
@@ -556,7 +568,8 @@ let lastUnlinkId = 0;
 
 // The asks that have no answer yet, as a map from the id of each to the function that takes the answer, as a
 // function that gives its term or throws its error. For Scheduler.ask() it's the wake() of the wait (see
-// awaitSettled()), and for Scheduler.askForMessage() it puts the message in the mailbox.
+// awaitSettled()), for Scheduler.askForMessage() it puts the message in the mailbox, and for
+// Scheduler.suspendRemote() it settles the suspend first.
 const pendingAsks = new Map();
 
 // The id of the last ask. Never starts over, so an answer from before a reset() matches no later ask.
@@ -676,10 +689,10 @@ function crashStacktrace(error) {
     : Type.list();
 }
 
-// Takes a process out of the ones that suspend the target. When it was the last one, the target goes
-// on.
-function dropSuspender(target, process) {
-  target.suspendedBy.delete(process);
+// Takes the process with the number out of the ones that suspend the target. When it was the last one, the
+// target goes on.
+function dropSuspender(target, number) {
+  target.suspendedBy.delete(number);
 
   if (target.suspendedBy.size > 0) {
     return;
@@ -705,6 +718,55 @@ function dropTimers(process) {
     }
 
     process.timers = null;
+  }
+}
+
+// Notes that the process with the number suspends the target.
+function addSuspender(target, number) {
+  if (target.suspendedBy === null) {
+    target.suspendedBy = new Set();
+    pauseTimers(target);
+  }
+
+  target.suspendedBy.add(number);
+}
+
+// Counts one more suspend by the process of the one with the number.
+function countSuspend(process, number, isConfirmed) {
+  process.suspending ??= new Map();
+  const entry = process.suspending.get(number);
+
+  if (entry === undefined) {
+    process.suspending.set(number, {
+      count: 1,
+      isConfirmed: isConfirmed,
+      lastAskId: null,
+    });
+  } else {
+    ++entry.count;
+  }
+}
+
+// Takes one suspend by the process of the one with the number away. Returns whether it was the last one.
+function uncountSuspend(process, number) {
+  const entry = process.suspending.get(number);
+  --entry.count;
+
+  if (entry.count > 0) {
+    return false;
+  }
+
+  process.suspending.delete(number);
+
+  return true;
+}
+
+// Throws when the process has ended, since nothing would ever take a suspend of it away.
+function assertCanSuspend(process) {
+  if (process.exitReason !== null) {
+    throw new HologramInterpreterError(
+      "can't suspend from or on a process that has ended",
+    );
   }
 }
 
@@ -745,11 +807,11 @@ function assertCanMonitor(process) {
 }
 
 // Ends a process that isn't switched in, with the reason term it ended for, drops everything that holds the
-// process, and adds to the given list what tells the timers on other slots, then the messages to the heirs
-// of its ETS tables, then the exit signals to the processes it was linked to, then the DOWN signals of the
-// monitors on it, then what takes its own monitors on other slots away. Runs no code of the app and delivers
-// none of these itself, so nothing sees the process half closed. Each later place that holds a process drops
-// it here too.
+// process, and adds to the given list what tells its suspenders and the timers on other slots, then the
+// messages to the heirs of its ETS tables, then the exit signals to the processes it was linked to, then the
+// DOWN signals of the monitors on it, then what takes its own monitors and suspends on other slots away. Runs
+// no code of the app and delivers none of these itself, so nothing sees the process half closed. Each later
+// place that holds a process drops it here too.
 function closeProcess(process, status, reason, signals) {
   process.status = status;
   process.exitReason = reason;
@@ -760,11 +822,25 @@ function closeProcess(process, status, reason, signals) {
 
   dropTimers(process);
 
+  const homeSlot = slotOfProcess(process);
+
+  if (process.suspendedBy !== null) {
+    for (const number of process.suspendedBy) {
+      if (ProcessNumber.homeSlot(number) === homeSlot) {
+        findProcess(number).suspending.delete(process.id);
+      } else {
+        signals.push({from: process.id, kind: "remoteSuspendEnd", number});
+      }
+    }
+
+    process.suspendedBy = null;
+  }
+
   if (process.remoteTimers !== null) {
     signals.push({
       kind: "timers",
       timers: process.remoteTimers,
-      fromSlot: slotOfProcess(process),
+      fromSlot: homeSlot,
     });
 
     process.remoteTimers = null;
@@ -794,7 +870,6 @@ function closeProcess(process, status, reason, signals) {
 
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
-    const homeSlot = slotOfProcess(process);
 
     for (const {pid, unlinkId} of process.links.values()) {
       if (slotOfPid(pid, homeSlot) !== homeSlot) {
@@ -875,19 +950,15 @@ function closeProcess(process, status, reason, signals) {
   }
 
   if (process.suspending !== null) {
-    for (const target of process.suspending.keys()) {
-      dropSuspender(target, process);
+    for (const number of process.suspending.keys()) {
+      if (ProcessNumber.homeSlot(number) === homeSlot) {
+        dropSuspender(findProcess(number), process.id);
+      } else {
+        signals.push({from: process.id, kind: "remoteResume", number});
+      }
     }
 
     process.suspending = null;
-  }
-
-  if (process.suspendedBy !== null) {
-    for (const suspender of process.suspendedBy) {
-      suspender.suspending.delete(process);
-    }
-
-    process.suspendedBy = null;
   }
 
   process.onEnd?.();
@@ -898,11 +969,12 @@ function closeProcess(process, status, reason, signals) {
 // exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry as entry instead
 // of isPriority. The message to the heir of an ETS table is of kind "transfer" and has the term and wrap of
 // Scheduler.sendAnywayFor() instead of reason and isPriority. The ones for another slot have no process:
-// "remoteLink", "remoteExit", "remoteDown" and "remoteDemonitor" have the params of the RemoteProcesses
-// function that sends them, and "timers" has the remoteTimers of a process that ended, and its slot as
-// fromSlot. Returns the reason the running process has to end with, or null when it goes on. It's the caller
-// that has to end it, since its code is still running. Called by code that a delivery runs, it only adds the
-// signals to the list of that delivery and returns null, and the outer call returns the reason.
+// "remoteLink", "remoteExit", "remoteDown", "remoteDemonitor", "remoteResume" and "remoteSuspendEnd" have the
+// params of the RemoteProcesses function that sends them, and "timers" has the remoteTimers of a process that
+// ended, and its slot as fromSlot. Returns the reason the running process has to end with, or null when it
+// goes on. It's the caller that has to end it, since its code is still running. Called by code that a delivery
+// runs, it only adds the signals to the list of that delivery and returns null, and the outer call returns the
+// reason.
 // runningProcess is null when no process's code runs, like when the signals come from another slot. The root
 // process only logs its own then.
 function deliverExitSignals(
@@ -975,6 +1047,14 @@ function deliverSignal(signal, runningProcess, signals) {
 
     case "remoteLink":
       ERTS.threads.remoteProcesses.sendLinkExit(signal);
+      return null;
+
+    case "remoteResume":
+      ERTS.threads.remoteProcesses.resume(signal);
+      return null;
+
+    case "remoteSuspendEnd":
+      ERTS.threads.remoteProcesses.sendSuspendEnd(signal);
       return null;
 
     case "timers":
@@ -1138,6 +1218,15 @@ function findProcess(number) {
   const root = getRootProcess();
 
   return number === root.id ? root : null;
+}
+
+// Whether an answer, given as in Scheduler.handleAnswer(), is true. An error counts as false.
+function isTrueAnswer(takeTerm) {
+  try {
+    return Type.isTrue(takeTerm());
+  } catch {
+    return false;
+  }
 }
 
 // Whether the exit signal that the end of the process with the PID sends through its link to the given
@@ -1787,7 +1876,7 @@ function ownSlot() {
 }
 
 // Asks the slot for the acting one to run the handler of the op with the args. take() gets the answer (see
-// pendingAsks). Raises, with nothing posted, when an arg can't be written.
+// pendingAsks). Returns the id of the ask. Raises, with nothing posted, when an arg can't be written.
 function postAsk(slot, op, args, take) {
   const id = ++lastAskId;
 
@@ -1798,6 +1887,8 @@ function postAsk(slot, op, args, take) {
   );
 
   pendingAsks.set(id, take);
+
+  return id;
 }
 
 // The number that the PID is made from (see erts/process_number.mjs), or null when it belongs to another
@@ -2415,6 +2506,20 @@ export default class Scheduler {
     return true;
   }
 
+  // Has the process with the PID suspended by the one with the PID fromPid, which lives on another slot. Returns
+  // false, with nothing done, when the process has ended.
+  static acceptSuspend(pid, fromPid) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return false;
+    }
+
+    addSuspender(process, processNumber(fromPid));
+
+    return true;
+  }
+
   // Makes the reference ref an alias of a live process. See the header for the modes. priority is
   // whether it was made with the priority option. Throws when the process has ended, since nothing
   // would ever take that alias away.
@@ -2982,8 +3087,8 @@ export default class Scheduler {
     take?.(takeTerm);
   }
 
-  // The handle functions of links, monitors and exit signals do what a process on another slot asks for, over the
-  // channel. number is the one of the process that they act on, and from is the number of the other one.
+  // The handle functions of links, monitors, exit signals and suspends do what a process on another slot asks
+  // for, over the channel. number is the one of the process that they act on, and from is the number of the other one.
 
   // Delivers an exit signal of kind "exit" or "signal" (see exitSignal()) to the process with the number.
   static handleExit(number, from, reason, kind) {
@@ -3131,6 +3236,21 @@ export default class Scheduler {
     process.monitoredBy.set(key, {key, owner: null, ownerNumber: from});
   }
 
+  // Takes the suspends by the process from of the one with the number away. Does nothing when there are none.
+  static handleResume(number, from) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+
+    if (process?.suspendedBy?.has(from)) {
+      dropSuspender(process, from);
+    }
+  }
+
+  // Forgets the suspends by the process with the number of the process from, which has ended.
+  static handleSuspendEnd(number, from) {
+    const process = Scheduler.lookup(Scheduler.pidFor(number));
+    process?.suspending?.delete(from);
+  }
+
   // Does to the timers with the given keys what happened to the process on another slot that they send to:
   // "ended", "paused" or "resumed". Skips the ones that are gone.
   static handleTimerEvent(keys, event) {
@@ -3223,7 +3343,7 @@ export default class Scheduler {
 
   // Whether the process suspends the target.
   static isSuspending(process, target) {
-    return process.suspending !== null && process.suspending.has(target);
+    return process.suspending !== null && process.suspending.has(target.id);
   }
 
   // Links process1, the one that makes the link, to process2, both live and on one slot. isPriority is the
@@ -4103,25 +4223,86 @@ export default class Scheduler {
     }
   }
 
-  // Makes the process suspend the target once more (see the header). The target has to be another
-  // process, which is up to the caller. Throws when one has ended, since nothing would ever take that
-  // suspend away.
+  // Makes the process suspend the target, which is on the same slot, once more (see the header). The target has
+  // to be another process, which is up to the caller. Throws when one has ended, since nothing would ever take
+  // that suspend away.
   static suspend(process, target) {
-    if (process.exitReason !== null || target.exitReason !== null) {
-      throw new HologramInterpreterError(
-        "can't suspend from or on a process that has ended",
-      );
+    assertCanSuspend(process);
+    assertCanSuspend(target);
+
+    countSuspend(process, target.id, true);
+    addSuspender(target, process.id);
+  }
+
+  // Makes the current process suspend the one with the PID, which lives on the given other slot, once more (see
+  // the header). The slot must be one that can have a process. The options are the ones of
+  // erlang:suspend_process/2, with the tag of the asynchronous option or null as replyTag. Returns what
+  // erts_internal:suspend_process/2 returns: a boolean, or the reference of the message {Ref, Result} that the
+  // caller has to wait for, whose result is true, or badarg when the process has ended. In code that can't wait
+  // it raises in place of such a reference, with nothing done.
+  static suspendRemote(slot, pid, {isAsync, isUnlessSuspending, replyTag}) {
+    const process = Scheduler.current();
+    assertCanSuspend(process);
+
+    const number = processNumber(pid);
+    const knownEntry = process.suspending?.get(number);
+    const isConfirmed = knownEntry?.isConfirmed ?? false;
+    const isSuspend = knownEntry === undefined || !isUnlessSuspending;
+    const isWaiting = isSuspend && !isAsync && !isConfirmed;
+
+    if (isWaiting && !canPause()) {
+      raiseCantPause("wait for a message");
     }
 
-    process.suspending ??= new Map();
-    process.suspending.set(target, (process.suspending.get(target) ?? 0) + 1);
+    const ref = isWaiting ? ERTS.uniqueReference() : null;
 
-    if (target.suspendedBy === null) {
-      target.suspendedBy = new Set();
-      pauseTimers(target);
+    // Sends the caller the message, if it's to get one. The tag can be any term, so it stays in this thread.
+    const reply = (isSuspended) => {
+      const success = Type.atom(isWaiting ? "true" : "suspended");
+      const tag = ref ?? replyTag;
+
+      if (tag !== null) {
+        deliver(
+          process,
+          Type.tuple([tag, isSuspended ? success : Type.atom("badarg")]),
+        );
+      }
+    };
+
+    if (isSuspend) {
+      countSuspend(process, number, false);
     }
 
-    target.suspendedBy.add(process);
+    if (isConfirmed) {
+      reply(true);
+    } else if (isSuspend || replyTag !== null) {
+      const entry = process.suspending.get(number);
+
+      const askId = postAsk(slot, "suspend", [pid, process.pid], (takeTerm) => {
+        if (!Scheduler.isLive(process)) {
+          return;
+        }
+
+        const isSuspended = isTrueAnswer(takeTerm);
+
+        // Not for an entry made since, which has an ask of its own.
+        if (process.suspending?.get(number) === entry) {
+          if (isSuspended) {
+            entry.isConfirmed = true;
+          } else if (entry.lastAskId === askId) {
+            process.suspending.delete(number);
+          } else if (isSuspend && entry.count > 1) {
+            --entry.count;
+          }
+        }
+
+        reply(isSuspended);
+      });
+
+      entry.lastAskId = askId;
+    }
+
+    return ref ?? Type.boolean(isSuspend);
   }
 
   // Takes the first message for which matches() is true out of the live process's mailbox, like a
@@ -4282,20 +4463,42 @@ export default class Scheduler {
     return true;
   }
 
-  // Takes away one of the process's suspends of the target, which goes on when no process suspends it
-  // any more. Returns whether there was one.
+  // Takes away one of the process's suspends of the target, which is on the same slot and goes on when no process
+  // suspends it any more. Returns whether there was one.
   static unsuspend(process, target) {
     if (!Scheduler.isSuspending(process, target)) {
       return false;
     }
 
-    const count = process.suspending.get(target);
+    if (uncountSuspend(process, target.id)) {
+      dropSuspender(target, process.id);
+    }
 
-    if (count > 1) {
-      process.suspending.set(target, count - 1);
-    } else {
-      process.suspending.delete(target);
-      dropSuspender(target, process);
+    return true;
+  }
+
+  // Takes away one of the live process's suspends of the one with the PID like unsuspend(), on whichever slot
+  // that lives.
+  static unsuspendPid(process, pid) {
+    const slot = slotOfProcess(process);
+
+    if (slotOfPid(pid, slot) === slot) {
+      const target = Scheduler.lookup(pid);
+
+      return target !== null && Scheduler.unsuspend(process, target);
+    }
+
+    const number = processNumber(pid);
+
+    if (!process.suspending?.has(number)) {
+      return false;
+    }
+
+    if (uncountSuspend(process, number)) {
+      ERTS.threads.remoteProcesses.resume({
+        from: process.id,
+        number: number,
+      });
     }
 
     return true;

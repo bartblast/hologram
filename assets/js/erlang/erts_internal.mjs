@@ -1743,8 +1743,9 @@ const Erlang_Erts_Internal = {
   // End spawn_request/4
   // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
 
-  // Unlike on the BEAM, it never returns a reference to wait for the answer with: the target doesn't
-  // run while the caller does, so the suspend takes effect at once.
+  // For a process of the acting slot, it never returns a reference to wait for the answer with, unlike on the
+  // BEAM: the target doesn't run while the caller does, so the suspend takes effect at once. For a process of
+  // another slot it does, unless the caller doesn't have to wait.
   // Start suspend_process/2
   "suspend_process/2": (pid, options) => {
     const badarg = Type.atom("badarg");
@@ -1784,6 +1785,17 @@ const Erlang_Erts_Internal = {
     }
 
     const scheduler = Interpreter.scheduler();
+    const slot = scheduler.remoteSlotOf(pid);
+
+    // A slot that can't have a process has nobody to answer, so the process counts as ended.
+    if (slot !== null && ERTS.threads.canHaveProcess(slot)) {
+      return scheduler.suspendRemote(slot, pid, {
+        isAsync,
+        isUnlessSuspending,
+        replyTag,
+      });
+    }
+
     const process = scheduler.current();
     const target = scheduler.lookup(pid);
 

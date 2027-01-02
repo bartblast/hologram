@@ -9969,10 +9969,9 @@ const Erlang = {
     }
 
     const scheduler = Interpreter.scheduler();
-    const target = scheduler.lookup(pid);
 
     // The caller never suspends itself, so its own PID is an error too.
-    if (target === null || !scheduler.unsuspend(scheduler.current(), target)) {
+    if (!scheduler.unsuspendPid(scheduler.current(), pid)) {
       raiseBadarg();
     }
 
