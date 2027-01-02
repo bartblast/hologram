@@ -1135,6 +1135,235 @@ describe("FileInfoStore", () => {
     });
   });
 
+  describe("a transaction behind one of another tab that the browser suspended", () => {
+    let clock, release, transactions;
+
+    // Starts a transaction on the entries in another tab that goes on only once it's released.
+    const suspendAnotherTab = async (mode = "readwrite") => {
+      const db = await openRaw();
+      const transaction = db.transaction(["entries"], mode);
+      const start = transaction._start;
+
+      transaction._start = () => {
+        transaction._started = true;
+      };
+
+      await settle();
+
+      release = async () => {
+        start.call(transaction);
+        await settle();
+      };
+    };
+
+    // As in Safari, which fires no abort event for a transaction that waits for its turn.
+    const dropEvents = (transaction) =>
+      sinon.stub(transaction, "dispatchEvent");
+
+    // Lets a call run into the time limit.
+    const getStuck = async () => {
+      const result = store.get(["a"]);
+      clock.tick(5_000);
+      await assertRejects(result, "TimeoutError");
+    };
+
+    beforeEach(async () => {
+      await putAll([["a"]]);
+      await suspendAnotherTab();
+
+      clock = fakeTimeouts();
+      transactions = sinon.spy(FDBDatabase.prototype, "transaction");
+    });
+
+    // The connections can't be closed for the delete of the database before it's done.
+    afterEach(() => release());
+
+    for (const [label, call] of [
+      ["get()", () => store.get(["a"])],
+      ["clear()", () => store.clear(["a"])],
+      ["update()", () => store.update(["a"], () => ENTRY_2)],
+    ]) {
+      it(`${label} is rejected after five seconds, and changes nothing later`, async () => {
+        const result = call();
+        const state = watch(result);
+
+        await settle();
+        clock.tick(4_999);
+        await settle();
+        assert.isFalse(state.isSettled);
+
+        clock.tick(1);
+        await assertRejects(result, "TimeoutError");
+
+        await release();
+        assert.deepStrictEqual(await readAll(), {'["a"]': ENTRY_1});
+      });
+    }
+
+    it("is rejected when the browser fires no abort event", async () => {
+      const result = store.get(["a"]);
+      dropEvents(transactions.firstCall.returnValue);
+
+      clock.tick(5_000);
+      await assertRejects(result, "TimeoutError");
+    });
+
+    it("makes the next calls fail at once", async () => {
+      await getStuck();
+      transactions.resetHistory();
+
+      assert.isNull(await FileInfoStore.open());
+      await assertRejects(store.get(["a"]), "TimeoutError");
+      await assertRejects(store.clear(["a"]), "TimeoutError");
+      await assertRejects(
+        store.update(["a"], () => ENTRY_2),
+        "TimeoutError",
+      );
+
+      sinon.assert.notCalled(transactions);
+      assert.equal(clock.countTimers(), 0);
+    });
+
+    it("gives the same connection again once one gets through", async () => {
+      await getStuck();
+      await release();
+
+      assert.strictEqual(await FileInfoStore.open(), store);
+      await store.update(["a"], () => ENTRY_2);
+      assert.deepStrictEqual(await store.get(["a"]), ENTRY_2);
+    });
+
+    it("waits for its turn only once when several calls take too long", async () => {
+      const results = [store.clear(["a"]), store.get(["a"])];
+      clock.tick(5_000);
+
+      for (const result of results) {
+        await assertRejects(result, "TimeoutError");
+      }
+
+      sinon.assert.calledThrice(transactions);
+    });
+
+    it("stays stuck while another tab is suspended in one that reads", async () => {
+      await release();
+      await suspendAnotherTab("readonly");
+
+      const cleared = store.clear(["a"]);
+      clock.tick(5_000);
+      await assertRejects(cleared, "TimeoutError");
+      await settle();
+
+      assert.isNull(await FileInfoStore.open());
+    });
+
+    it("gives a new connection when the one that waits for its turn fails", async () => {
+      await getStuck();
+      transactions.lastCall.returnValue._abort("UnknownError");
+      await settle();
+
+      const reopened = await FileInfoStore.open();
+      assert.instanceOf(reopened, FileInfoStore);
+      assert.notStrictEqual(reopened, store);
+      await assertRejects(store.get(["a"]), "InvalidStateError");
+    });
+
+    it("gives a new connection when the stuck one was closed", async () => {
+      await getStuck();
+      transactions.firstCall.thisValue.onversionchange();
+
+      await assertRejects(store.get(["a"]), "InvalidStateError");
+
+      const reopened = await FileInfoStore.open();
+      assert.instanceOf(reopened, FileInfoStore);
+      assert.notStrictEqual(reopened, store);
+    });
+
+    it("gives a new connection when it was closed before the time limit", async () => {
+      const result = store.get(["a"]);
+      dropEvents(transactions.firstCall.returnValue);
+      transactions.firstCall.thisValue.onversionchange();
+
+      clock.tick(5_000);
+      await assertRejects(result, "TimeoutError");
+
+      await assertRejects(store.get(["a"]), "InvalidStateError");
+      assert.instanceOf(await FileInfoStore.open(), FileInfoStore);
+    });
+
+    it("gives a new connection when the page was put away meanwhile", async () => {
+      await getStuck();
+      const waiting = transactions.lastCall.returnValue;
+      const abort = sinon.spy(waiting, "abort");
+      dropEvents(waiting);
+
+      hidePage();
+      sinon.assert.calledOnce(abort);
+      showPage();
+
+      const reopened = await FileInfoStore.open();
+      assert.instanceOf(reopened, FileInfoStore);
+      assert.notStrictEqual(reopened, store);
+      await assertRejects(store.get(["a"]), "InvalidStateError");
+    });
+
+    for (const [label, closeBefore] of [
+      ["", () => {}],
+      [
+        ", also when its connection was closed before",
+        () => transactions.firstCall.thisValue.onversionchange(),
+      ],
+    ]) {
+      it(`is rejected as closed when the page was put away and no abort event came${label}`, async () => {
+        const result = store.get(["a"]);
+        dropEvents(transactions.firstCall.returnValue);
+
+        closeBefore();
+        hidePage();
+        showPage();
+        clock.tick(5_000);
+
+        await assertRejects(result, "InvalidStateError");
+        assert.instanceOf(await FileInfoStore.open(), FileInfoStore);
+      });
+    }
+
+    it("isn't given up when this page was suspended itself", async () => {
+      await release();
+
+      const updated = store.update(["a"], () => ENTRY_2);
+
+      // The timer comes before the events of the transaction.
+      clock.jump(60_000);
+      await updated;
+
+      assert.strictEqual(await FileInfoStore.open(), store);
+      assert.deepStrictEqual(await store.get(["a"]), ENTRY_2);
+    });
+
+    it("isn't given up while it's being committed", async () => {
+      await release();
+
+      const updated = store.update(["a"], () => ENTRY_2);
+
+      sinon
+        .stub(transactions.lastCall.returnValue, "abort")
+        .throws(new DOMException("", "InvalidStateError"));
+
+      clock.tick(5_000);
+      await updated;
+
+      assert.strictEqual(await FileInfoStore.open(), store);
+      assert.deepStrictEqual(await readAll(), {'["a"]': ENTRY_2});
+    });
+
+    it("leaves no timer when it ends in time", async () => {
+      await release();
+      await store.get(["a"]);
+
+      assert.equal(clock.countTimers(), 0);
+    });
+  });
+
   describe("update()", () => {
     it("puts what the function makes of the entry", async () => {
       await putAll([["a"], ["a", "b"]]);

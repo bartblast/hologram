@@ -27,6 +27,11 @@ import FileLocks from "./file_locks.mjs";
 // for them until the user comes back. So when the page is put away, its transactions are aborted and its
 // connection is closed. The calls that were running are rejected with an InvalidStateError too, as their
 // entries are still there, and can be read or changed once the page is shown again.
+//
+// A browser can also suspend a page without putting it away, with its transactions, like Safari 26 does (see
+// https://bugs.webkit.org/show_bug.cgi?id=315804). So a transaction on the entries that takes too long is
+// aborted, and its call is rejected with a TimeoutError. The connection then counts as stuck, and isn't used
+// until a transaction gets through again (see #waitUntilFree()).
 export default class FileInfoStore {
   static #DATABASE_NAME = "hologram_file_info";
   static #ENTRIES = "entries";
@@ -40,12 +45,16 @@ export default class FileInfoStore {
   // How long the calls of open() wait for a connection, in milliseconds.
   static #OPEN_TIMEOUT = 5_000;
 
+  // How long a transaction on the entries can take, in milliseconds. It usually takes less than one.
+  static #TRANSACTION_TIMEOUT = 5_000;
+
   static #VERSION = 1;
 
   // The opening of the connection that this thread uses, or null when there's none (see #startOpening()).
   static #currentOpening = null;
 
-  // The transactions of this thread that are running.
+  // The transactions of this thread that are running or wait for their turn, without the ones that #putAway()
+  // or the time limit aborted.
   static #runningTransactions = new Set();
 
   // Resolves the promise below.
@@ -82,7 +91,8 @@ export default class FileInfoStore {
   // one doesn't let go. The opening still goes on. Until it's done the next calls get null at once, and after
   // that they get the connection.
   //
-  // While the page is put away for the Back button, it waits until the page is shown again.
+  // While the page is put away for the Back button, it waits until the page is shown again. While the
+  // connection is stuck, it gives null at once.
   static async open() {
     $.#watchPage();
     $.#currentOpening ??= $.#startOpening();
@@ -90,7 +100,11 @@ export default class FileInfoStore {
     const opening = $.#currentOpening;
     const store = await opening.result;
 
-    return opening.isPutAway ? $.open() : store;
+    if (opening.isPutAway) {
+      return $.open();
+    }
+
+    return opening.isStuck ? null : store;
   }
 
   // Drops the connection. For tests only.
@@ -101,10 +115,22 @@ export default class FileInfoStore {
 
     // It comes after the calls that already wait for the connection, so they still make their requests, and
     // don't open a new one.
-    const store = await $.open();
+    await $.open();
 
+    // Until each one is over, its time limit has a timer.
+    await Promise.all(
+      [...$.#runningTransactions].map(
+        (transaction) =>
+          new Promise((resolve) => {
+            transaction.addEventListener("abort", resolve);
+            transaction.addEventListener("complete", resolve);
+          }),
+      ),
+    );
+
+    const opening = $.#currentOpening;
     $.#currentOpening = null;
-    store?.#db.close();
+    opening?.db?.close();
   }
 
   static async #connect(opening) {
@@ -162,8 +188,10 @@ export default class FileInfoStore {
   }
 
   // Makes open() give a new connection. One can be dropped more than once, and must not take a newer one with
-  // it.
+  // it. The calls on the old one fail as on any closed connection, also when it was stuck.
   static #drop(opening) {
+    opening.isStuck = false;
+
     if ($.#currentOpening === opening) {
       $.#currentOpening = null;
     }
@@ -228,6 +256,7 @@ export default class FileInfoStore {
     for (const transaction of $.#runningTransactions) {
       try {
         transaction.abort();
+        $.#runningTransactions.delete(transaction);
       } catch {
         // It's already being committed, and nobody has to wait for it.
       }
@@ -241,10 +270,15 @@ export default class FileInfoStore {
 
     $.#currentOpening = null;
     opening.isPutAway = true;
+    opening.isStuck = false;
     opening.db?.close();
 
     // The calls that wait for the connection wait for the next one instead.
     opening.giveUp();
+  }
+
+  static #putAwayError() {
+    return new DOMException("The page was put away", "InvalidStateError");
   }
 
   // Starts to open a connection, once the page is shown. Gives an object with what the opening has so far:
@@ -252,9 +286,16 @@ export default class FileInfoStore {
   //   - db: the connection to the database, or null
   //   - giveUp: makes the calls of open() wait no longer
   //   - isPutAway: whether the page was put away, and with it the connection
+  //   - isStuck: whether a transaction took too long, and none got through since
   //   - result: the promise that open() waits for, of the connection or null. It's never rejected
   static #startOpening() {
-    const opening = {db: null, giveUp: null, isPutAway: false, result: null};
+    const opening = {
+      db: null,
+      giveUp: null,
+      isPutAway: false,
+      isStuck: false,
+      result: null,
+    };
 
     const givenUp = new Promise((resolve) => {
       opening.giveUp = () => resolve(null);
@@ -301,6 +342,42 @@ export default class FileInfoStore {
     }
   }
 
+  static #timeoutError() {
+    return new DOMException("The database is stuck", "TimeoutError");
+  }
+
+  // Marks the connection as stuck until a transaction on the entries gets through. That one has no time limit,
+  // so it waits in the queue for as long as it takes, and only one is needed.
+  static #waitUntilFree(opening) {
+    if (opening.isStuck) {
+      return;
+    }
+
+    opening.isStuck = true;
+
+    const giveUp = () => {
+      opening.db.close();
+      $.#drop(opening);
+    };
+
+    try {
+      // One that only reads could get through beside another one that reads and is stuck.
+      const transaction = opening.db.transaction([$.#ENTRIES], "readwrite");
+      $.#track(transaction);
+
+      transaction.onabort = giveUp;
+
+      transaction.oncomplete = () => {
+        opening.isStuck = false;
+      };
+
+      transaction.objectStore($.#ENTRIES).get([]);
+    } catch {
+      // The connection was closed in the meantime.
+      giveUp();
+    }
+  }
+
   // Listens for when the page is put away and shown again. The scripts of the tests can run without a window,
   // or put another one in place after this script was loaded. It can't use the short name of the class, which
   // isn't set yet when the class is made.
@@ -322,7 +399,7 @@ export default class FileInfoStore {
   async clear(names, entry = null) {
     const key = this.#foldNames(names);
 
-    await this.#transact($.#ENTRIES, "readwrite", (entries) => {
+    await this.#transactEntries("readwrite", (entries) => {
       // A list comes after any text, so the range ends after all the names that can follow.
       entries.delete(globalThis.IDBKeyRange.bound(key, [...key, []]));
 
@@ -336,7 +413,7 @@ export default class FileInfoStore {
   async get(names) {
     const key = this.#foldNames(names);
 
-    const request = await this.#transact($.#ENTRIES, "readonly", (entries) =>
+    const request = await this.#transactEntries("readonly", (entries) =>
       entries.get(key),
     );
 
@@ -349,7 +426,7 @@ export default class FileInfoStore {
   async update(names, change) {
     const key = this.#foldNames(names);
 
-    await this.#transact($.#ENTRIES, "readwrite", (entries) => {
+    await this.#transactEntries("readwrite", (entries) => {
       const request = entries.get(key);
 
       request.onsuccess = () => {
@@ -406,8 +483,8 @@ export default class FileInfoStore {
   }
 
   // Makes the requests in a transaction of their own on the object store, and gives their function's result
-  // once it's complete.
-  async #transact(storeName, mode, makeRequests) {
+  // once it's complete. The timeout is in milliseconds, or null for no limit.
+  async #transact(storeName, mode, makeRequests, {timeout = null} = {}) {
     let transaction;
 
     try {
@@ -425,20 +502,71 @@ export default class FileInfoStore {
 
     const result = makeRequests(transaction.objectStore(storeName));
 
-    await new Promise((resolve, reject) => {
+    let timer = null;
+
+    const finished = new Promise((resolve, reject) => {
       // Not on the error event, which comes before the transaction has its error.
       // It has none when the page was put away. The calls are rejected only now and not already then, so no
       // operation goes on before FileLocks knows that the locks are lost.
       transaction.onabort = () =>
-        reject(
-          transaction.error ??
-            new DOMException("The page was put away", "InvalidStateError"),
-        );
+        reject(transaction.error ?? $.#putAwayError());
 
       transaction.oncomplete = resolve;
+
+      if (timeout === null) {
+        return;
+      }
+
+      const giveUp = () => {
+        // It was aborted when the page was put away. Safari fires no abort event for one that still waited for
+        // its turn then.
+        if (!$.#runningTransactions.has(transaction)) {
+          reject($.#putAwayError());
+
+          return;
+        }
+
+        try {
+          // Otherwise it could still change the entries later, when the locks of its call are gone.
+          transaction.abort();
+        } catch {
+          // It's already being committed, so it isn't stuck.
+          return;
+        }
+
+        $.#runningTransactions.delete(transaction);
+        $.#waitUntilFree(this.#opening);
+
+        // Not on the abort event, which Safari and Firefox fire only once the transaction gets its turn.
+        reject($.#timeoutError());
+      };
+
+      // In two halves, as the time also passes while this page is suspended itself. Its timer can then come
+      // before the events of a transaction that is done, which get the second half to come.
+      timer = setTimeout(() => {
+        timer = setTimeout(giveUp, timeout / 2);
+      }, timeout / 2);
     });
 
+    try {
+      await finished;
+    } finally {
+      clearTimeout(timer);
+    }
+
     return result;
+  }
+
+  // Makes the requests in a transaction on the entries, which can't take too long. The ones on the other object
+  // store need no limit, as they're only made while the connection is opened, which has its own.
+  async #transactEntries(mode, makeRequests) {
+    if (this.#opening.isStuck) {
+      throw $.#timeoutError();
+    }
+
+    return this.#transact($.#ENTRIES, mode, makeRequests, {
+      timeout: $.#TRANSACTION_TIMEOUT,
+    });
   }
 }
 

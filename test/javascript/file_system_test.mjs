@@ -3930,6 +3930,39 @@ describe("FileSystem", () => {
           assert.deepStrictEqual(await tree(), contents);
           assert.deepStrictEqual(await getEntry(["dir"]), NEW_ENTRY);
         });
+
+        it(`${label} works while the browser keeps another tab suspended`, async () => {
+          await FileInfoStore.open();
+
+          const db = await new Promise((resolve) => {
+            const request = indexedDB.open("hologram_file_info");
+            request.onsuccess = () => resolve(request.result);
+          });
+
+          const suspended = db.transaction(["entries"], "readwrite");
+          const start = suspended._start;
+
+          suspended._start = () => {
+            suspended._started = true;
+          };
+
+          // The time limit passes at once.
+          const setTimeout = sinon
+            .stub(globalThis, "setTimeout")
+            .callsFake((callback) => setImmediate(callback));
+
+          sinon
+            .stub(globalThis, "clearTimeout")
+            .callsFake((timer) => clearImmediate(timer));
+
+          assert.deepStrictEqual(await change(), ok(Type.nil()));
+          assert.deepStrictEqual(await tree(), contents);
+          assert.isTrue(setTimeout.called);
+          assert.isNull(await FileInfoStore.open());
+
+          start.call(suspended);
+          db.close();
+        });
       }
 
       it("a change that fails on a closed connection is tried only twice", async () => {
