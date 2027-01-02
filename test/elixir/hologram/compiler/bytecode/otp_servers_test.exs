@@ -1009,6 +1009,74 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
              ]
     end
 
+    test "give the default handler a formatter of the app, or silence it", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_app_formatter).
+      -export([check_config/1, f/0, format/2, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      check_config(#{prefix := _Prefix}) -> ok;
+      check_config(_Config) -> {error, my_reason}.
+      format(#{level := Level, msg := {string, Text}}, #{prefix := Prefix}) ->
+        [Prefix, atom_to_list(Level), ": ", Text].
+      f() ->
+        Module = otp_servers_test_app_formatter,
+        Rejected = logger:set_handler_config(default, formatter, {Module, #{}}),
+        logger:error("with the old formatter"),
+        ok = logger:set_handler_config(default, formatter, {Module, #{prefix => "> "}}),
+        logger:error("with the new one"),
+        ok = logger:set_handler_config(default, level, none),
+        logger:emergency("with no handler"),
+        Rejected.
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir, otp_modules: @settings_modules)
+
+      assert results == [ok: {:error, :my_reason}]
+
+      assert printed == [
+               error: "[error] with the old formatter",
+               error: "> error: with the new one"
+             ]
+    end
+
+    test "lose a handler that fails", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_failing_handler).
+      -export([f/0, log/2, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      log(_Event, _Config) -> error(my_error).
+      f() ->
+        ok = logger:set_primary_config(level, notice),
+        ok = logger:add_handler(my_handler, otp_servers_test_failing_handler, #{}),
+        Before = lists:sort(logger:get_handler_ids()),
+        ok = logger:error("first"),
+        After = logger:get_handler_ids(),
+        ok = logger:error("second"),
+        {Before, After}.
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir,
+          otp_modules: @settings_modules,
+          setup_js: @terminal_js
+        )
+
+      assert results == [ok: {[:default, :my_handler], [:default]}]
+
+      # OTP prints the first two, without the log handlers.
+      assert printed == [
+               standard_error: "Logger - error: ",
+               user: "{removed_failing_handler,my_handler}\n",
+               error: "[error] first",
+               error: "[error] second"
+             ]
+    end
+
     test "lose a primary filter that fails", %{tmp_dir: tmp_dir} do
       source = ~S"""
       -module(otp_servers_test_failing_filter).

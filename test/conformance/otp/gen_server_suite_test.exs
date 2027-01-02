@@ -35,7 +35,7 @@ defmodule Hologram.Conformance.OTP.GenServerSuiteTest do
            :stop8,
            :stop9
          ]},
-        {"need the logger's process, handlers and table, which the client doesn't have (#3219)",
+        {"need OTP's old error logger, which the client doesn't have (#3308)",
          [
            :crash,
            :crash_in_format_status,

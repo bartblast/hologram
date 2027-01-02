@@ -11,10 +11,10 @@ defmodule Hologram.Conformance.OTP.GenStatemSuiteTest do
         {"ask process_info/2 for the current function of a process, which the client doesn't know " <>
            "(#2312)", [:auto_hibernate, :hibernate]},
         {"start another node, which the client can't do", [:stop10, :stop8, :stop9]},
-        {"need the logger's process, handlers and table, which the client doesn't have (#3219)",
+        {"need OTP's old error logger, which the client doesn't have (#3308)",
          [:error_format_status, :format_all_status]},
-        {"traces processes, which the client can't do yet (#2329), and past that needs the " <>
-           "logger's process, handlers and table (#3219)", [:terminate_crash_format]},
+        {"traces processes, which the client can't do yet (#2329), and past that needs " <>
+           "OTP's old error logger (#3308)", [:terminate_crash_format]},
         {"upgrade code while it runs, which a browser never does",
          [:code_change, :undef_code_change]}
       ]

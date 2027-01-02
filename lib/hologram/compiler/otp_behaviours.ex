@@ -20,6 +20,19 @@ defmodule Hologram.Compiler.OtpBehaviours do
   # The BEAM calls it for any function its module doesn't export, so it can answer for every callback.
   @undefined_function_handler {:"$handle_undefined_function", 2}
 
+  # What the logger calls on a formatter and on a handler. They are no servers, so no function of
+  # callback_module_functions/0 takes them. logger_server calls changing_config/2 on a handler without
+  # changing_config/3.
+  @log_formatter_callbacks [check_config: 1, format: 2]
+  @log_handler_callbacks [
+    adding_handler: 1,
+    changing_config: 2,
+    changing_config: 3,
+    filter_config: 1,
+    log: 2,
+    removing_handler: 1
+  ]
+
   # The behaviours of OTP whose callbacks can be told by their names alone. The callbacks of Elixir's
   # behaviours are among these.
   @plain_behaviours [:gen_event, :gen_server, :supervisor, :supervisor_bridge]
@@ -180,6 +193,22 @@ defmodule Hologram.Compiler.OtpBehaviours do
   end
 
   @doc """
+  Returns the functions among the given exports of a module that the logger calls when the module is the
+  formatter of a handler, sorted. The module doesn't have to declare the `:logger_formatter` behaviour.
+  `$handle_undefined_function/2` is among them, as in `callbacks/2`.
+  """
+  @spec log_formatter_callbacks([{atom, arity}]) :: [{atom, arity}]
+  def log_formatter_callbacks(exports), do: log_callbacks(exports, @log_formatter_callbacks)
+
+  @doc """
+  Returns the functions among the given exports of a module that the logger calls when the module is a
+  handler, sorted. The module doesn't have to declare the `:logger_handler` behaviour.
+  `$handle_undefined_function/2` is among them, as in `callbacks/2`.
+  """
+  @spec log_handler_callbacks([{atom, arity}]) :: [{atom, arity}]
+  def log_handler_callbacks(exports), do: log_callbacks(exports, @log_handler_callbacks)
+
+  @doc """
   Returns the values that the restart type of a child spec can have.
   """
   @spec restarts() :: [atom]
@@ -239,6 +268,12 @@ defmodule Hologram.Compiler.OtpBehaviours do
   defp callback?(:gen_statem, {function, 3}), do: not macro?(function)
 
   defp callback?(behaviour, export), do: export in @callbacks[behaviour]
+
+  defp log_callbacks(exports, callbacks) do
+    exports
+    |> Enum.filter(&(&1 == @undefined_function_handler or &1 in callbacks))
+    |> Enum.sort()
+  end
 
   # A macro is exported too, but it isn't a function that a state can name.
   defp macro?(function) do

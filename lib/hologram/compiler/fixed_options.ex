@@ -12,12 +12,14 @@ defmodule Hologram.Compiler.FixedOptions do
   #     need. They run only when some reached code can need all of the rule's code. A rule for a
   #     function ported by hand has none, since the port is no vertex of the graph the bundles are
   #     listed on: an edge from the rule's option vertex leads to the code instead (see
-  #     @ported_option_edges in Hologram.Compiler.CallGraph).
+  #     @ported_option_edges in Hologram.Compiler.CallGraph). The callee can also be a vertex that
+  #     leads to what OTP calls on a module the caller names, like the one of a log formatter (see
+  #     log_formatter_vertex/1 there).
   #   * guarded functions, each with the arg that decides and a test for a light value, one that
   #     doesn't need the gated code. Any other value needs it, and so does one that isn't known. A
   #     function with :heavy instead of a test needs it whatever its args are, and one with
   #     :literal_replace needs it unless its pattern is a non-empty string literal and its
-  #     replacement a string literal.
+  #     replacement a string literal. A function can be guarded by several rules.
   #   * forwarders: library functions that pass on an arg their own caller was already checked for, so
   #     their calls of guarded functions add nothing. A function erlc or the Elixir compiler made out
   #     of another one's code, like -approved/0-lc$^0/1-0-, counts as the function its name starts
@@ -49,6 +51,22 @@ defmodule Hologram.Compiler.FixedOptions do
   alias Hologram.Compiler.MFARunners
 
   @rules %{
+    # A handler that is added, or whose whole config is set, gets logger_formatter unless the config
+    # has another formatter. Without the rule any code that changes a setting of the logger reaches it, even
+    # one that only sets the level, which has 26 KB gzipped more on its page then. The config of the
+    # logger itself and the one of its proxy have no formatter.
+    default_formatter: %{
+      gated: [
+        {{:logger_server, :default_config, 1}, {:logger_formatter, :"$otp", 3}}
+      ],
+      guarded: %{
+        {:logger_server, :add_handler, 3} => :heavy,
+        {:logger_server, :set_config, 2} => {0, :no_handler}
+      },
+      forwarders: [],
+      modules: [],
+      options: []
+    },
     # OTP's logger removes a handler or a filter that fails, which needs the logger's server and
     # gen_server, 37 KB gzipped on a page that logs. The handler and the filters every page starts with
     # never fail (see lib/hologram/logger.ex), and only the guarded functions, which the setters of
@@ -231,10 +249,13 @@ defmodule Hologram.Compiler.FixedOptions do
 
   @gated_calls for {rule, %{gated: calls}} <- @rules, call <- calls, into: %{}, do: {call, rule}
 
-  @guarded_functions for {rule, %{guarded: functions}} <- @rules,
-                         {mfa, test} <- functions,
-                         into: %{},
-                         do: {mfa, {rule, test}}
+  # The rules are sorted, so that the signs of a call always have the same order.
+  @guarded_functions @rules
+                     |> Enum.sort()
+                     |> Enum.flat_map(fn {rule, %{guarded: functions}} ->
+                       Enum.map(functions, fn {mfa, test} -> {mfa, {rule, test}} end)
+                     end)
+                     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
   @guarded_names @guarded_functions
                  |> Map.keys()
@@ -307,7 +328,8 @@ defmodule Hologram.Compiler.FixedOptions do
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
   @type rule ::
-          :logger_settings
+          :default_formatter
+          | :logger_settings
           | :pretty_print
           | :qlc_query
           | :replace_args
@@ -346,7 +368,7 @@ defmodule Hologram.Compiler.FixedOptions do
   @spec call_signs(mfa, value, value, [value] | :unknown) :: [sign]
   def call_signs(from, {:fixed, module}, {:fixed, function}, args) do
     for {^module, _function, _arity} = mfa <- Map.get(@guarded_names, function, []),
-        rule = heavy_call_rule(mfa, args),
+        rule <- heavy_call_rules(mfa, args),
         not forwarder?(rule, from),
         uniq: true,
         do: {:option, rule}
@@ -361,7 +383,7 @@ defmodule Hologram.Compiler.FixedOptions do
 
   def call_signs(_from, _module, {:fixed, function}, args) do
     for mfa <- Map.get(@guarded_names, function, []),
-        rule = heavy_call_rule(mfa, args),
+        rule <- heavy_call_rules(mfa, args),
         uniq: true,
         do: {:option_by_name, rule}
   end
@@ -370,7 +392,8 @@ defmodule Hologram.Compiler.FixedOptions do
 
   @doc """
   Returns the rule that gates the call of the second function in the first one, or nil when the call
-  isn't gated.
+  isn't gated. The second one can also be a vertex shaped like an MFA (see
+  `Hologram.Compiler.CallGraph.log_formatter_vertex/1`).
   """
   @spec gated_call_rule(mfa, mfa) :: rule | nil
   def gated_call_rule(from, to), do: @gated_calls[{from, to}]
@@ -458,16 +481,11 @@ defmodule Hologram.Compiler.FixedOptions do
       MapSet.member?(@forwarders, {rule, module, source_function(function, arity)})
   end
 
-  # The rule of a guarded function when a call of it with the given args can need the gated code.
-  defp heavy_call_rule({_module, _function, arity} = mfa, args) do
-    {rule, test} = Map.fetch!(@guarded_functions, mfa)
-
-    cond do
-      args == :unknown -> rule
-      length(args) != arity -> nil
-      light_args?(test, args) -> nil
-      true -> rule
-    end
+  # The rules of a guarded function whose gated code a call of it with the given args can need.
+  defp heavy_call_rules({_module, _function, arity} = mfa, args) do
+    for {rule, test} <- Map.fetch!(@guarded_functions, mfa),
+        args == :unknown or (length(args) == arity and not light_args?(test, args)),
+        do: rule
   end
 
   defp light_args?(:heavy, _args), do: false
@@ -531,6 +549,9 @@ defmodule Hologram.Compiler.FixedOptions do
     do: not List.improper?(value) and light_format?(value)
 
   defp light_value?(:light_format, _value), do: false
+
+  # What logger_server sets the config of: the logger itself, its proxy or a handler.
+  defp light_value?(:no_handler, value), do: value in [:primary, :proxy]
 
   # The args a function gets from an args list, after the given number of front args.
   defp list_values(args_list, front_args \\ 0) do

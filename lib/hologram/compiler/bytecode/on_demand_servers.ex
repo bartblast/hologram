@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServers do
   # server. The call graph has edges from the functions that call them instead (see
   # Hologram.Compiler.CallGraph).
 
+  alias Hologram.Compiler.Bytecode.Atoms
   alias Hologram.Compiler.Bytecode.BeamFile
 
   @starters %{
@@ -31,51 +32,11 @@ defmodule Hologram.Compiler.Bytecode.OnDemandServers do
   """
   @spec starters([BeamFile.instruction()]) :: [mfa]
   def starters(instructions) do
-    instructions
-    |> collect_from_operand([])
-    |> Enum.uniq()
-    |> Enum.sort()
+    starters =
+      for atom <- Atoms.list(instructions),
+          starter = starter(atom),
+          do: starter
+
+    Enum.sort(starters)
   end
-
-  defp collect_from_operand({:atom, atom}, acc), do: collect_from_term(atom, acc)
-
-  defp collect_from_operand({:literal, term}, acc), do: collect_from_term(term, acc)
-
-  defp collect_from_operand(operand, acc) when is_tuple(operand) do
-    operand
-    |> Tuple.to_list()
-    |> collect_from_operand(acc)
-  end
-
-  defp collect_from_operand(operands, acc) when is_list(operands) do
-    Enum.reduce(operands, acc, &collect_from_operand/2)
-  end
-
-  defp collect_from_operand(_operand, acc), do: acc
-
-  # A literal can be an improper list.
-  defp collect_from_term([head | tail], acc) do
-    collect_from_term(tail, collect_from_term(head, acc))
-  end
-
-  defp collect_from_term(term, acc) when is_tuple(term) do
-    term
-    |> Tuple.to_list()
-    |> collect_from_term(acc)
-  end
-
-  defp collect_from_term(term, acc) when is_map(term) do
-    term
-    |> Map.to_list()
-    |> collect_from_term(acc)
-  end
-
-  defp collect_from_term(term, acc) when is_atom(term) do
-    case starter(term) do
-      nil -> acc
-      starter -> [starter | acc]
-    end
-  end
-
-  defp collect_from_term(_term, acc), do: acc
 end

@@ -63,8 +63,6 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     {:io_lib_format, :scan, 2},
     {:io_lib_format, :unscan, 1},
     {:logger_server, :add_filter, 2},
-    {:logger_server, :add_handler, 3},
-    {:logger_server, :set_config, 2},
     {:logger_server, :set_config, 3},
     {:logger_server, :update_config, 2},
     {:logger_server, :update_config, 3}
@@ -275,6 +273,25 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
         assert {mfa, fixed_call_signs(mfa, args)} == {mfa, [option: rule]}
       end
+    end
+
+    test "logger_server:add_handler/3, by two rules" do
+      mfa = {:logger_server, :add_handler, 3}
+
+      assert fixed_call_signs(mfa, List.duplicate(:unknown, 3)) == [
+               option: :default_formatter,
+               option: :logger_settings
+             ]
+    end
+
+    test "logger_server:set_config/2" do
+      mfa = {:logger_server, :set_config, 2}
+      heavy = [option: :default_formatter, option: :logger_settings]
+
+      assert fixed_call_signs(mfa, [{:fixed, :primary}, :unknown]) == [option: :logger_settings]
+      assert fixed_call_signs(mfa, [{:fixed, :proxy}, :unknown]) == [option: :logger_settings]
+      assert fixed_call_signs(mfa, [{:fixed, :my_handler}, :unknown]) == heavy
+      assert fixed_call_signs(mfa, [:unknown, :unknown]) == heavy
     end
 
     test "io_lib:write/2" do
@@ -624,7 +641,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
                [option_by_name: :qlc_query]
 
       assert call_signs(@caller, :unknown, {:fixed, :add_handler}, List.duplicate(:unknown, 3)) ==
-               [option_by_name: :logger_settings]
+               [option_by_name: :default_formatter, option_by_name: :logger_settings]
     end
 
     test "of String.replace/3" do
@@ -688,7 +705,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
           |> Bytecode.list_calls()
           |> Map.fetch!({function, arity})
 
-        assert {from, to in calls} == {from, true}
+        call =
+          case to do
+            {module, :"$otp", 3} -> {:log_formatter, module}
+            mfa -> mfa
+          end
+
+        assert {from, call in calls} == {from, true}
       end
     end
   end
@@ -754,6 +777,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
   test "rules/0" do
     assert Enum.sort(rules()) == [
+             :default_formatter,
              :logger_settings,
              :pretty_print,
              :qlc_query,

@@ -6,7 +6,8 @@
 // The page runs the code that ships, except for a few functions (see defineApplicationControl(),
 // defineFileCompiler(), defineInternalState(), defineMemoryInfo(), definePropertyTests(),
 // defineProtocolImpls(), defineRuntimeStatistics(), defineTimeZoneCommand(), defineTraceSessions() and
-// the replacements in start()).
+// the replacements in start()), and for a filter of the logger in OTP's suites (see
+// removeTranslatorFilter()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
@@ -153,6 +154,33 @@ function clearProcessState() {
   ERTS.processDictionary.clear();
   ERTS.etsTables.reset();
   ERTS.globalNames.reset();
+}
+
+// Removes the filter of Elixir's Logger from the client's logger table. OTP runs its own suites on a node
+// without Elixir, where the reports the filter stops or translates reach the handlers as they are.
+function removeTranslatorFilter() {
+  const table = ERTS.etsTables.whereis(Type.atom("logger"));
+  const key = Type.atom("$primary_config$");
+  const filtersKey = Type.atom("filters");
+  const config = Type.tupleGet(table.lookup(key)[0], 1);
+
+  const filters = Type.listToArray(Type.mapGet(config, filtersKey)).filter(
+    (filter) =>
+      Type.atomToString(Type.tupleGet(filter, 0)) !== "logger_translator",
+  );
+
+  const newConfig = Type.mapPut(config, filtersKey, Type.list(filters));
+
+  table.insert(Type.tuple([key, newConfig]));
+}
+
+// Clears what the scope or the case before left, and sets the logger as the suite's own node has it.
+function startClean(run) {
+  clearProcessState();
+
+  if (run.kind === "otp") {
+    removeTranslatorFilter();
+  }
 }
 
 // Whether the init callback returned a config, by Common Test's rules: a proper list of any terms for
@@ -1117,7 +1145,7 @@ function* runCommonTestCase({callbacks, configs}, module, name) {
 // Calls the end callback of the innermost open scope and closes the scope. An ExUnit module has no end
 // callback.
 export async function closeScope(run, module, group) {
-  clearProcessState();
+  startClean(run);
 
   const {callbacks, configs, kind} = run;
   const config = configs.pop();
@@ -1130,7 +1158,7 @@ export async function closeScope(run, module, group) {
 // Calls the init callback of the scope, or the setup_all callbacks of an ExUnit module, and opens the
 // scope.
 export async function openScope(run, module, group) {
-  clearProcessState();
+  startClean(run);
 
   // Common Test makes it before the suite starts.
   if (group === null && run.privDir !== undefined) {
@@ -1146,7 +1174,7 @@ export async function openScope(run, module, group) {
 
 // Runs the case with the callbacks around it.
 export async function runCase(run, module, name) {
-  clearProcessState();
+  startClean(run);
 
   if (run.kind === "elixir") {
     return runSteps(runExUnitCase(run, module, name));

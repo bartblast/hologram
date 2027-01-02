@@ -236,6 +236,50 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
     end
   end
 
+  describe "log_formatter_callbacks/1" do
+    test "functions of a formatter" do
+      exports = [format: 1, format: 2, check_config: 1, check_config: 2, log: 2]
+      assert log_formatter_callbacks(exports) == [check_config: 1, format: 2]
+    end
+
+    test "undefined function handler" do
+      handler = {:"$handle_undefined_function", 2}
+      assert log_formatter_callbacks([handler, run: 0]) == [handler]
+    end
+
+    test "no callbacks" do
+      assert log_formatter_callbacks([]) == []
+      assert log_formatter_callbacks(run: 0) == []
+    end
+  end
+
+  describe "log_handler_callbacks/1" do
+    test "functions of a handler" do
+      callbacks = [
+        adding_handler: 1,
+        changing_config: 2,
+        changing_config: 3,
+        filter_config: 1,
+        log: 2,
+        removing_handler: 1
+      ]
+
+      exports = Enum.reverse(callbacks, format: 2, log: 1, log: 3, start_link: 0)
+
+      assert log_handler_callbacks(exports) == callbacks
+    end
+
+    test "undefined function handler" do
+      handler = {:"$handle_undefined_function", 2}
+      assert log_handler_callbacks([handler, log: 2, run: 0]) == [handler, log: 2]
+    end
+
+    test "no callbacks" do
+      assert log_handler_callbacks([]) == []
+      assert log_handler_callbacks(run: 0) == []
+    end
+  end
+
   test "restarts/0" do
     assert restarts() == [:permanent, :temporary, :transient]
   end

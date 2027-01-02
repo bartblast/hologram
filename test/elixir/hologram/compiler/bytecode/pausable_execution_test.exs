@@ -274,6 +274,45 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
+  describe "list_calls/2, a function that gives the logger a handler and a formatter" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([add/1, set/0]).
+      add(Config) -> logger:add_handler(my_id, my_handler, Config).
+      set() -> {formatter, my_formatter}.
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    test "has signs of them when pausable execution is on", %{beam_file: beam_file} do
+      enable_pausable_execution()
+      calls = list_calls(beam_file)
+
+      assert calls[{:add, 1}] ==
+               MapSet.new([
+                 {:log_handler, :my_handler},
+                 {:log_handler, :my_id},
+                 {:logger, :add_handler, 3}
+               ])
+
+      assert calls[{:set, 0}] == MapSet.new([{:log_formatter, :my_formatter}])
+    end
+
+    test "has no signs of them when pausable execution is off", %{beam_file: beam_file} do
+      calls = list_calls(beam_file)
+
+      assert calls[{:add, 1}] == MapSet.new([{:logger, :add_handler, 3}])
+      assert calls[{:set, 0}] == MapSet.new()
+    end
+  end
+
   describe "list_calls/2, a call that names the function to run by its module, name and args" do
     setup do
       source = """

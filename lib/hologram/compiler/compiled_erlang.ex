@@ -52,6 +52,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   @compiler_modules [
     __MODULE__,
     Bytecode,
+    Bytecode.Atoms,
     BeamFile,
     Bytecode.Blocks,
     Bytecode.CallGroups,
@@ -72,6 +73,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
     LambdaMatching,
+    Bytecode.LogTargets,
     Bytecode.ModuleInfoCalls,
     Bytecode.NamedTargets,
     Bytecode.OnDemandServers,

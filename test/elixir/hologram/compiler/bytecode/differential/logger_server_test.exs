@@ -110,6 +110,193 @@ defmodule Hologram.Compiler.Bytecode.Differential.LoggerServerTest do
     {:logger, :update_primary_config, 1}
   ]
 
+  # A call on the client starts with the initial settings, so each one silences the default handler.
+  @handlers_source ~S"""
+  -module(logger_server_test_handlers).
+  -export([added_by_funs/0, changed/0, events/0, filtered/0, formatted/0]).
+  -export([log_only/0, old_callback/0, rejected/0, stop_tagged/2, waits/0]).
+  events() ->
+    only_my_handler(),
+    Added = add(logger_server_test_full_handler, #{level => notice}),
+    logger:info("below the level"),
+    logger:error("text"),
+    logger:warning("~p and ~s", [1, "two"], #{my_key => 1}),
+    logger:notice(#{a => 1}),
+    logger:log(alert, [{b, 2}], #{domain => [my_domain]}),
+    Ids = lists:sort(logger:get_handler_ids()),
+    Removed = logger:remove_handler(my_handler),
+    logger:error("after the handler"),
+    {Added, Ids, Removed, received()}.
+  filtered() ->
+    only_my_handler(),
+    Filter = {fun logger_server_test_handlers:stop_tagged/2, my_tag},
+    ok = add(logger_server_test_full_handler, #{filters => [{my_filter, Filter}]}),
+    logger:error("stopped", #{tag => my_tag}),
+    logger:error("let through"),
+    ok = logger:remove_handler_filter(my_handler, my_filter),
+    logger:error("let through too", #{tag => my_tag}),
+    ok = logger:set_handler_config(my_handler, filter_default, stop),
+    logger:error("stopped by default"),
+    ok = logger:remove_handler(my_handler),
+    received().
+  stop_tagged(#{meta := #{tag := Tag}}, Tag) -> stop;
+  stop_tagged(_Event, _Tag) -> ignore.
+  changed() ->
+    only_my_handler(),
+    ok = add(logger_server_test_full_handler, #{secret => 1}),
+    Initial = config(),
+    SetKey = logger:set_handler_config(my_handler, level, error),
+    Updated = logger:update_handler_config(my_handler, #{my_key => 1}),
+    UpdatedConfig = config(),
+    Rejected = logger:set_handler_config(my_handler, my_key, rejected),
+    Set = logger:set_handler_config(my_handler, #{config => #{to => self()}, level => info}),
+    SetConfig = config(),
+    ok = logger:remove_handler(my_handler),
+    {Initial, SetKey, Updated, UpdatedConfig, Rejected, Set, SetConfig, received()}.
+  log_only() ->
+    only_my_handler(),
+    Added = logger:add_handler(my_handler, logger_server_test_log_only, #{config => #{to => self()}}),
+    AddedAgain = logger:add_handler(my_handler, logger_server_test_log_only, #{}),
+    Changed = logger:set_handler_config(my_handler, level, error),
+    logger:warning("below the level"),
+    logger:error("text"),
+    Config = config(),
+    Removed = logger:remove_handler(my_handler),
+    {Added, AddedAgain, Changed, Config, Removed, logger:get_handler_config(my_handler), received()}.
+  old_callback() ->
+    only_my_handler(),
+    ok = logger:add_handler(my_handler, logger_server_test_old_callback, #{}),
+    Changed = logger:set_handler_config(my_handler, my_key, 1),
+    Config = config(),
+    ok = logger:remove_handler(my_handler),
+    {Changed, Config}.
+  rejected() ->
+    only_my_handler(),
+    Results = [
+      add(logger_server_test_full_handler, #{error => my_reason}),
+      logger:add_handler(my_handler, lists, #{}),
+      logger:add_handler(my_handler, logger_server_test_no_module, #{}),
+      logger:add_handler(my_handler, logger_server_test_log_only, #{level => my_level})
+    ],
+    {Results, logger:get_handler_config(my_handler), received()}.
+  formatted() ->
+    only_my_handler(),
+    ok = logger:add_handler(my_handler, logger_server_test_printer, #{config => #{to => self()}}),
+    {ok, #{formatter := Default}} = logger:get_handler_config(my_handler),
+    ok = logger:update_formatter_config(my_handler, #{template => [level, ": ", msg, my_key]}),
+    logger:error("~p", [{1, two}], #{my_key => "!"}),
+    logger:warning(#{a => 1}),
+    BadConfig = logger:set_handler_config(my_handler, formatter, {logger_server_test_formatter, bad}),
+    Formatter = {logger_server_test_formatter, #{prefix => "> "}},
+    ok = logger:set_handler_config(my_handler, formatter, Formatter),
+    logger:error("text"),
+    ok = logger:remove_handler(my_handler),
+    {Default, BadConfig, received()}.
+  added_by_funs() ->
+    only_my_handler(),
+    Handlers = [{my_handler, logger_server_test_fun_handler}],
+    Formatters = [{logger_server_test_fun_formatter, my_config}],
+    Config = #{config => #{to => self()}},
+    Added = lists:map(fun({Id, Module}) -> logger:add_handler(Id, Module, Config) end, Handlers),
+    SetFormatter = fun(Value) -> logger:set_handler_config(my_handler, formatter, Value) end,
+    Set = lists:map(SetFormatter, Formatters),
+    logger:error("text"),
+    ok = logger:remove_handler(my_handler),
+    {Added, Set, received()}.
+  waits() ->
+    only_my_handler(),
+    Echo = spawn(fun() -> receive {From, Msg} -> From ! {self(), Msg} end end),
+    Config = #{echo => Echo, to => self()},
+    ok = logger:add_handler(my_handler, logger_server_test_waiting, #{config => Config}),
+    ok = logger:error("text"),
+    ok = logger:remove_handler(my_handler),
+    received().
+  only_my_handler() ->
+    ok = logger:set_primary_config(level, all),
+    ok = logger:set_handler_config(default, level, none).
+  add(Module, Config) ->
+    OwnConfig = maps:with([error], Config),
+    HandlerConfig = maps:without([error], Config),
+    logger:add_handler(my_handler, Module, HandlerConfig#{config => OwnConfig#{to => self()}}).
+  config() ->
+    {ok, Config} = logger:get_handler_config(my_handler),
+    maps:remove(config, Config).
+  received() -> receive Msg -> [Msg | received()] after 0 -> [] end.
+  """
+
+  # None of them declares a behaviour of the logger.
+  @handler_modules [
+    logger_server_test_fun_formatter: ~S"""
+    -module(logger_server_test_fun_formatter).
+    -export([format/2]).
+    format(#{msg := {string, Text}}, my_config) -> ["fun ", Text].
+    """,
+    logger_server_test_fun_handler: ~S"""
+    -module(logger_server_test_fun_handler).
+    -export([log/2]).
+    log(Event, #{config := #{to := Pid}, formatter := {Module, Config}}) ->
+      Pid ! Module:format(Event, Config).
+    """,
+    logger_server_test_formatter: ~S"""
+    -module(logger_server_test_formatter).
+    -export([check_config/1, format/2]).
+    check_config(#{prefix := _Prefix}) -> ok;
+    check_config(Config) -> {error, {my_bad_config, Config}}.
+    format(#{level := Level, msg := {string, Text}}, #{prefix := Prefix}) ->
+      [Prefix, atom_to_list(Level), $\s, Text].
+    """,
+    logger_server_test_full_handler: ~S"""
+    -module(logger_server_test_full_handler).
+    -export([adding_handler/1, changing_config/3, filter_config/1, log/2, removing_handler/1]).
+    adding_handler(#{config := #{error := Reason}}) -> {error, Reason};
+    adding_handler(Config) ->
+      send(Config, adding),
+      {ok, Config#{added => true}}.
+    changing_config(_SetOrUpdate, _OldConfig, #{my_key := rejected}) -> {error, my_reason};
+    changing_config(SetOrUpdate, OldConfig, NewConfig) ->
+      send(NewConfig, {changing, SetOrUpdate, maps:remove(config, OldConfig)}),
+      {ok, NewConfig#{changed => SetOrUpdate}}.
+    filter_config(Config) -> maps:remove(secret, Config).
+    log(#{level := Level, msg := Msg, meta := Meta}, Config) ->
+      OwnMeta = maps:without([gl, pid, time], Meta),
+      send(Config, {Level, Msg, OwnMeta, maps:remove(config, Config)}).
+    removing_handler(Config) -> send(Config, removing).
+    send(#{config := #{to := Pid}}, Msg) -> Pid ! Msg.
+    """,
+    logger_server_test_log_only: ~S"""
+    -module(logger_server_test_log_only).
+    -export([log/2]).
+    log(#{msg := Msg}, #{config := #{to := Pid}}) -> Pid ! Msg.
+    """,
+    logger_server_test_old_callback: ~S"""
+    -module(logger_server_test_old_callback).
+    -export([changing_config/2, log/2]).
+    changing_config(_OldConfig, NewConfig) -> {ok, NewConfig#{changed => true}}.
+    log(_Event, _Config) -> ok.
+    """,
+    logger_server_test_printer: ~S"""
+    -module(logger_server_test_printer).
+    -export([log/2]).
+    log(Event, #{config := #{to := Pid}, formatter := {Module, Config}}) ->
+      Pid ! unicode:characters_to_list(Module:format(Event, Config)).
+    """,
+    logger_server_test_waiting: ~S"""
+    -module(logger_server_test_waiting).
+    -export([log/2]).
+    log(#{msg := Msg}, #{config := #{echo := Echo, to := Pid}}) ->
+      Echo ! {self(), Msg},
+      receive {Echo, Reply} -> Pid ! {echoed, Reply} end.
+    """
+  ]
+
+  # A fresh node has OTP's logger, without the one of Elixir.
+  defp run_on_peer(binary, calls) do
+    with_peer([args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])], fn call ->
+      {:ok, _apps} = call.(:application, :ensure_all_started, [:elixir])
+      call.(BytecodeRunner, :run_beam, [binary, calls])
+    end)
+  end
+
   # Only the calls that return before they ask the server, since the others would change the settings of
   # the test VM.
   test ":logger_server", %{tmp_dir: tmp_dir} do
@@ -173,14 +360,49 @@ defmodule Hologram.Compiler.Bytecode.Differential.LoggerServerTest do
         pausable: :all
       )
 
-    # A fresh node has OTP's logger, without the one of Elixir.
-    peer_results =
-      with_peer([args: Enum.flat_map(:code.get_path(), &[~c"-pa", &1])], fn call ->
-        {:ok, _apps} = call.(:application, :ensure_all_started, [:elixir])
-        call.(BytecodeRunner, :run_beam, [binary, calls])
-      end)
-
-    assert js_results == peer_results
+    assert js_results == run_on_peer(binary, calls)
     assert Enum.all?(js_results, &match?({:ok, _result}, &1))
+  end
+
+  # Run like the calls above. The source is on the code path too, so the call graph finds the handlers
+  # from it.
+  @tag timeout: 180_000
+  test "the handlers of :logger", %{tmp_dir: tmp_dir} do
+    source_module = :logger_server_test_handlers
+    write_beams([{source_module, @handlers_source} | @handler_modules], tmp_dir)
+
+    functions = [
+      :events,
+      :filtered,
+      :changed,
+      :log_only,
+      :old_callback,
+      :rejected,
+      :formatted,
+      :added_by_funs,
+      :waits
+    ]
+
+    binary = compile_erlang(@handlers_source)
+    calls = Enum.map(functions, &{&1, []})
+
+    reached_modules =
+      reached_modules(Enum.map(functions, &{source_module, &1, 0}),
+        elixir_modules: @logger_elixir_modules,
+        gated_calls: :needed
+      )
+
+    js_results =
+      run_js(binary, calls, tmp_dir,
+        other_modules: Enum.reject(reached_modules, &(&1.module == source_module)),
+        pausable: :all
+      )
+
+    peer_results = run_on_peer(binary, calls)
+
+    for {function, js_result, peer_result} <- Enum.zip([functions, js_results, peer_results]) do
+      assert {function, js_result} == {function, peer_result}
+      assert {^function, {:ok, _result}} = {function, js_result}
+    end
   end
 end

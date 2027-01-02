@@ -183,8 +183,9 @@ defmodule Hologram.Compiler.Bytecode do
        `module_info/0,1` of a module whose info the function asks for in another way (see
        `Hologram.Compiler.Bytecode.ModuleInfoCalls`), what a function gives OTP to run (see
        `Hologram.Compiler.Bytecode.OtpTargets`), the error handlers it sets for its process (see
-       `Hologram.Compiler.Bytecode.ErrorHandlers`), the function that starts each server the
-       function names that the client starts on demand, like `kernel_sup` (see
+       `Hologram.Compiler.Bytecode.ErrorHandlers`), the modules it can give the logger as a handler
+       or a formatter (see `Hologram.Compiler.Bytecode.LogTargets`), the function that starts each
+       server the function names that the client starts on demand, like `kernel_sup` (see
        `Hologram.Compiler.Bytecode.OnDemandServers`), and the rules whose option code the function
        can need (see `Hologram.Compiler.Bytecode.OptionCalls`). An atom operand a family reads
        itself instead of through `Context.operand/2`, like a select_val value, goes through
@@ -206,6 +207,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.ErrorInfoFormatters
   alias Hologram.Compiler.Bytecode.FrameSizes
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.LogTargets
   alias Hologram.Compiler.Bytecode.ModuleInfoCalls
   alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.Bytecode.OnDemandServers
@@ -347,7 +349,9 @@ defmodule Hologram.Compiler.Bytecode do
   switch to another module, hands `:sys` a system message or holds child specs also calls what OTP
   then runs, when the instructions show it (see `Hologram.Compiler.Bytecode.OtpTargets`). One that
   sets the error handler of its process has a sign of the module among its calls, when the
-  instructions show the module (see `Hologram.Compiler.Bytecode.ErrorHandlers`).
+  instructions show the module (see `Hologram.Compiler.Bytecode.ErrorHandlers`), and one that can give
+  the logger a handler or a formatter has a sign of each atom that can be its module (see
+  `Hologram.Compiler.Bytecode.LogTargets`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -366,13 +370,16 @@ defmodule Hologram.Compiler.Bytecode do
 
     option_signs = OptionCalls.list(beam_file.functions, beam_file.module)
     attribute_calls = attribute_calls(beam_file)
+    log_targets = log_targets(beam_file, calls)
 
     Map.new(calls, fn
       {function, :unsupported} ->
         {function, :unsupported}
 
       {function, calls} ->
-        added = Map.get(option_signs, function, []) ++ Map.get(attribute_calls, function, [])
+        added =
+          Enum.flat_map([option_signs, attribute_calls, log_targets], &Map.get(&1, function, []))
+
         {function, Enum.into(added, calls)}
     end)
   end
@@ -618,6 +625,13 @@ defmodule Hologram.Compiler.Bytecode do
     else
       MapSet.new()
     end
+  end
+
+  # Without pausable execution the logger has no process that could keep the settings.
+  defp log_targets(beam_file, calls) do
+    if Hologram.pausable_execution?(),
+      do: LogTargets.list(beam_file.functions, Map.new(calls)),
+      else: %{}
   end
 
   # The functions in the order they are compiled, as lists: the members of a group, at the place of

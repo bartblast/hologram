@@ -632,6 +632,44 @@ defmodule Hologram.ReflectionTest do
       assert %{time_zone_database?: false} = beam_info(bytecode)
     end
 
+    test "module that declares a behaviour of the logger" do
+      for {behaviour, callbacks, log_formatter?, log_handler?} <- [
+            {:logger_formatter, [check_config: 1, format: 2], true, false},
+            {:logger_handler, [log: 2], false, true},
+            {:supervisor, [init: 1], false, false}
+          ] do
+        functions =
+          Enum.map_join(callbacks, "\n", fn {name, arity} ->
+            "def #{name}(#{Enum.map_join(1..arity, ", ", &"_arg_#{&1}")}), do: :ok"
+          end)
+
+        bytecode =
+          compile_with_debug_info("""
+          defmodule Hologram.Test.Fixtures.Reflection.LoggerBehaviour do
+            @behaviour #{inspect(behaviour)}
+            #{functions}
+          end
+          """)
+
+        info = beam_info(bytecode)
+
+        assert {behaviour, info.log_formatter?, info.log_handler?} ==
+                 {behaviour, log_formatter?, log_handler?}
+      end
+    end
+
+    test "module with the functions of a log handler and a formatter, with no behaviour" do
+      bytecode =
+        compile_with_debug_info("""
+        defmodule Hologram.Test.Fixtures.Reflection.UndeclaredLogHandler do
+          def format(_event, _config), do: ""
+          def log(_event, _config), do: :ok
+        end
+        """)
+
+      assert %{log_formatter?: false, log_handler?: false} = beam_info(bytecode)
+    end
+
     test "Ecto schema module" do
       assert %{ecto_schema?: true, struct?: true} = beam_info(:code.which(Module8))
       assert ecto_schema?(Module8)

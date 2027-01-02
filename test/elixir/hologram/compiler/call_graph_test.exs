@@ -900,9 +900,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
-  # The vertices with an edge to the given vertex.
-  defp callers(call_graph, vertex) do
-    for {source, ^vertex} <- edges(call_graph), do: source
+  # The vertices with an edge to the given vertex of a function. The module's log handler and log
+  # formatter vertices are left out, which have one to the handler of undefined functions.
+  defp callers(call_graph, {module, _name, _arity} = vertex) do
+    for {source, ^vertex} <- edges(call_graph),
+        source not in [log_formatter_vertex(module), log_handler_vertex(module)],
+        do: source
   end
 
   # The modules the graph has an Erlang info of.
@@ -1885,6 +1888,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {:logger_proxy, :notify, 2}, {:logger, :macro_log, 5})
     end
 
+    test "adds an edge from Logger.Formatter.new/1 to the function a log handler calls on the formatter",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(call_graph, {Logger.Formatter, :new, 1}, {Logger.Formatter, :format, 2})
+    end
+
     test "adds an edge from Path.wildcard/2 to every function of the module it gives to :filelib",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
@@ -2297,6 +2307,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert option_edges(call_graph) == [
+               {option_by_name_vertex(:default_formatter), option_vertex(:default_formatter)},
                {option_by_name_vertex(:logger_settings), option_vertex(:logger_settings)},
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
                {option_by_name_vertex(:qlc_query), option_vertex(:qlc_query)},
@@ -3213,6 +3224,34 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "adds the edges of a function that sets a log handler and a formatter to their vertices",
+         %{empty_call_graph: call_graph} do
+      info =
+        erlang_info(%{{:run, 0} => [{:log_formatter, MyFormatter}, {:log_handler, :my_handler}]})
+
+      build_beam_module(call_graph, :my_module, info, nil)
+
+      assert sorted_edges(call_graph) == [
+               {{:my_module, :run, 0}, log_formatter_vertex(MyFormatter)},
+               {{:my_module, :run, 0}, log_handler_vertex(:my_handler)}
+             ]
+    end
+
+    # OTP's default formatter of a handler (see Hologram.Compiler.FixedOptions).
+    test "adds a gated call to the vertex of the default log formatter",
+         %{empty_call_graph: call_graph} do
+      from = {:logger_server, :default_config, 1}
+      to = log_formatter_vertex(:logger_formatter)
+      gated_call = gated_call_vertex(:default_formatter, from, to)
+
+      info = CompiledErlang.info(:logger_server, @erlang_js_dir)
+      build_beam_module(call_graph, :logger_server, info, nil)
+
+      assert has_edge?(call_graph, from, gated_call)
+      assert has_edge?(call_graph, gated_call, to)
+      refute has_edge?(call_graph, from, to)
+    end
+
     test "adds the edges of a function that sets an error handler to the handler's functions",
          %{empty_call_graph: call_graph} do
       info =
@@ -3347,6 +3386,55 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(plain_call_graph, :my_server, info, nil)
 
       assert edges(plain_call_graph) == []
+    end
+
+    test "adds the edges of the log handler and log formatter vertices, only with pausable execution on" do
+      callbacks = [format: 2, log: 2, removing_handler: 1]
+      functions = [{:run, 0} | callbacks]
+      info = erlang_info(Map.new(functions, &{&1, []}), exports: MapSet.new(functions))
+
+      for module <- [:my_handler, MyHandler] do
+        pausable_call_graph = %{start() | pausable_execution?: true}
+        build_beam_module(pausable_call_graph, module, info, nil)
+
+        assert sorted_edges(pausable_call_graph) == [
+                 {log_handler_vertex(module), {module, :log, 2}},
+                 {log_handler_vertex(module), {module, :removing_handler, 1}},
+                 {log_formatter_vertex(module), {module, :format, 2}}
+               ]
+
+        plain_call_graph = %{start() | pausable_execution?: false}
+        build_beam_module(plain_call_graph, module, info, nil)
+
+        assert edges(plain_call_graph) == []
+      end
+    end
+
+    test "adds the edge from a module that declares a logger's behaviour, only with pausable execution on" do
+      info = erlang_info(%{})
+
+      module_def = %IR.ModuleDefinition{
+        module: %IR.AtomType{value: MyHandler},
+        body: %IR.Block{expressions: []}
+      }
+
+      for {flag, vertex} <- [
+            log_formatter?: log_formatter_vertex(MyHandler),
+            log_handler?: log_handler_vertex(MyHandler)
+          ] do
+        module_info_plt = PLT.start(items: [{MyHandler, %{flag => true}}])
+        call_graph = start(module_info_plt: module_info_plt)
+
+        pausable_call_graph = %{call_graph | pausable_execution?: true}
+        build_beam_module(pausable_call_graph, MyHandler, info, module_def)
+
+        assert edges(pausable_call_graph) == [{MyHandler, vertex}]
+
+        plain_call_graph = %{start(module_info_plt: module_info_plt) | pausable_execution?: false}
+        build_beam_module(plain_call_graph, MyHandler, info, module_def)
+
+        assert edges(plain_call_graph) == []
+      end
     end
 
     test "adds the edges of the OTP and server vertices to an undefined function handler and the callbacks next to it" do
@@ -5075,6 +5163,47 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert ReachTest.Child in modules(call_graph)
       assert {ReachTest.Child, :child_spec, 1} in reach_state(call_graph).reached_vertices
       refute ReachTest.Plain in modules(call_graph)
+    end
+
+    test "builds a module that declares to be a log handler, with pausable execution on" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Child =>
+            {%{log_handler?: true, exports: MapSet.new(log: 2)},
+             [{:log, 2, [{ReachTest.ServerHelper, :fun, 0}]}]},
+          ReachTest.ServerHelper => {%{}, [{:fun, 0, []}]},
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout}, [{:template, 0, [ReachTest.Child]}]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+      assert {ReachTest.Child, :log, 2} in reach_state(call_graph).reached_vertices
+      assert {ReachTest.ServerHelper, :fun, 0} in reach_state(call_graph).reached_vertices
+
+      {plain_call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page])
+      refute ReachTest.Child in modules(plain_call_graph)
+    end
+
+    test "builds the modules of reached log handler and log formatter vertices" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Child => {%{exports: MapSet.new(log: 2)}, [{:log, 2, []}]},
+          ReachTest.ServerHelper => {%{exports: MapSet.new(format: 2)}, [{:format, 2, []}]},
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [
+               {:template, 0,
+                [
+                  log_handler_vertex(ReachTest.Child),
+                  log_formatter_vertex(ReachTest.ServerHelper)
+                ]}
+             ]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+
+      assert {ReachTest.Child, :log, 2} in reach_state(call_graph).reached_vertices
+      assert {ReachTest.ServerHelper, :format, 2} in reach_state(call_graph).reached_vertices
     end
 
     test "a callback an edit adds to a built module is reached" do
@@ -10778,6 +10907,14 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert result -- manually_ported_elixir_mfas() == []
   end
 
+  test "log_formatter_vertex/1" do
+    assert log_formatter_vertex(MyModule) == {MyModule, :"$otp", 3}
+  end
+
+  test "log_handler_vertex/1" do
+    assert log_handler_vertex(MyModule) == {MyModule, :"$otp", 2}
+  end
+
   test "manually_ported_elixir_mfas/0" do
     result = manually_ported_elixir_mfas()
 
@@ -11026,6 +11163,47 @@ defmodule Hologram.Compiler.CallGraphTest do
                narrow_diff_fixture([], [NarrowDiff.Child], [])
     end
 
+    test "keeps an added log handler the graph names as a value, only with pausable execution on",
+         %{call_graph: call_graph} do
+      PLT.put(call_graph.module_info_plt, NarrowDiff.Server, %{log_handler?: true})
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Server)
+      diff = narrow_diff_fixture([NarrowDiff.Server], [], [])
+
+      assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) == diff
+
+      assert narrow_diff(%{call_graph | pausable_execution?: false}, diff) ==
+               narrow_diff_fixture([], [], [])
+    end
+
+    test "keeps an edited module the graph does not hold whose log handler or log formatter vertex was reached",
+         %{module_info_plt: module_info_plt} do
+      for module <- [NarrowDiff.Child, NarrowDiff.Other, NarrowDiff.Server],
+          do: PLT.put(module_info_plt, module, %{})
+
+      call_graph =
+        start(
+          module_info_plt: module_info_plt,
+          reach: %{
+            pending_impl_candidates: [],
+            reached_vertices:
+              MapSet.new([
+                NarrowDiff.Other,
+                log_formatter_vertex(NarrowDiff.Child),
+                log_handler_vertex(NarrowDiff.Server)
+              ]),
+            server_vertices: MapSet.new(),
+            templatables: MapSet.new(),
+            types: MapSet.new()
+          }
+        )
+
+      diff =
+        narrow_diff_fixture([], [NarrowDiff.Child, NarrowDiff.Other, NarrowDiff.Server], [])
+
+      assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) ==
+               narrow_diff_fixture([], [NarrowDiff.Child, NarrowDiff.Server], [])
+    end
+
     test "keeps an edited module the graph does not hold whose server vertex was reached",
          %{module_info_plt: module_info_plt} do
       PLT.put(module_info_plt, NarrowDiff.Other, %{})
@@ -11203,6 +11381,11 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "server vertex" do
       assert otp_vertex?(server_vertex(MyModule))
+    end
+
+    test "log handler and log formatter vertices" do
+      assert otp_vertex?(log_handler_vertex(MyModule))
+      assert otp_vertex?(log_formatter_vertex(MyModule))
     end
 
     test "function" do

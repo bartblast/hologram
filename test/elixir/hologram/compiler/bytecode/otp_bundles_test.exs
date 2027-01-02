@@ -303,6 +303,24 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
            ]
   end
 
+  # Only a handler that is added, or whose whole config is set, can get OTP's formatter.
+  test "a page that sets the log level has the logger's server without OTP's formatter" do
+    formatter_mfa = {:logger_formatter, :format, 2}
+
+    for {mfa, formatter?} <- [
+          {{:logger, :set_primary_config, 1}, false},
+          {{:logger, :set_primary_config, 2}, false},
+          {{:logger, :set_handler_config, 3}, false},
+          {{:logger, :add_handler, 3}, true},
+          {{:logger, :set_handler_config, 2}, true}
+        ] do
+      reached_mfas = reached_mfas([mfa], gated_calls: :needed)
+
+      assert {:logger_server, :handle_call, 3} in reached_mfas
+      assert {mfa, formatter_mfa in reached_mfas} == {mfa, formatter?}
+    end
+  end
+
   test "beam_lib's crypto key server", %{tmp_dir: tmp_dir} do
     source = """
     -module(otp_bundles_test_crypto_key).
@@ -819,27 +837,6 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     # OTP skips some callbacks without an error when they're missing, so a run doesn't show it.
     defp assert_all_reached(mfas, callbacks) do
       assert callbacks -- reached_mfas(mfas) == []
-    end
-
-    # Writes the BEAM file of each module to the dir and puts the dir on the code path.
-    defp write_beams(sources, dir) do
-      for {module, source} <- sources do
-        dir
-        |> Path.join("#{module}.beam")
-        |> File.write!(compile_erlang(source))
-      end
-
-      path = String.to_charlist(dir)
-      true = :code.add_patha(path)
-
-      on_exit(fn ->
-        :code.del_path(path)
-
-        for {module, _source} <- sources do
-          :code.purge(module)
-          :code.delete(module)
-        end
-      end)
     end
 
     # The :behaviour? option says whether the module declares its behaviour, which it does by default.
@@ -1530,14 +1527,19 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     end
 
     # gen_server hands sys its own name, so its vertex is reached from its loop.
+    # logger_server has the atom formatter, so each of its atoms has the vertex of a log formatter.
     test "kernel_sup leads to no other server" do
       reached_mfas = reached_mfas([{:hologram_kernel, :start_kernel_sup, 0}])
 
       assert {:supervisor, :init, 1} in reached_mfas
 
-      assert reached_mfas
-             |> Enum.filter(&CallGraph.otp_vertex?/1)
-             |> Enum.sort() == [
+      other_vertices =
+        for {module, _name, _arity} = vertex <- reached_mfas,
+            CallGraph.otp_vertex?(vertex),
+            vertex != CallGraph.log_formatter_vertex(module),
+            do: vertex
+
+      assert Enum.sort(other_vertices) == [
                CallGraph.otp_vertex(:gen_server),
                CallGraph.otp_vertex(:supervisor)
              ]

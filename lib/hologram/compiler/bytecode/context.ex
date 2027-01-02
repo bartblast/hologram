@@ -96,8 +96,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # made into a lambda, a function reached through a module proxy, the native record definitions of a
   # module, an Elixir module its code names by its alias atom, a module whose callbacks OTP calls
   # because the code starts a server with it, makes a running one switch to it or hands sys a system
-  # message with it, a module the code sets as the error handler of its process, or the code that only
-  # some option values of the functions it calls need (see Hologram.Compiler.FixedOptions).
+  # message with it, a module the code sets as the error handler of its process, an atom that can be a
+  # module the code gives the logger as a handler or a formatter, or the code that only some option
+  # values of the functions it calls need (see Hologram.Compiler.FixedOptions).
   @type call ::
           {:local, {atom, arity}}
           | mfa
@@ -105,6 +106,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
           | {:module, module}
           | {:otp, module}
           | {:error_handler, module}
+          | {:log_formatter, atom}
+          | {:log_handler, atom}
           | FixedOptions.sign()
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index

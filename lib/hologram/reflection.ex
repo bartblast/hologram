@@ -39,7 +39,9 @@ defmodule Hologram.Reflection do
     :child_spec?,
     :ecto_repo?,
     :server_only_functions,
-    :time_zone_database?
+    :time_zone_database?,
+    :log_formatter?,
+    :log_handler?
   ]
 
   # Functions that broadcast action params from arbitrary server code to connected clients.
@@ -152,6 +154,8 @@ defmodule Hologram.Reflection do
   functions that only the server can run (see `Hologram.Compiler.ServerOnlyFunctions`).
   `time_zone_database?` says whether it exports a callback of `Calendar.TimeZoneDatabase`. The declared
   behaviour doesn't matter, since `DateTime` calls the callbacks without checking it.
+  `log_formatter?` and `log_handler?` say whether it declares the `:logger_formatter` and the
+  `:logger_handler` behaviour.
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
   `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
   that it is a string, that it has no empty segment (a leading slash and one trailing slash are fine) and
@@ -198,7 +202,9 @@ defmodule Hologram.Reflection do
         child_spec?: false,
         ecto_repo?: false,
         server_only_functions: [],
-        time_zone_database?: false
+        time_zone_database?: false,
+        log_formatter?: false,
+        log_handler?: false
       }
   """
   # WARNING: a change in what this records about a module needs a bump of the call graph's
@@ -243,7 +249,9 @@ defmodule Hologram.Reflection do
             child_spec?: boolean,
             ecto_repo?: boolean,
             server_only_functions: list({atom, arity}),
-            time_zone_database?: boolean
+            time_zone_database?: boolean,
+            log_formatter?: boolean,
+            log_handler?: boolean
           }
           | nil
   def beam_info(beam_source) do
@@ -268,6 +276,7 @@ defmodule Hologram.Reflection do
       page? = {:__is_hologram_page__, 0} in exports
       protocol? = {:__protocol__, 1} in exports
       protocol_implementation? = {:__impl__, 1} in exports
+      behaviours = Keyword.get(attributes, :behaviour, [])
       query_stages_marked? = Keyword.has_key?(attributes, @query_stages_attribute)
 
       # Only the kinds of module that have literals to read, and the ones marked as calling a query
@@ -314,15 +323,14 @@ defmodule Hologram.Reflection do
         implementation_for: literal_return(definitions, :__impl__, [:for]),
         implemented_protocol: literal_return(definitions, :__impl__, [:protocol]),
         query_stages?: query_stages_marked? and definitions != nil,
-        otp_callbacks:
-          attributes
-          |> Keyword.get(:behaviour, [])
-          |> OtpBehaviours.callbacks(exports),
+        otp_callbacks: OtpBehaviours.callbacks(behaviours, exports),
         child_spec?: {:child_spec, 1} in exports,
         ecto_repo?: ServerOnlyFunctions.ecto_repo?(exports, attributes),
         server_only_functions:
           ServerOnlyFunctions.list_module_functions(module, exports, attributes),
-        time_zone_database?: Enum.any?(@time_zone_database_functions, &(&1 in exports))
+        time_zone_database?: Enum.any?(@time_zone_database_functions, &(&1 in exports)),
+        log_formatter?: :logger_formatter in behaviours,
+        log_handler?: :logger_handler in behaviours
       }
     end
   end

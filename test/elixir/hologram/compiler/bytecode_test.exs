@@ -2014,6 +2014,26 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    # The fun is a function of its own in the bytecode.
+    test "signs of the modules that a function can give the logger" do
+      calls =
+        calls("""
+        -export([f/0, g/0]).
+        f() -> lists:map(fun({Id, M}) -> logger:add_handler(Id, M, \#{}) end, [{my_id, my_handler}]).
+        g() -> spawn(logger, add_handler, [my_id, my_handler, \#{formatter => {my_formatter, 1}}]).
+        """)
+
+      assert for({:log_handler, atom} <- calls[{:"-f/0-fun-0-", 1}], do: atom) == [
+               :my_handler,
+               :my_id
+             ]
+
+      assert for({:log_handler, atom} <- calls[{:g, 0}], atom in [:my_handler, :my_id], do: atom) ==
+               [:my_handler, :my_id]
+
+      assert {:log_formatter, :my_formatter} in calls[{:g, 0}]
+    end
+
     test "function without calls" do
       assert calls("-export([f/1]).\nf(X) -> {X}.") == %{{:f, 1} => []}
     end

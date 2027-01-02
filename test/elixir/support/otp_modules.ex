@@ -5,12 +5,15 @@ defmodule Hologram.Test.OtpModules do
   # that a run on them (see Hologram.Test.BytecodeRunner) shows whether the call graph finds the code it
   # needs.
 
+  import ExUnit.Callbacks, only: [on_exit: 1]
+
   alias Hologram.Commons.PLT
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
+  alias Hologram.Test.BytecodeRunner
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -61,6 +64,31 @@ defmodule Hologram.Test.OtpModules do
   def reached_mfas(mfas, opts \\ []) do
     {reached_mfas, _infos} = walk(mfas, opts)
     reached_mfas
+  end
+
+  @doc """
+  Writes the BEAM file of each module to the given dir and puts the dir on the code path until the test
+  ends, so that the call graph finds the modules. Takes each module with its Erlang source.
+  """
+  @spec write_beams([{module, String.t()}], Path.t()) :: :ok
+  def write_beams(sources, dir) do
+    for {module, source} <- sources do
+      dir
+      |> Path.join("#{module}.beam")
+      |> File.write!(BytecodeRunner.compile_erlang(source))
+    end
+
+    path = String.to_charlist(dir)
+    true = :code.add_patha(path)
+
+    on_exit(fn ->
+      :code.del_path(path)
+
+      for {module, _source} <- sources do
+        :code.purge(module)
+        :code.delete(module)
+      end
+    end)
   end
 
   defp beam_file(beam_path) do
