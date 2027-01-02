@@ -289,6 +289,44 @@ defmodule HologramFeatureTests.WorkerPoolTest do
            }
   end
 
+  # The worker tells of the failure before it answers the call, so the page has retired it by then.
+  feature "a worker that can't load a later script is retired before its next call is rejected",
+          %{
+            session: session
+          } do
+    result =
+      session
+      |> visit_with_pool(Page1)
+      |> script_result("""
+      return (async () => {
+        const {ERTS, callInWorker, inspect, pool} = globalThis.__test__;
+        const id = pool.startWorker();
+
+        const multiply = () => callInWorker(id, "#{inspect(Page1)}", "multiply", 6, 7);
+        const readState = () => ERTS.threads.slotStates.get(id);
+
+        const product = inspect(await multiply());
+        const stateBefore = readState();
+
+        pool.addScript({digest: "missing-script", path: "/missing-script.js"}, false);
+
+        const [errorName, stateAfter] = await multiply().then(
+          () => [null, readState()],
+          (error) => [error.name, readState()],
+        );
+
+        return {errorName, product, stateAfter, stateBefore};
+      })();
+      """)
+
+    assert result == %{
+             "errorName" => "WorkerLostError",
+             "product" => "42",
+             "stateAfter" => "retired",
+             "stateBefore" => "ready"
+           }
+  end
+
   feature "the page goes on when its policy blocks workers", %{session: session} do
     session = visit_with_pool(session, BlockedPage)
 
