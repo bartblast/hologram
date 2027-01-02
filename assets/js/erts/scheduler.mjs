@@ -377,11 +377,25 @@ import WaitingCall from "./waiting_call.mjs";
 // paints, also while processes keep each other busy. The limit counts over all
 // the run() calls of a turn, since a process that waits for a settled promise goes on in a microtask,
 // which comes before all of that too. Only a task of its own shows that a turn is over, so the first
-// run() of a turn posts a message to itself. Until it arrives, every run() shares the limit. Past the
+// run() of a turn with something queued posts a message to itself. Until it arrives, every run() shares the limit. Past the
 // limit, the loop stops after the process it runs, and nothing schedules a run() on a microtask: the
 // message runs what is queued. What is spawned or resumed meanwhile is queued behind the others.
 // start(), runIn() and callEntry() work as at any other time outside the loop, and the limit doesn't stop
 // them.
+//
+// A process of start() or runIn() that is still runnable after that call, as when it was preempted, goes on
+// in a microtask with a full new limit, also when the old one has passed. So a chain of such calls, like an
+// action and the next one it puts, can stay in one task, before the browser paints. The processes in front of
+// it in the queue share the new limit, so it can still pass before the process ends.
+//
+// The loop also stops once the outcome of a call of start() or runIn() that gave a promise is fixed, so that
+// the promise's handlers don't wait for the other processes. What is queued goes on in a microtask after them,
+// in what the processes left of the limit: the time that the handlers take, like a render, doesn't count,
+// however long it is. So another such call that is still going can also end in this turn, also when it only
+// waits for something as the first one ends. A call that a handler makes with start() or runIn() runs a process,
+// so that time counts. When the processes used up the limit, the rest waits for the message, after one more
+// process when the microtask was queued already. All this also holds when something outside run() ended the
+// call.
 //
 // A process that computes without pausing is preempted once it has used up its slice: preempt() puts it at the
 // back of the queue, with its registers, and it goes on from there when its turn comes again. So the others
@@ -568,8 +582,25 @@ let lastUnlinkId = 0;
 // A callEntry() is in progress.
 let calling = false;
 
-// A run() is scheduled, on a microtask or at the end of the turn, and hasn't started yet.
-let drainScheduled = false;
+// What starts the run() that is scheduled: "microtask", or "turnEnd" for the message that ends the turn. Null
+// when none is scheduled.
+let scheduledDrain = null;
+
+// The next run() gets a full new limit, for a process that JS started (see the header).
+let isNewLimitDue = false;
+
+// Goes up whenever a scheduled run() is dropped or starts, so that a microtask left over from an older one
+// does nothing.
+let drainNumber = 0;
+
+// How many microtasks the next run() has to let pass, so that the handlers of a promise run first. Not zero once
+// the outcome of a call of start() or runIn() that gave a promise is fixed, until a run() starts or a microtask
+// makes way for the handlers.
+let microtasksToWait = 0;
+
+// Since when the time doesn't count against the limit, while a microtask makes way for the handlers. Null when
+// it counts.
+let handedBackAt = null;
 
 // The messages that resident processes dropped and that weren't reported yet, oldest first. An entry is
 // {pid, message, onDroppedMessage}: the PID and the function of the process, which can have ended since,
@@ -591,11 +622,28 @@ let turnEndPosted = false;
 // When the processes have run for long enough in this turn. Holds only while turnEndPosted is true.
 let turnDeadline = 0;
 
-function drain() {
-  // reset() or a direct run() since this was scheduled leaves nothing for it to do.
-  if (drainScheduled) {
-    Scheduler.run();
+// Runs what is queued, in the microtask that scheduleDrain() queued. Takes the drainNumber of that time.
+function drain(number) {
+  if (number !== drainNumber) {
+    return;
   }
+
+  if (microtasksToWait === 0) {
+    Scheduler.run();
+    return;
+  }
+
+  const count = microtasksToWait;
+  microtasksToWait = 0;
+  handedBackAt = performance.now();
+
+  afterMicrotasks(count, () => {
+    // After a reset() or a direct run() meanwhile, the deadline can be the one of another turn.
+    if (number === drainNumber) {
+      endHandBack();
+      drain(number);
+    }
+  });
 }
 
 // Adds the message to the mailbox of a live process, and wakes the process when it waits for a
@@ -746,6 +794,13 @@ function addTransfers(pid, signals) {
   for (const transfer of ERTS.etsTables.releaseOwnedBy(pid)) {
     signals.push({from: pid, kind: "transfer", ...transfer});
   }
+}
+
+// Calls the function in a microtask, the given number of microtasks from now.
+function afterMicrotasks(count, callback) {
+  queueMicrotask(() =>
+    count === 1 ? callback() : afterMicrotasks(count - 1, callback),
+  );
 }
 
 // Frees what a process that ended holds outside the scheduler, given its own PID object: its ETS tables and
@@ -1157,20 +1212,28 @@ function describedBlock({type, fun, module, name, args}) {
 }
 
 // Ends the loop, for the finally block of what ran it. Processes are still queued when only one was
-// run, as start() does, when the turn's limit ended the loop, or when it threw. enqueue() left
-// them to this loop, or run() took over their microtask, so they get a new run() here. Then reports the
-// messages dropped meanwhile. Never throws.
+// run, as start() does, when the turn's limit or the end of a call from JS ended the loop, or when it threw.
+// enqueue() left them to this loop, or run() took over their microtask, so they get a new run() here. Then
+// reports the messages dropped meanwhile. Never throws.
 function endLoop() {
   running = false;
   state.process = null;
   state.stack = null;
   state.x.length = 0;
 
-  if (queueHead < queue.length) {
+  // With an empty queue it still makes way for the handlers of a call that is over, so that their time doesn't
+  // count.
+  if (queueHead < queue.length || microtasksToWait > 0) {
     scheduleDrain();
   }
 
   reportDroppedMessages();
+}
+
+// Lets the time count against the limit again, and leaves out what passed since handedBackAt.
+function endHandBack() {
+  turnDeadline += performance.now() - handedBackAt;
+  handedBackAt = null;
 }
 
 // Runs when the message of startTurn() arrives. What the last turn left in the queue starts a new one.
@@ -1180,7 +1243,9 @@ function endTurn() {
   // In Node, a port that gets messages keeps the program alive.
   turnPorts[0].unref?.();
 
-  drain();
+  if (scheduledDrain !== null) {
+    Scheduler.run();
+  }
 }
 
 // Puts a runnable process in the queue. Does nothing for one that is there already, and for a
@@ -1967,10 +2032,25 @@ function runForCaller(
   let outcome = null;
   let isOver = false;
 
+  // The caller has a promise of the outcome, or gets one since the process is suspended.
+  let hasPromise = process.suspendedBy !== null;
+
   const ended = new Promise((resolve) => {
     process.onEnd = (given) => {
       outcome = given;
+
+      // The promise settles in the microtask that resolve() queues, its handlers run one later, and those of an
+      // async function that awaits it two later. A run() that is scheduled by now is ahead of them by one more.
+      if (hasPromise) {
+        microtasksToWait = scheduledDrain === "microtask" ? 3 : 2;
+      }
+
       resolve();
+
+      // Inside the loop, endLoop() does this.
+      if (hasPromise && !running) {
+        scheduleDrain();
+      }
     };
   });
 
@@ -1979,6 +2059,13 @@ function runForCaller(
   process.switchOut = switchOut;
 
   if (process.suspendedBy === null) {
+    const isInHandBack = handedBackAt !== null;
+    const number = drainNumber;
+
+    if (isInHandBack) {
+      endHandBack();
+    }
+
     running = true;
 
     try {
@@ -1987,7 +2074,17 @@ function runForCaller(
 
       // Read before endLoop(), which can call code that ends a process that paused.
       isOver = outcome !== null;
+      hasPromise = !isOver;
+
+      if (process.status === "runnable" && process.suspendedBy === null) {
+        isNewLimitDue = true;
+      }
     } finally {
+      // After a reset() meanwhile, no hand-back is in progress.
+      if (isInHandBack && number === drainNumber) {
+        handedBackAt = performance.now();
+      }
+
       endLoop();
     }
   }
@@ -2220,17 +2317,25 @@ function resumeTimers(process) {
 }
 
 // Schedules a run(), unless one is scheduled already: on a microtask, or past the limit of this turn,
-// when the message that ends it arrives.
+// when the message that ends it arrives. A new limit brings a run() that waits for the message forward to a
+// microtask.
 function scheduleDrain() {
-  if (drainScheduled) {
+  if (
+    scheduledDrain === "microtask" ||
+    (scheduledDrain === "turnEnd" && !isNewLimitDue)
+  ) {
     return;
   }
 
-  drainScheduled = true;
-
-  if (!turnEndPosted || performance.now() < turnDeadline) {
-    queueMicrotask(drain);
+  if (turnEndPosted && !isNewLimitDue && performance.now() >= turnDeadline) {
+    scheduledDrain = "turnEnd";
+    return;
   }
+
+  scheduledDrain = "microtask";
+
+  const number = drainNumber;
+  queueMicrotask(() => drain(number));
 }
 
 // Sends the exit signal, one of kind "remoteExit" (see RemoteProcesses.sendExit()), from the acting slot. It
@@ -3762,7 +3867,11 @@ export default class Scheduler {
     queueHead = 0;
     running = false;
     calling = false;
-    drainScheduled = false;
+    scheduledDrain = null;
+    isNewLimitDue = false;
+    drainNumber++;
+    microtasksToWait = 0;
+    handedBackAt = null;
     droppedMessages.length = 0;
     droppedMessagesHead = 0;
 
@@ -3879,21 +3988,32 @@ export default class Scheduler {
     return getRootProcess();
   }
 
-  // Runs the queued processes until none is left, or until the limit of this turn of the event loop has
-  // passed (see the header). A call made while the loop already runs, from JS that a block calls,
-  // returns at once: the running loop takes whatever got queued. So does one made during a callEntry()
-  // outside the loop: the run() that is scheduled takes whatever got queued.
+  // Runs the queued processes until none is left, until the limit of this turn of the event loop has passed,
+  // or until the outcome of a call of start() or runIn() is fixed (see the header). A call made while the
+  // loop already runs, from JS that a block calls, returns at once: the running loop takes whatever got
+  // queued. So does one made during a callEntry() outside the loop: the run() that is scheduled takes
+  // whatever got queued.
   static run() {
     if (Scheduler.isBusy()) {
       return;
     }
 
-    if (!turnEndPosted) {
-      startTurn();
+    // The queue can be empty when this was scheduled only to make way for handlers. Then no turn starts.
+    if (queueHead < queue.length) {
+      if (!turnEndPosted) {
+        startTurn();
+      } else if (isNewLimitDue) {
+        // The message on its way stays the one that ends the turn.
+        turnDeadline = performance.now() + Scheduler.runLimit;
+      }
     }
 
     running = true;
-    drainScheduled = false;
+    scheduledDrain = null;
+    isNewLimitDue = false;
+    drainNumber++;
+    microtasksToWait = 0;
+    handedBackAt = null;
 
     try {
       while (queueHead < queue.length) {
@@ -3907,8 +4027,8 @@ export default class Scheduler {
 
         runProcess(process);
 
-        // endLoop() leaves the processes still queued to the message that ends the turn.
-        if (performance.now() >= turnDeadline) {
+        // endLoop() schedules a run() for the processes still queued.
+        if (microtasksToWait > 0 || performance.now() >= turnDeadline) {
           break;
         }
       }

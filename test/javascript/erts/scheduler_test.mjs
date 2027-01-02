@@ -13125,6 +13125,552 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(log, ["long", "queued"]);
     });
 
+    describe("for a process that JS started and that is still runnable", () => {
+      let postMessageSpy;
+
+      // Runs the microtasks, also the ones they queue, but no task.
+      const runMicrotasks = async () => {
+        for (let i = 0; i < 100; ++i) {
+          await null;
+        }
+      };
+
+      // A function that takes the given number of slices of the given number of milliseconds, and returns
+      // its name.
+      const slicer = (name, sliceCount, duration) => {
+        let left = sliceCount;
+
+        const block = (stack) => {
+          log.push(name);
+          now += duration;
+
+          if (--left > 0) {
+            return Scheduler.preempt(block);
+          }
+
+          x[0] = name;
+
+          return stack.pop();
+        };
+
+        return pausable(block);
+      };
+
+      // Long enough for the handlers of a call that is over, so that the time counts again.
+      const passHandBack = async () => {
+        for (let i = 0; i < 10; ++i) {
+          await null;
+        }
+      };
+
+      const spawnBusy = () =>
+        Scheduler.spawn(slicer("busy", Infinity, 1).entry, []);
+
+      beforeEach(() => {
+        postMessageSpy = sinon.spy(MessagePort.prototype, "postMessage");
+      });
+
+      it("starts anew in the same task once it has passed", async () => {
+        await passLimit();
+
+        const promise = Scheduler.start(slicer("mine", 3, 2), []);
+        promise.then((result) => log.push(`${result} settled`));
+
+        assert.deepStrictEqual(log, ["long", "mine"]);
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, [
+          "long",
+          "mine",
+          "queued",
+          "mine",
+          "mine",
+          "mine settled",
+        ]);
+
+        // The message that is on its way ends the new turn too.
+        sinon.assert.calledOnce(postMessageSpy);
+      });
+
+      it("starts anew for a turn of a resident process", async () => {
+        const process = Scheduler.createResident(() => {});
+        await passLimit();
+
+        Scheduler.runIn(process, slicer("mine", 2, 2), []);
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["long", "mine", "queued", "mine"]);
+        assert.strictEqual(process.status, "idle");
+      });
+
+      it("starts anew once, so the next turn of the event loop runs the rest", async () => {
+        await passLimit();
+
+        const promise = Scheduler.start(slicer("mine", 6, 2), []);
+        await runMicrotasks();
+
+        // The first slice is the one of start() itself.
+        assert.deepStrictEqual(log, [
+          "long",
+          "mine",
+          "queued",
+          "mine",
+          "mine",
+          "mine",
+        ]);
+
+        sinon.assert.calledOnce(postMessageSpy);
+
+        assert.strictEqual(await promise, "mine");
+        sinon.assert.calledTwice(postMessageSpy);
+      });
+
+      it("counts from the microtask, not from the call", async () => {
+        await passLimit();
+
+        Scheduler.start(slicer("mine", 3, 2), []);
+        now += 100;
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["long", "mine", "queued", "mine", "mine"]);
+      });
+
+      it("starts anew when a run is scheduled on a microtask already", async () => {
+        Scheduler.spawn(worker, ["a", 1]);
+        await runLoop();
+
+        Scheduler.spawn(worker, ["b", 1]);
+        now += 100;
+        const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+        Scheduler.start(slicer("mine", 3, 2), []);
+
+        sinon.assert.notCalled(queueMicrotaskSpy);
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["a", "mine", "b", "mine", "mine"]);
+      });
+
+      it("doesn't start anew when the process waits", async () => {
+        await passLimit();
+        Scheduler.start(pausable(pauser), []);
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["long"]);
+      });
+
+      it("doesn't start anew for a process that code spawned", async () => {
+        await passLimit();
+        Scheduler.spawn(slicer("spawned", 2, 2).entry, []);
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["long"]);
+      });
+
+      it("starts anew for each call of a chain, also next to a busy process", async () => {
+        spawnBusy();
+
+        const chain = async () => {
+          for (const name of ["a", "b", "c"]) {
+            await Scheduler.start(slicer(name, 2, 1), []);
+
+            // Like a long render.
+            log.push("render");
+            now += 20;
+          }
+        };
+
+        chain();
+        await runMicrotasks();
+
+        assert.deepStrictEqual(
+          log.filter((name) => name !== "busy"),
+          ["a", "a", "render", "b", "b", "render", "c", "c", "render"],
+        );
+
+        // At most the slices in front of each call, and one after each render.
+        assert.isAtMost(log.filter((name) => name === "busy").length, 6);
+        sinon.assert.calledOnce(postMessageSpy);
+      });
+
+      it("lets the handlers of the promise run before the other processes", async () => {
+        const promise = Scheduler.start(slicer("mine", 2, 1), []);
+        spawnBusy();
+        promise.then(() => log.push("settled"));
+
+        await runMicrotasks();
+
+        // The busy process gets what is left of the limit, and then the page has its turn.
+        assert.deepStrictEqual(log, [
+          "mine",
+          "mine",
+          "settled",
+          "busy",
+          "busy",
+          "busy",
+          "busy",
+        ]);
+
+        sinon.assert.calledOnce(postMessageSpy);
+
+        await waitUntil(() => log.length > 7);
+      });
+
+      it("lets the handlers of a promise that rejects run before the other processes", async () => {
+        const boom = new Error("boom");
+
+        const failing = (stack) => {
+          stack.push(() => {
+            throw boom;
+          }, 1);
+
+          return Scheduler.yield;
+        };
+
+        const promise = Scheduler.start(pausable(failing), []);
+        spawnBusy();
+        promise.catch((error) => log.push(error));
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log.slice(0, 2), [boom, "busy"]);
+      });
+
+      it("lets the handlers run first when another process ends the one that JS waits for", async () => {
+        let waiting;
+
+        const promise = Scheduler.start(
+          pausable(() => {
+            waiting = Scheduler.current();
+
+            return Scheduler.pause(null);
+          }),
+          [],
+        );
+
+        promise.catch(() => log.push("settled"));
+
+        Scheduler.spawn((stack) => {
+          log.push("killer");
+
+          Scheduler.exitSignal(
+            ERTS.INIT_PID,
+            waiting,
+            Type.atom("kill"),
+            "exit",
+          );
+
+          return stack.pop();
+        }, []);
+
+        Scheduler.spawn(worker, ["other", 0]);
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["killer", "settled", "other"]);
+      });
+
+      it("lets an async function that awaits the promise return before the other processes", async () => {
+        const call = async () => {
+          await Scheduler.start(slicer("mine", 2, 1), []);
+        };
+
+        call().then(() => log.push("settled"));
+        spawnBusy();
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log.slice(0, 4), [
+          "mine",
+          "mine",
+          "settled",
+          "busy",
+        ]);
+      });
+
+      for (const [description, kill] of [
+        ["JS code", (signal) => signal()],
+        ["another call from JS", (signal) => Scheduler.start(signal, [])],
+      ]) {
+        for (const [awaiter, call] of [
+          ["the handlers", (start) => start()],
+          ["an async function that awaits", async (start) => await start()],
+        ]) {
+          it(`lets ${awaiter} run first when ${description} ends the one that JS waits for`, async () => {
+            let waiting;
+
+            const promise = call(() =>
+              Scheduler.start(
+                pausable(() => {
+                  waiting = Scheduler.current();
+
+                  return Scheduler.pause(null);
+                }),
+                [],
+              ),
+            );
+
+            promise.catch(() => log.push("settled"));
+            spawnBusy();
+
+            kill(() => {
+              Scheduler.exitSignal(
+                ERTS.INIT_PID,
+                waiting,
+                Type.atom("kill"),
+                "exit",
+              );
+            });
+
+            await runMicrotasks();
+
+            assert.deepStrictEqual(log.slice(0, 2), ["settled", "busy"]);
+          });
+        }
+      }
+
+      it("doesn't count the time that the handlers take, so another call can end too", async () => {
+        const render = (name) => {
+          log.push(`render ${name}`);
+          now += 20;
+        };
+
+        Scheduler.start(slicer("a", 2, 1), []).then(render);
+        Scheduler.start(slicer("b", 4, 1), []).then(render);
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, [
+          "a",
+          "b",
+          "a",
+          "render a",
+          "b",
+          "b",
+          "b",
+          "render b",
+        ]);
+
+        sinon.assert.calledOnce(postMessageSpy);
+      });
+
+      it("doesn't count the time that the handlers take when nothing else is queued", async () => {
+        let settle;
+        const promise = new Promise((resolve) => (settle = resolve));
+
+        const waiter = (stack) => {
+          log.push("b");
+
+          return Scheduler.awaitPromise(promise, stack.pop());
+        };
+
+        Scheduler.start(slicer("a", 2, 1), []).then(async () => {
+          log.push("render a");
+          now += 20;
+          await passHandBack();
+          settle(1);
+        });
+
+        Scheduler.start(pausable(waiter), []).then(() => log.push("render b"));
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["a", "b", "a", "render a", "render b"]);
+        sinon.assert.calledOnce(postMessageSpy);
+      });
+
+      it("doesn't count the time that the handlers take when JS code ends the call", async () => {
+        let waiting;
+
+        Scheduler.start(
+          pausable(() => {
+            waiting = Scheduler.current();
+
+            return Scheduler.pause(null);
+          }),
+          [],
+        ).catch(async () => {
+          log.push("handler");
+          now += 20;
+          await passHandBack();
+          Scheduler.spawn(worker, ["other", 0]);
+        });
+
+        // Starts the turn.
+        Scheduler.spawn(worker, ["first", 1]);
+        await runMicrotasks();
+
+        Scheduler.exitSignal(ERTS.INIT_PID, waiting, Type.atom("kill"), "exit");
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["first", "handler", "other"]);
+        sinon.assert.calledOnce(postMessageSpy);
+      });
+
+      it("starts no turn when the end of a call leaves nothing to run", async () => {
+        let waiting;
+
+        const promise = Scheduler.start(
+          pausable(() => {
+            waiting = Scheduler.current();
+
+            return Scheduler.pause(null);
+          }),
+          [],
+        );
+
+        promise.catch(() => log.push("settled"));
+        Scheduler.exitSignal(ERTS.INIT_PID, waiting, Type.atom("kill"), "exit");
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["settled"]);
+        sinon.assert.notCalled(postMessageSpy);
+      });
+
+      it("counts the first slice of a call that a handler makes", async () => {
+        const waiter = (stack) => {
+          log.push("call");
+          now += 1;
+
+          return Scheduler.awaitPromise(Promise.resolve(1), stack.pop());
+        };
+
+        const chain = async () => {
+          for (let i = 0; i < 20; ++i) {
+            await Scheduler.start(pausable(waiter), []);
+
+            // Like a render.
+            now += 20;
+          }
+        };
+
+        const promise = chain();
+        await runMicrotasks();
+        await runMicrotasks();
+
+        // The first call runs before the turn starts. The last one starts past the limit and waits for the message.
+        assert.strictEqual(log.length, 7);
+        sinon.assert.calledOnce(postMessageSpy);
+
+        await promise;
+      });
+
+      it("leaves the other processes only the rest of the limit after a slow handler", async () => {
+        Scheduler.start(slicer("mine", 2, 1), []).then(() => {
+          log.push("render");
+          now += 20;
+        });
+
+        spawnBusy();
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, [
+          "mine",
+          "mine",
+          "render",
+          "busy",
+          "busy",
+          "busy",
+          "busy",
+        ]);
+
+        sinon.assert.calledOnce(postMessageSpy);
+      });
+
+      it("starts anew without the time of the handler when the handler makes another call", async () => {
+        Scheduler.start(slicer("mine", 2, 1), []).then(() => {
+          log.push("render");
+          now += 20;
+          Scheduler.start(slicer("next", 10, 1), []);
+        });
+
+        spawnBusy();
+        await runMicrotasks();
+
+        // The first slice after the render is the one of start() itself.
+        assert.deepStrictEqual(log, [
+          "mine",
+          "mine",
+          "render",
+          "next",
+          "busy",
+          "next",
+          "busy",
+          "next",
+          "busy",
+        ]);
+      });
+
+      it("lets the handlers run first also when a run was scheduled before reset()", async () => {
+        Scheduler.spawn(worker, ["dropped", 0]);
+        Scheduler.reset();
+
+        Scheduler.start(slicer("mine", 2, 1), []).then(() =>
+          log.push("settled"),
+        );
+
+        Scheduler.spawn(worker, ["other", 0]);
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["mine", "mine", "settled", "other"]);
+      });
+
+      it("isn't moved by the time before a direct run() in a handler", async () => {
+        Scheduler.start(slicer("mine", 2, 1), []).then(() => {
+          now += 20;
+          Scheduler.run();
+          Scheduler.start(slicer("next", 1, 0), []);
+          Scheduler.spawn(worker, ["spawned", 0]);
+        });
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["mine", "mine", "next"]);
+      });
+
+      it("isn't moved by a handler that calls reset()", async () => {
+        Scheduler.start(slicer("mine", 2, 1), []).then(async () => {
+          now += 20;
+          Scheduler.reset();
+
+          log = [];
+          Scheduler.spawn(worker, ["a", 3]);
+          await runMicrotasks();
+
+          ["b", "c", "d"].forEach((name) => Scheduler.spawn(worker, [name, 3]));
+        });
+
+        spawnBusy();
+        await runMicrotasks();
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["a", "b"]);
+      });
+
+      it("holds after a direct run() while another one is scheduled", async () => {
+        ["a", "b", "c", "d"].forEach((name) =>
+          Scheduler.spawn(worker, [name, 3]),
+        );
+
+        Scheduler.run();
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["a", "b"]);
+      });
+
+      it("holds after reset(), which drops the run that was scheduled", async () => {
+        await passLimit();
+        Scheduler.start(slicer("mine", 2, 2), []);
+        Scheduler.reset();
+
+        log = [];
+        ["a", "b", "c", "d"].forEach((name) =>
+          Scheduler.spawn(worker, [name, 3]),
+        );
+
+        await runMicrotasks();
+
+        assert.deepStrictEqual(log, ["a", "b"]);
+      });
+    });
+
     it("doesn't hold for callEntry(), but for what its call spawns", async () => {
       await passLimit();
       const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
@@ -15162,7 +15708,7 @@ describe("Scheduler", () => {
         assert.deepStrictEqual(await promise, Type.boolean(true));
       });
 
-      it("settles the promise after the loop", async () => {
+      it("settles the promise before the processes behind it run", async () => {
         const log = [];
         const {process, promise} = startPausing();
 
@@ -15174,7 +15720,9 @@ describe("Scheduler", () => {
 
         await promise.then(() => log.push("settled"));
 
-        assert.deepStrictEqual(log, ["other process", "settled"]);
+        await nextMacrotask();
+
+        assert.deepStrictEqual(log, ["settled", "other process"]);
       });
 
       it("never settles the promise once reset() dropped the process", async () => {

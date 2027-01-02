@@ -2029,6 +2029,8 @@ describe("ActionRunner", () => {
             });
 
           afterEach(() => {
+            // Before the limit is gone, since a process that never ends would hang the run without it.
+            Scheduler.reset();
             Scheduler.runLimit = Infinity;
           });
 
@@ -2107,6 +2109,53 @@ describe("ActionRunner", () => {
               ["a1", "a2", "b2"],
             ]);
           });
+
+          for (const [description, isBusy] of [
+            ["", false],
+            [", also next to a process that computes", true],
+          ]) {
+            it(`runs the action it chains in the same task when the render is long${description}`, async () => {
+              let now = 1_000;
+              sinon.stub(performance, "now").callsFake(() => now);
+              Scheduler.runLimit = 5;
+
+              // Passes the limit of the turn.
+              renderStub.callsFake(() => {
+                now += 20;
+              });
+
+              if (isBusy) {
+                const loop = () => {
+                  now += 1;
+
+                  return Scheduler.preempt(loop);
+                };
+
+                Scheduler.spawn(loop, []);
+              }
+
+              const chaining = (nextAction) =>
+                pausable(function* () {
+                  yield counting(5_000);
+
+                  return Type.componentStruct({nextAction, state: Type.map()});
+                });
+
+              actionFuns.a = chaining(actionNamed("b", cid1));
+              actionFuns.b = chaining(actionNamed("c", cid2));
+              actionFuns.c = chaining(Type.nil());
+
+              enqueue("a", cid1);
+
+              // Runs the microtasks, also the ones they queue, but no task, so the browser can't paint.
+              for (let i = 0; i < 200; ++i) {
+                await null;
+              }
+
+              assert.deepStrictEqual(starts, ["a", "b", "c"]);
+              sinon.assert.calledThrice(renderStub);
+            });
+          }
 
           it("keeps the component's next action back", async () => {
             actionFuns.a = computing("a1", "a2");
