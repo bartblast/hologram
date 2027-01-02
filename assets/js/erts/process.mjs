@@ -55,6 +55,9 @@ import Mailbox from "./mailbox.mjs";
 //   has this one in its suspendedBy too. Null until the first suspend, and once it has ended.
 // - suspendedBy: the set of the processes that suspend it, so it's suspended when this isn't null. Null
 //   when there are none, and once it has ended.
+// - isPaused: whether the scheduler holds it back because of the residents it's linked to (see
+//   Scheduler.holdResidents()). It's apart from suspendedBy so that Elixir code can't see a pause. False once
+//   it has ended.
 // - mailbox: the messages sent to it, with the cursor of its receive (erts/mailbox.mjs). Null once it
 //   has ended.
 // - waitingForMessage: whether it waits in a receive for a new message.
@@ -71,10 +74,15 @@ import Mailbox from "./mailbox.mjs";
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
 // - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
 //   of a process that has ended.
+// - parent: the PID of the process that spawned it, which can have ended, or can live on another slot. Null
+//   for a process that no process spawned: a root process, a native one and a server started on demand.
 // - origin: the page and the user it works for, inherited from the process that spawned it, as
 //   {epoch, actorKeyChanges} (see PageUser.originOf()), which is never changed. Null for a process that
 //   works for no page. A resident process gets another one for each turn. For the root process it's
 //   undefined, but while it runs a callback JavaScript calls (see Scheduler.withOrigin()).
+// - worksForPage: whether it works for a page. Set when it starts and never changed, while a callback that
+//   JavaScript calls gives it another origin for a while. True for a resident process, and false for a root
+//   process and a native one. Scheduler.holdResidents() pauses only processes that work for a page.
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs and once
 //   it has ended. The root process's is here only while another process is switched in, since it's the
 //   one installed outside the scheduler loop.
@@ -114,6 +122,7 @@ export default class Process {
     this.aliases = null;
     this.suspending = null;
     this.suspendedBy = null;
+    this.isPaused = false;
     this.mailbox = new Mailbox();
     this.waitingForMessage = false;
     this.awaiting = null;
@@ -123,7 +132,9 @@ export default class Process {
     this.remoteTimers = null;
     this.registeredName = null;
     this.groupLeader = null;
+    this.parent = null;
     this.origin = null;
+    this.worksForPage = false;
     this.frames = [];
     this.dictionary = null;
     this.handler = null;

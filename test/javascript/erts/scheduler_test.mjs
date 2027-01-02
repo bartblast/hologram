@@ -4292,6 +4292,8 @@ describe("Scheduler", () => {
         Scheduler.run();
 
         assert.isNull(server.origin);
+        assert.isNull(server.parent);
+        assert.isFalse(server.worksForPage);
         assert.isNull(child.origin);
       });
 
@@ -16214,6 +16216,1347 @@ describe("Scheduler", () => {
         assertEnded("exited", reason);
         sinon.assert.notCalled(after);
       });
+    });
+  });
+
+  describe("holdResidents()", () => {
+    const message = Type.atom("my_message");
+    const origin = {epoch: 1, actorKeyChanges: 0};
+    const reason = Type.atom("my_reason");
+
+    let going, held;
+
+    beforeEach(() => {
+      going = Scheduler.createResident(sinon.spy());
+      held = Scheduler.createResident(sinon.spy());
+    });
+
+    // Starts a process that works for a page, and runs it until it waits, unless the block returns.
+    function spawnForPage(entry = receiver(() => true)) {
+      const process = Scheduler.withOrigin(origin, () =>
+        Scheduler.spawn(entry, []),
+      );
+
+      Scheduler.run();
+
+      return process;
+    }
+
+    // Like spawnForPage(), with a link to the given process.
+    function spawnLinkedTo(other, entry) {
+      const process = spawnForPage(entry);
+      Scheduler.link(other, process);
+
+      return process;
+    }
+
+    // Starts a process that traps exits, linked to the given process, which counts as its parent.
+    function spawnTrappingChild(parent) {
+      const process = spawnLinkedTo(parent);
+      process.trapExit = true;
+      process.parent = parent.pid;
+
+      return process;
+    }
+
+    // Runs the function in a turn of the resident process.
+    function runTurn(resident, fun) {
+      return Scheduler.runIn(resident, fun, [], {origin});
+    }
+
+    function assertPaused(...processes) {
+      for (const process of processes) {
+        assert.isTrue(process.isPaused);
+      }
+    }
+
+    function assertGoing(...processes) {
+      for (const process of processes) {
+        assert.isFalse(process.isPaused);
+      }
+    }
+
+    describe("a paused process", () => {
+      it("gets a message sent to it only once it goes on", async () => {
+        const process = spawnLinkedTo(held);
+
+        Scheduler.holdResidents([held]);
+        Scheduler.send(process.pid, message);
+        await nextMacrotask();
+
+        assert.strictEqual(process.status, "runnable");
+        assert.deepStrictEqual(process.mailbox.toArray(), [message]);
+
+        Scheduler.holdResidents([]);
+        await nextMacrotask();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result, message);
+      });
+
+      it("keeps waiting once it goes on when nothing woke it", () => {
+        const process = spawnLinkedTo(held);
+
+        Scheduler.holdResidents([held]);
+        Scheduler.holdResidents([]);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+      });
+
+      it("doesn't run when it was queued already", () => {
+        const process = spawnLinkedTo(held, pauser);
+        Scheduler.resume(process, [123]);
+
+        Scheduler.holdResidents([held]);
+        Scheduler.run();
+        assert.strictEqual(process.status, "runnable");
+
+        Scheduler.holdResidents([]);
+        Scheduler.run();
+        assert.strictEqual(process.result, 123);
+      });
+
+      it("goes on with the value of a promise that settled meanwhile", async () => {
+        const deferred = buildDeferred();
+
+        const process = spawnLinkedTo(held, (stack) =>
+          Scheduler.awaitPromise(deferred.promise, stack.pop()),
+        );
+
+        Scheduler.holdResidents([held]);
+        deferred.resolve("my value");
+        await nextMacrotask();
+        assert.strictEqual(process.status, "runnable");
+
+        Scheduler.holdResidents([]);
+        await nextMacrotask();
+        assert.deepStrictEqual(process.result, Type.bitstring("my value"));
+      });
+
+      it("ends at once by an exit signal", () => {
+        const process = spawnLinkedTo(held);
+        Scheduler.holdResidents([held]);
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        assert.strictEqual(process.status, "exited");
+        assert.strictEqual(process.exitReason, reason);
+        assertGoing(process);
+        assert.strictEqual(held.exitReason, reason);
+
+        // Nothing is left of them to let go on.
+        Scheduler.holdResidents([]);
+        assert.strictEqual(process.status, "exited");
+      });
+
+      it("goes on only once it's neither suspended nor paused, whichever came first", () => {
+        const root = Scheduler.current();
+        const suspend = (process) => Scheduler.suspend(root, process);
+        const unsuspend = (process) => Scheduler.unsuspend(root, process);
+        const hold = () => Scheduler.holdResidents([held]);
+        const letGo = () => Scheduler.holdResidents([]);
+
+        for (const [first, second, undoFirst, undoSecond] of [
+          [suspend, hold, unsuspend, letGo],
+          [suspend, hold, letGo, unsuspend],
+          [hold, suspend, letGo, unsuspend],
+          [hold, suspend, unsuspend, letGo],
+        ]) {
+          const process = spawnLinkedTo(held);
+
+          first(process);
+          second(process);
+          Scheduler.send(process.pid, message);
+          undoFirst(process);
+          Scheduler.run();
+          assert.strictEqual(process.status, "runnable");
+
+          undoSecond(process);
+          Scheduler.run();
+          assert.strictEqual(process.result, message);
+        }
+      });
+
+      describe("timers", () => {
+        let clock;
+
+        beforeEach(() => {
+          clock = sinon.useFakeTimers({
+            toFake: ["setTimeout", "clearTimeout", "performance"],
+          });
+        });
+
+        afterEach(() => {
+          Scheduler.reset();
+          clock.restore();
+        });
+
+        // A receive with timeout 100 that takes no message.
+        function sleeper() {
+          return Scheduler.waitForMessage(sleeper, 100, (stack) => {
+            Scheduler.resetReceive();
+            return stack.pop();
+          });
+        }
+
+        function assertEndsAfterRest(process) {
+          clock.tick(39);
+          Scheduler.run();
+          assert.strictEqual(process.status, "waiting");
+
+          clock.tick(2);
+          Scheduler.run();
+          assert.strictEqual(process.status, "done");
+        }
+
+        it("keep the time left of a receive", () => {
+          const process = spawnLinkedTo(held, sleeper);
+          clock.tick(60);
+
+          Scheduler.holdResidents([held]);
+          assert.strictEqual(clock.countTimers(), 0);
+          clock.tick(1_000);
+
+          Scheduler.holdResidents([]);
+          assertEndsAfterRest(process);
+        });
+
+        it("stop and go on at one time for all the processes", () => {
+          const timers = [1, 2].map(
+            () => spawnLinkedTo(held, sleeper).receiveTimer,
+          );
+
+          const pauses = timers.map((timer) => sinon.spy(timer, "pause"));
+          const resumes = timers.map((timer) => sinon.spy(timer, "resume"));
+          const realNow = performance.now;
+          let now = 50;
+          performance.now = () => now++;
+
+          try {
+            Scheduler.holdResidents([held]);
+            Scheduler.holdResidents([]);
+          } finally {
+            performance.now = realNow;
+          }
+
+          for (const [first, second] of [pauses, resumes]) {
+            sinon.assert.calledOnce(first);
+            sinon.assert.calledOnce(second);
+            assert.isNumber(first.args[0][0]);
+            assert.strictEqual(first.args[0][0], second.args[0][0]);
+          }
+        });
+
+        it("keep the time left of a message timer", () => {
+          const process = spawnLinkedTo(held);
+          const ref = ERTS.uniqueReference();
+          Scheduler.startTimer(ref, process.pid, message, 100);
+          clock.tick(60);
+
+          Scheduler.holdResidents([held]);
+          clock.tick(1_000);
+          assert.strictEqual(Scheduler.readTimer(ref), 40);
+
+          Scheduler.holdResidents([]);
+          assertEndsAfterRest(process);
+        });
+
+        it("start with the full time when set meanwhile", () => {
+          const process = spawnLinkedTo(held);
+          Scheduler.holdResidents([held]);
+
+          Scheduler.startTimer(
+            ERTS.uniqueReference(),
+            process.pid,
+            message,
+            performance.now() + 40,
+          );
+
+          clock.tick(1_000);
+          assert.strictEqual(process.status, "waiting");
+
+          Scheduler.holdResidents([]);
+          assertEndsAfterRest(process);
+        });
+
+        it("stand still until both a suspend and the pause are over", () => {
+          const root = Scheduler.current();
+          const process = spawnLinkedTo(held, sleeper);
+          clock.tick(60);
+
+          Scheduler.suspend(root, process);
+          clock.tick(1_000);
+          Scheduler.holdResidents([held]);
+          Scheduler.unsuspend(root, process);
+          clock.tick(1_000);
+          Scheduler.suspend(root, process);
+          Scheduler.holdResidents([]);
+          clock.tick(1_000);
+          assert.strictEqual(process.status, "waiting");
+
+          Scheduler.unsuspend(root, process);
+          assertEndsAfterRest(process);
+        });
+      });
+    });
+
+    describe("who is paused", () => {
+      it("the held resident, whose next turn waits", async () => {
+        Scheduler.holdResidents([held]);
+        assertPaused(held);
+
+        const promise = Scheduler.runIn(held, () => 123, []);
+        await nextMacrotask();
+        assert.strictEqual(held.status, "runnable");
+
+        Scheduler.holdResidents([]);
+        assert.strictEqual(await promise, 123);
+      });
+
+      it("everything linked through processes that don't trap exits, whoever spawned them", () => {
+        const process1 = spawnLinkedTo(held);
+        const process2 = spawnLinkedTo(process1);
+
+        Scheduler.holdResidents([held]);
+
+        assertPaused(process1, process2);
+      });
+
+      it("the whole tree of a child of the resident that traps exits", () => {
+        const supervisor = spawnTrappingChild(held);
+        const innerSupervisor = spawnTrappingChild(supervisor);
+        const worker = spawnLinkedTo(innerSupervisor);
+
+        Scheduler.holdResidents([held]);
+
+        assertPaused(supervisor, innerSupervisor, worker);
+      });
+
+      it("a child started by the code of the resident", () => {
+        const fun = syncFunFixture([], () => Type.nil());
+
+        const pid = runTurn(held, () =>
+          Scheduler.spawnDescribed(
+            {type: "fun", fun},
+            {link: {isPriority: false}},
+          ),
+        );
+
+        const process = Scheduler.lookup(pid);
+        Scheduler.setTrapExit(process, true);
+
+        assert.strictEqual(process.parent, held.pid);
+
+        Scheduler.holdResidents([held]);
+
+        assertPaused(process);
+      });
+
+      it("not a process that traps exits and has another parent, or what is behind it", () => {
+        const task = spawnLinkedTo(held);
+        const supervisor = spawnForPage();
+        supervisor.trapExit = true;
+        Scheduler.link(supervisor, task);
+        const otherTask = spawnLinkedTo(supervisor);
+
+        Scheduler.holdResidents([held]);
+
+        assertPaused(task);
+        assertGoing(supervisor, otherTask);
+      });
+
+      it("not what is linked only to another resident", () => {
+        Scheduler.link(held, going);
+        const process = spawnLinkedTo(going);
+
+        Scheduler.holdResidents([held]);
+
+        assertGoing(going, process);
+      });
+
+      it("not the root process, an output device or a process that works for no page", () => {
+        const root = Scheduler.current();
+        const device = Scheduler.lookup(StandardDevices.userPid);
+
+        const server = spawnWaiting(pauser);
+        assert.isNull(server.origin);
+
+        const behindServer = spawnLinkedTo(server);
+
+        for (const process of [root, device, server]) {
+          Scheduler.link(held, process);
+        }
+
+        Scheduler.holdResidents([held]);
+
+        assertPaused(held);
+        assertGoing(root, device, server, behindServer);
+      });
+
+      describe("is told by the page a process works for, not by the origin that a callback gives it", () => {
+        // Starts a process with the origin. It links itself to the held resident, calls the function in a callback
+        // with the other origin, and waits.
+        const spawnCalling = (ownOrigin, callbackOrigin, fun, trapExit) => {
+          const process = Scheduler.withOrigin(ownOrigin, () =>
+            Scheduler.spawn(() => {
+              const current = Scheduler.current();
+              Scheduler.link(current, held);
+              Scheduler.withOrigin(callbackOrigin, () => fun(current));
+
+              return pauser();
+            }, []),
+          );
+
+          process.trapExit = trapExit;
+          Scheduler.run();
+          assert.strictEqual(process.status, "waiting");
+
+          return process;
+        };
+
+        it("when the callback makes a link", () => {
+          const linked = spawnLinkedTo(held);
+          Scheduler.holdResidents([held]);
+
+          const link = (process) => {
+            Scheduler.unlink(process, held);
+            Scheduler.link(process, linked);
+          };
+
+          assertPaused(spawnCalling(origin, null, link, false));
+          assertGoing(spawnCalling(null, origin, link, false));
+        });
+
+        for (const isTrapping of [true, false]) {
+          it(`when the callback sets trap_exit to ${isTrapping}`, () => {
+            Scheduler.holdResidents([held]);
+
+            const setTrapExit = (process) =>
+              Scheduler.setTrapExit(process, isTrapping);
+
+            const process = spawnCalling(
+              origin,
+              null,
+              setTrapExit,
+              !isTrapping,
+            );
+
+            const other = spawnCalling(null, origin, setTrapExit, !isTrapping);
+
+            assert.strictEqual(process.isPaused, !isTrapping);
+            assertGoing(other);
+          });
+        }
+
+        it("when start() is given the origin", () => {
+          const [withPage, withoutPage] = [origin, null].map((given) => {
+            let process;
+
+            Scheduler.start(
+              () => {
+                process = Scheduler.current();
+              },
+              [],
+              {origin: given},
+            );
+
+            return process;
+          });
+
+          assert.isTrue(withPage.worksForPage);
+          assert.isFalse(withoutPage.worksForPage);
+        });
+      });
+
+      it("not one of them that is linked later", () => {
+        const root = Scheduler.current();
+        const device = Scheduler.lookup(StandardDevices.userPid);
+        const server = spawnWaiting(pauser);
+        const behindServer = spawnLinkedTo(server);
+        Scheduler.holdResidents([held]);
+
+        for (const process of [root, device, server]) {
+          Scheduler.link(held, process);
+          Scheduler.link(process, held);
+        }
+
+        Scheduler.run();
+
+        assertPaused(held);
+        assertGoing(root, device, server, behindServer);
+      });
+
+      it("not a process without a link", () => {
+        const process = spawnForPage();
+
+        Scheduler.holdResidents([held]);
+        Scheduler.send(process.pid, message);
+        Scheduler.run();
+
+        assert.strictEqual(process.result, message);
+      });
+
+      it("not a process linked to a going resident too", () => {
+        const process = spawnLinkedTo(held);
+        const shared = spawnLinkedTo(process);
+        Scheduler.link(going, shared);
+        const behindShared = spawnLinkedTo(shared);
+
+        Scheduler.holdResidents([held]);
+
+        // The links go both ways.
+        assertGoing(process, shared, behindShared);
+        assertPaused(held);
+
+        Scheduler.holdResidents([held, going]);
+        assertPaused(held, going, process, shared, behindShared);
+      });
+
+      it("only what the residents of the last call hold", () => {
+        const process1 = spawnLinkedTo(held);
+        const process2 = spawnLinkedTo(going);
+
+        Scheduler.holdResidents([held]);
+        Scheduler.holdResidents([going]);
+
+        assertGoing(held, process1);
+        assertPaused(going, process2);
+      });
+
+      it("nothing for a resident that has ended", async () => {
+        Scheduler.stopResident(held, reason);
+        Scheduler.holdResidents([held]);
+        assertGoing(held);
+
+        // Also when it ends while it's held.
+        const process = spawnLinkedTo(going);
+        const resident = Scheduler.createResident(sinon.spy());
+        Scheduler.holdResidents([going, resident]);
+        Scheduler.stopResident(resident, reason);
+        Scheduler.unlink(going, process);
+        await nextMacrotask();
+
+        assertPaused(going);
+        assertGoing(process, resident);
+      });
+    });
+
+    describe("a change while a resident is held", () => {
+      it("pauses a process that is linked later, and lets it go on when it's unlinked", async () => {
+        const process = spawnForPage();
+        Scheduler.holdResidents([held]);
+
+        Scheduler.link(process, held);
+        await nextMacrotask();
+        assertPaused(process);
+
+        Scheduler.unlink(process, held);
+        await nextMacrotask();
+        assertGoing(process);
+      });
+
+      it("counts when a turn of a resident makes it, with nothing queued", () => {
+        const process = spawnLinkedTo(held);
+        Scheduler.holdResidents([held]);
+        assertPaused(process);
+
+        runTurn(going, () => Scheduler.link(going, process));
+        assertGoing(process);
+
+        runTurn(going, () => Scheduler.unlink(going, process));
+        assertPaused(process);
+      });
+
+      it("lets a process go on when the one between it and the resident ends", async () => {
+        const between = spawnLinkedTo(held);
+        const process = spawnTrappingChild(between);
+        held.trapExit = true;
+        Scheduler.holdResidents([held]);
+        assertPaused(between, process);
+
+        Scheduler.exitSignal(ERTS.INIT_PID, between, reason, "exit");
+        assert.strictEqual(between.exitReason, reason);
+        await nextMacrotask();
+
+        assertPaused(held);
+        assertGoing(process);
+
+        // It took the EXIT message.
+        assert.strictEqual(process.status, "done");
+      });
+
+      it("pauses a process once the going resident linked to it ends", async () => {
+        const process = spawnTrappingChild(held);
+        const link = spawnLinkedTo(process);
+        Scheduler.link(going, link);
+        Scheduler.holdResidents([held]);
+        assertPaused(process);
+        assertGoing(link);
+
+        // The reason normal leaves the linked one alive.
+        Scheduler.stopResident(going, Type.atom("normal"));
+        await nextMacrotask();
+
+        assertPaused(process, link);
+      });
+
+      it("counts for a link cut away from every process reached from the held resident", async () => {
+        const process = spawnLinkedTo(held);
+
+        // Reaches the process, but isn't reached from it.
+        const supervisor = spawnForPage();
+        supervisor.trapExit = true;
+        Scheduler.link(supervisor, process);
+
+        // Reaches the supervisor, its parent.
+        const parent = spawnForPage();
+        parent.trapExit = true;
+        parent.parent = going.pid;
+        supervisor.parent = parent.pid;
+        Scheduler.link(parent, supervisor);
+        Scheduler.link(going, parent);
+
+        Scheduler.holdResidents([held]);
+        assertGoing(process, supervisor, parent);
+
+        Scheduler.unlink(parent, supervisor);
+        await nextMacrotask();
+
+        assertPaused(process);
+        assertGoing(supervisor, parent);
+      });
+
+      it("counts for the trap_exit flag", async () => {
+        const process = spawnLinkedTo(held);
+        Scheduler.holdResidents([held]);
+
+        Scheduler.setTrapExit(process, true);
+        await nextMacrotask();
+        assertGoing(process);
+
+        Scheduler.setTrapExit(process, false);
+        await nextMacrotask();
+        assertPaused(process);
+      });
+
+      it("pauses the running process only once it's switched out", () => {
+        const seen = [];
+
+        const process = Scheduler.withOrigin(origin, () =>
+          Scheduler.spawn(() => {
+            Scheduler.link(state.process, held);
+            seen.push(state.process.isPaused);
+
+            return Scheduler.pause(identity);
+          }, []),
+        );
+
+        Scheduler.holdResidents([held]);
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, [false]);
+        assert.strictEqual(process.status, "waiting");
+        assertPaused(process);
+      });
+
+      it("waits for the switch-out when it's called inside the loop", () => {
+        const seen = [];
+        const process = spawnLinkedTo(held);
+
+        const caller = spawnLinkedTo(held, () => {
+          Scheduler.holdResidents([held]);
+          seen.push(process.isPaused, state.process.isPaused);
+
+          return Scheduler.pause(identity);
+        });
+
+        // The caller wasn't linked yet when it ran.
+        assert.deepStrictEqual(seen, [false, false]);
+        assertPaused(held, process);
+
+        Scheduler.run();
+        assertPaused(caller);
+      });
+
+      it("keeps a queued process of the same run from running", () => {
+        const process = spawnLinkedTo(held);
+
+        Scheduler.spawn((stack) => {
+          Scheduler.send(process.pid, message);
+          Scheduler.holdResidents([held]);
+          return stack.pop();
+        }, []);
+
+        Scheduler.run();
+        assert.strictEqual(process.status, "runnable");
+        assertPaused(process);
+      });
+
+      for (const [maker, link] of [
+        ["the resident", (process) => Scheduler.link(going, process)],
+        ["the process", (process) => Scheduler.link(process, going)],
+      ]) {
+        it(`counts for a link to a process that was linked to a held resident's process meanwhile, made by ${maker}`, async () => {
+          const process = spawnLinkedTo(held);
+          const parent = spawnForPage();
+
+          // Reaches the process, but isn't reached from it.
+          const supervisor = spawnForPage();
+          supervisor.trapExit = true;
+          supervisor.parent = parent.pid;
+          Scheduler.link(supervisor, process);
+
+          Scheduler.holdResidents([held]);
+          Scheduler.link(parent, supervisor);
+          await nextMacrotask();
+          assertPaused(process);
+
+          link(parent);
+          await nextMacrotask();
+          assertGoing(process);
+        });
+      }
+
+      it("counts for a going resident made after the hold", () => {
+        const before = spawnLinkedTo(going);
+        Scheduler.link(held, before);
+        Scheduler.holdResidents([held]);
+        assertGoing(before);
+
+        const newResident = Scheduler.createResident(sinon.spy());
+        const after = spawnLinkedTo(newResident);
+        Scheduler.link(held, after);
+        Scheduler.run();
+        assertGoing(after);
+      });
+    });
+
+    describe("the end of a held resident", () => {
+      it("ends the paused processes that don't trap exits", () => {
+        const process = spawnLinkedTo(held);
+        Scheduler.holdResidents([held]);
+
+        Scheduler.stopResident(held, reason);
+
+        assert.strictEqual(held.exitReason, reason);
+        assert.strictEqual(process.exitReason, reason);
+      });
+
+      it("lets a child that traps exits stop its own children", async () => {
+        const worker = spawnForPage();
+
+        // Like a supervisor: ends with the reason of its parent's exit.
+        const supervisor = spawnLinkedTo(held, (stack) => {
+          stack.push(() => {
+            throw new HologramBoxedError(reason, Type.atom("exit"));
+          });
+
+          return receiver(() => true);
+        });
+
+        supervisor.trapExit = true;
+        supervisor.parent = held.pid;
+        Scheduler.link(supervisor, worker);
+
+        Scheduler.holdResidents([held]);
+        assertPaused(supervisor, worker);
+
+        Scheduler.stopResident(held, reason);
+        assert.isNull(supervisor.exitReason);
+        await nextMacrotask();
+
+        assert.strictEqual(supervisor.exitReason, reason);
+        assert.strictEqual(worker.exitReason, reason);
+      });
+    });
+
+    describe("the walk", () => {
+      const BIG = 130;
+
+      let clock, lag, realNow, walkTime, walks;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        });
+
+        // Time that passes without a timeout.
+        lag = 0;
+        realNow = performance.now;
+        performance.now = () => realNow.call(performance) + lag;
+      });
+
+      afterEach(() => {
+        Scheduler.reset();
+        performance.now = realNow;
+        clock.restore();
+      });
+
+      // Links as many processes to the held resident as a walk needs for a rest after it, holds the resident,
+      // and has each walk take the time, in milliseconds.
+      function holdBig(time, count = BIG) {
+        const linked = Array.from({length: count}, () =>
+          spawnLinkedTo(held, pauser),
+        );
+
+        walkTime = time;
+        const {links} = held;
+        const values = links.values.bind(links);
+
+        walks = sinon.stub(links, "values").callsFake(() => {
+          lag += walkTime;
+          return values();
+        });
+
+        Scheduler.holdResidents([held]);
+        assertWalks(1);
+
+        return linked;
+      }
+
+      function assertWalks(count) {
+        assert.strictEqual(walks.callCount, count);
+      }
+
+      it("is followed by a rest of 10 times as long when it's a big one", () => {
+        const process = spawnForPage();
+        holdBig(3);
+
+        Scheduler.link(held, process);
+        Scheduler.run();
+        clock.tick(29);
+        Scheduler.run();
+        assertGoing(process);
+        assertWalks(1);
+
+        // No loop runs.
+        clock.tick(1);
+        assertPaused(process);
+        assertWalks(2);
+        assert.strictEqual(clock.countTimers(), 0);
+      });
+
+      it("is followed by a rest of at most 100 ms", () => {
+        const process = spawnForPage();
+        holdBig(50);
+
+        Scheduler.link(held, process);
+        Scheduler.run();
+        clock.tick(99);
+        assertGoing(process);
+
+        clock.tick(1);
+        assertPaused(process);
+      });
+
+      it("is followed by no rest when it's a small one", () => {
+        const process = spawnForPage();
+        holdBig(50, 10);
+
+        Scheduler.link(held, process);
+        Scheduler.run();
+        assertPaused(process);
+        assertWalks(2);
+
+        Scheduler.unlink(held, process);
+        Scheduler.run();
+        assertGoing(process);
+        assertWalks(3);
+        assert.strictEqual(clock.countTimers(), 0);
+      });
+
+      it("is a big one too when there are many held residents without a link", () => {
+        const process = spawnForPage();
+        holdBig(3, 1);
+
+        const residents = Array.from({length: 2 * BIG}, () =>
+          Scheduler.createResident(sinon.spy()),
+        );
+
+        Scheduler.holdResidents([held, ...residents]);
+        Scheduler.link(held, process);
+        Scheduler.run();
+        assertGoing(process);
+
+        clock.tick(30);
+        assertPaused(process);
+      });
+
+      it("covers all the changes made in the rest at once", () => {
+        const [linked] = holdBig(3);
+
+        const processes = [1, 2, 3].map(() => {
+          const process = spawnForPage();
+          Scheduler.link(held, process);
+          Scheduler.run();
+
+          return process;
+        });
+
+        Scheduler.unlink(held, linked);
+        Scheduler.unlink(held, processes[0]);
+        Scheduler.run();
+        assertPaused(linked);
+        assertWalks(1);
+        assert.strictEqual(clock.countTimers(), 1);
+
+        clock.tick(30);
+        assertGoing(linked, processes[0]);
+        assertPaused(processes[1], processes[2]);
+        assertWalks(2);
+
+        clock.tick(1_000);
+        assertWalks(2);
+      });
+
+      it("has a process go on with its messages when the rest ends with no loop running", async () => {
+        const process = spawnLinkedTo(held);
+        holdBig(3);
+        Scheduler.send(process.pid, message);
+
+        // The scheduled run() comes before what follows an await.
+        Scheduler.unlink(held, process);
+        await null;
+        assert.strictEqual(process.status, "runnable");
+
+        clock.tick(30);
+        await null;
+        assert.strictEqual(process.status, "done");
+      });
+
+      it("starts in the loop when the rest ends before its timeout came", () => {
+        const process = spawnForPage();
+        holdBig(3);
+        Scheduler.link(held, process);
+        Scheduler.run();
+        assert.strictEqual(clock.countTimers(), 1);
+
+        lag += 30;
+        Scheduler.run();
+        assertPaused(process);
+        assertWalks(2);
+        assert.strictEqual(clock.countTimers(), 0);
+      });
+
+      it("starts in the timeout when that comes a little early", () => {
+        const process = spawnForPage();
+        holdBig(3);
+        Scheduler.link(held, process);
+        Scheduler.run();
+
+        lag -= 1;
+        clock.tick(30);
+        assertPaused(process);
+        assertWalks(2);
+      });
+
+      it("doesn't wait for the rest in holdResidents()", () => {
+        const process1 = spawnForPage();
+        const process2 = spawnLinkedTo(going);
+        holdBig(3);
+        Scheduler.link(held, process1);
+        Scheduler.run();
+
+        Scheduler.holdResidents([held, going]);
+        assertPaused(process1, going, process2);
+        assertWalks(2);
+        assert.strictEqual(clock.countTimers(), 0);
+      });
+
+      it("doesn't wait for the rest when holdResidents() is called in the loop", () => {
+        const process = spawnLinkedTo(going);
+        holdBig(3);
+
+        Scheduler.spawn((stack) => {
+          Scheduler.holdResidents([held, going]);
+          return stack.pop();
+        }, []);
+
+        Scheduler.run();
+        assertPaused(going, process);
+        assertWalks(2);
+      });
+
+      it("isn't made when the residents are the same", () => {
+        const process = spawnForPage();
+        holdBig(3);
+
+        Scheduler.holdResidents([held]);
+        assertWalks(1);
+
+        // Also in a rest with something to do after it.
+        Scheduler.link(held, process);
+        Scheduler.run();
+        Scheduler.holdResidents([held]);
+        assertWalks(1);
+
+        clock.tick(30);
+        assertPaused(process);
+      });
+
+      it("isn't made while nothing is held", () => {
+        const process = spawnLinkedTo(held);
+
+        const spies = [held, process].map(({links}) =>
+          sinon.spy(links, "values"),
+        );
+
+        // So that no run is scheduled already.
+        Scheduler.run();
+
+        const queueMicrotaskSpy = sinon.spy(globalThis, "queueMicrotask");
+
+        try {
+          Scheduler.link(process, going);
+          Scheduler.setTrapExit(process, true);
+          Scheduler.unlink(process, going);
+          sinon.assert.notCalled(queueMicrotaskSpy);
+        } finally {
+          queueMicrotaskSpy.restore();
+        }
+
+        Scheduler.run();
+        spies.forEach((spy) => sinon.assert.notCalled(spy));
+        assert.strictEqual(clock.countTimers(), 0);
+      });
+
+      it("isn't made for a process that works for no page", () => {
+        holdBig(3, 1);
+        const process = Scheduler.spawn(pauser, []);
+
+        Scheduler.link(held, process);
+        Scheduler.setTrapExit(process, true);
+        Scheduler.unlink(held, process);
+        Scheduler.run();
+
+        assertWalks(1);
+      });
+
+      it("doesn't go over the links of a supervisor of the whole app or of a going resident", () => {
+        const supervisor = spawnForPage(pauser);
+        supervisor.trapExit = true;
+        supervisor.parent = going.pid;
+        Scheduler.link(going, supervisor);
+
+        const process = spawnLinkedTo(supervisor);
+        Scheduler.link(held, process);
+
+        const spies = [going, supervisor].map(({links}) =>
+          sinon.spy(links, "values"),
+        );
+
+        Scheduler.holdResidents([held]);
+
+        assertPaused(held);
+        assertGoing(supervisor, process);
+        spies.forEach((spy) => sinon.assert.notCalled(spy));
+      });
+
+      describe("has no timeout left", () => {
+        let process;
+
+        beforeEach(() => {
+          process = spawnForPage();
+          holdBig(3);
+          Scheduler.link(held, process);
+          Scheduler.run();
+          assert.strictEqual(clock.countTimers(), 1);
+        });
+
+        it("after reset()", () => {
+          Scheduler.reset();
+          assert.strictEqual(clock.countTimers(), 0);
+
+          // No rest is left either.
+          const resident = Scheduler.createResident(sinon.spy());
+          const other = spawnForPage();
+          Scheduler.holdResidents([resident]);
+          Scheduler.link(resident, other);
+          Scheduler.run();
+          assertPaused(other);
+        });
+
+        it("when nothing is held any more", () => {
+          Scheduler.holdResidents([]);
+          assert.strictEqual(clock.countTimers(), 0);
+          assertGoing(held, process);
+        });
+
+        it("when the last held resident has ended", () => {
+          const other = spawnLinkedTo(held);
+          Scheduler.holdResidents([held, going]);
+          Scheduler.holdResidents([held]);
+          assertPaused(other);
+          Scheduler.setTrapExit(other, true);
+          Scheduler.run();
+          assert.strictEqual(clock.countTimers(), 1);
+
+          Scheduler.stopResident(held, reason);
+          Scheduler.run();
+          assert.strictEqual(clock.countTimers(), 0);
+          assertGoing(other);
+        });
+
+        it("when the last held resident has ended, which had no link", async () => {
+          const unlinked = Scheduler.createResident(sinon.spy());
+          const other = spawnLinkedTo(held);
+          Scheduler.holdResidents([held, unlinked]);
+          Scheduler.setTrapExit(other, true);
+          Scheduler.stopResident(held, reason);
+          Scheduler.run();
+          assert.strictEqual(clock.countTimers(), 1);
+          assertPaused(other);
+
+          Scheduler.stopResident(unlinked, reason);
+          await null;
+          assert.strictEqual(clock.countTimers(), 0);
+          assertGoing(other);
+        });
+      });
+    });
+
+    it("pauses the same processes as a simple model after random changes", () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      // Each look at the clock takes 1 ms, so a big walk has a rest after it.
+      const realNow = performance.now;
+      let lag = 0;
+      performance.now = () => realNow.call(performance) + lag++;
+
+      let seed = 1;
+
+      const random = (count) => {
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+        return Math.floor(seed / 65_536) % count;
+      };
+
+      const pick = (list) => list[random(list.length)];
+      const isAlive = (process) => process.exitReason === null;
+
+      let bigResident, heldNow, processes, residents;
+      const counts = {paused: 0, going: 0, turns: 0, late: 0};
+
+      const spawnRandom = () => {
+        const process = Scheduler.withOrigin(origin, () =>
+          Scheduler.spawn(
+            receiver(() => true),
+            [],
+          ),
+        );
+
+        process.trapExit = random(3) === 0;
+        process.parent = pick([...residents, ...processes]).pid;
+        processes.push(process);
+
+        return process;
+      };
+
+      // Changes something, but doesn't end the process that runs.
+      const change = () => {
+        const current = Scheduler.current();
+        const all = [...residents, ...processes].filter(isAlive);
+
+        if (all.length === 0) {
+          return;
+        }
+
+        const process1 = pick(all);
+        const process2 = pick(all);
+        const kind = random(20);
+
+        if (kind < 8) {
+          Scheduler.link(process1, process2);
+        } else if (kind < 12) {
+          // The links it has are what there is to take away.
+          const links = [...(process1.links?.values() ?? [])];
+
+          if (links.length > 0) {
+            Scheduler.unlink(process1, Scheduler.lookup(pick(links).pid));
+          }
+        } else if (kind < 14) {
+          Scheduler.setTrapExit(process1, !process1.trapExit);
+        } else if (kind === 14) {
+          Scheduler.send(process1.pid, message);
+        } else if (kind === 15) {
+          // Its exit signals can't be allowed to get to the process that runs.
+          if (current.links === null || current.links.size === 0) {
+            if (process1 !== current) {
+              Scheduler.exitSignal(
+                ERTS.INIT_PID,
+                process1,
+                Type.atom("kill"),
+                "exit",
+              );
+            }
+          }
+        } else if (kind === 16) {
+          heldNow = residents.filter(() => random(2) === 0);
+
+          Scheduler.holdResidents(
+            bigResident === null || heldNow.length === 0
+              ? heldNow
+              : [...heldNow, bigResident],
+          );
+        } else {
+          Scheduler.link(process1, spawnRandom());
+        }
+      };
+
+      // The processes that the end of one of the residents would take down, and the residents.
+      const takenDown = (from) => {
+        const taken = new Set(from.filter(isAlive));
+
+        for (const process of taken) {
+          for (const {pid} of process.links?.values() ?? []) {
+            const other = Scheduler.lookup(pid);
+
+            const isTaken = other.trapExit
+              ? Interpreter.isStrictlyEqual(other.parent, process.pid)
+              : true;
+
+            if (isTaken && !residents.includes(other)) {
+              taken.add(other);
+            }
+          }
+        }
+
+        return taken;
+      };
+
+      const countWrong = () => {
+        const byHeld = takenDown(heldNow);
+
+        const byGoing = takenDown(
+          residents.filter((resident) => !heldNow.includes(resident)),
+        );
+
+        let wrong = 0;
+
+        for (const process of [...residents, ...processes]) {
+          const expected = byHeld.has(process) && !byGoing.has(process);
+          wrong += process.isPaused === expected ? 0 : 1;
+          counts[expected ? "paused" : "going"]++;
+        }
+
+        return wrong;
+      };
+
+      // Runs until nothing is left to do, also after a rest.
+      const settle = () => {
+        do {
+          clock.tick(200);
+          Scheduler.run();
+        } while (clock.countTimers() > 0);
+      };
+
+      try {
+        for (let round = 0; round < 60; round++) {
+          const isBig = round % 2 === 1;
+          Scheduler.reset();
+          processes = [];
+
+          // The dropped messages of the residents aren't what is tested.
+          residents = [1, 2, 3, 4].map(() =>
+            Scheduler.createResident(() => {}),
+          );
+
+          heldNow = [];
+          bigResident = isBig ? Scheduler.createResident(() => {}) : null;
+
+          for (let i = 0; isBig && i < 130; i++) {
+            spawnLinkedTo(bigResident, pauser);
+          }
+
+          for (let step = 0; step < 30; step++) {
+            const resident = pick(residents);
+
+            if (
+              random(3) === 0 &&
+              resident.status === "idle" &&
+              !resident.isPaused
+            ) {
+              counts.turns++;
+
+              runTurn(resident, () => {
+                for (let i = random(4); i >= 0; i--) {
+                  change();
+                  assert.isFalse(resident.isPaused);
+                }
+
+                return null;
+              });
+            } else {
+              change();
+            }
+
+            Scheduler.run();
+
+            // Without a big walk nothing is late.
+            if (isBig) {
+              counts.late += clock.countTimers();
+
+              if (random(3) > 0) {
+                continue;
+              }
+
+              settle();
+            }
+
+            assert.strictEqual(countWrong(), 0);
+          }
+        }
+      } finally {
+        Scheduler.reset();
+        performance.now = realNow;
+        clock.restore();
+      }
+
+      assert.isAbove(counts.paused, 500);
+      assert.isAbove(counts.going, 500);
+      assert.isAbove(counts.turns, 100);
+      assert.isAbove(counts.late, 100);
+    });
+
+    it("is undone by reset()", async () => {
+      const process = spawnLinkedTo(held);
+      Scheduler.holdResidents([held]);
+      Scheduler.unlink(held, process);
+
+      Scheduler.reset();
+      assertGoing(held, process);
+
+      const newResident = Scheduler.createResident(sinon.spy());
+      const newProcess = spawnLinkedTo(newResident);
+      await nextMacrotask();
+
+      assertGoing(held, process, newResident, newProcess);
+    });
+  });
+
+  describe("isLinkedToAny()", () => {
+    it("tells whether holding the residents would pause the process", () => {
+      const origin = {epoch: 1, actorKeyChanges: 0};
+      const resident1 = Scheduler.createResident(sinon.spy());
+      const resident2 = Scheduler.createResident(sinon.spy());
+
+      const [linked, behindLinked, supervisor] = Scheduler.withOrigin(
+        origin,
+        () => [1, 2, 3].map(() => Scheduler.spawn(pauser, [])),
+      );
+
+      Scheduler.link(resident1, linked);
+      Scheduler.link(linked, behindLinked);
+      supervisor.trapExit = true;
+      Scheduler.link(supervisor, linked);
+
+      assert.isTrue(Scheduler.isLinkedToAny(linked, [resident2, resident1]));
+      assert.isTrue(Scheduler.isLinkedToAny(behindLinked, [resident1]));
+      assert.isFalse(Scheduler.isLinkedToAny(supervisor, [resident1]));
+      assert.isFalse(Scheduler.isLinkedToAny(linked, [resident2]));
+      assert.isFalse(Scheduler.isLinkedToAny(linked, []));
     });
   });
 
