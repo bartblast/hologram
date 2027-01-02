@@ -9,7 +9,9 @@ defmodule Hologram.Test.Differential do
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
   alias Hologram.Test.MissingModuleHandler
@@ -19,11 +21,14 @@ defmodule Hologram.Test.Differential do
 
   @default_seed 2284
 
-  # A BEAM call running longer, or growing its heap past this many words, is dropped.
-  @beam_timeout 1_000
+  # The milliseconds a BEAM call may take, by what the run does at a limit. A run that drops calls
+  # waits the whole time for each generated call that never ends, and there can be many of them. A
+  # run that flunks waits it out at most once, so its calls can outlast a stall of the machine or of a
+  # process they wait for, like the :user process that the whole test run prints through.
+  @beam_timeouts %{drop: 1_000, flunk: 20_000}
 
-  # This low because a dropped call costs time in proportion to it, and generated args like a huge
-  # repeat count make many of them.
+  # The words a BEAM call may grow its heap to. This low because a dropped call costs time in
+  # proportion to it, and generated args like a huge repeat count make many of them.
   @beam_max_heap_words 1_000_000
 
   @max_reported_differences 10
@@ -153,17 +158,19 @@ defmodule Hologram.Test.Differential do
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
 
-  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports left out because they can't
-  # compile.
+  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports of the other modules left out
+  # because they can't compile.
   @type prepared_other_modules :: %{
           body_atoms: [String.t()],
           imports: [mfa],
           js: [String.t()],
+          main: BeamFile.t() | nil,
           names: MapSet.t(),
-          pausable: :all | [mfa] | nil,
-          pausable_mfas: MapSet.t(mfa),
+          pausable: BytecodeRunner.pausable(),
+          pausable_mfas: MapSet.t(PausableFunctions.pausable()),
           ported: [mfa],
           removed_exports: [mfa],
+          skip: MapSet.t({atom, arity}),
           struct_fields_js: String.t()
         }
 
@@ -426,9 +433,9 @@ defmodule Hologram.Test.Differential do
   BEAM binary with debug info.
 
   Leaves out macros, which run at compile time. Skips the functions `compilable/2` skips and those
-  the generator can't build args for, and drops the calls that run longer than 1 s or grow their heap
-  past 1 M words on the BEAM. What the calls print to stderr on the BEAM, like deprecation warnings,
-  is left out of the output.
+  the generator can't build args for. A call that runs too long, grows its heap past 1 M words or is
+  killed on the BEAM is dropped or flunks the run, as `:on_beam_limit` says. What the calls print to
+  stderr on the BEAM, like deprecation warnings, is left out of the output.
 
   A function outside `:known` with no passing call that returned a value is skipped too, when no
   call passed at all or when some were left out because they reached a function the client lacks,
@@ -455,20 +462,26 @@ defmodule Hologram.Test.Differential do
       `assert_module_runs_like_beam/3` and ignored here. Listing a function doesn't keep it from
       running: one that compiles still runs on the BEAM, and one that can't compile yet will once it
       does. Leave a function with side effects out with `:only` instead
+    * `:on_beam_limit` - what to do with a call that goes over a limit on the BEAM: `:drop` leaves it
+      out and lists it in `limited_calls`, with a time limit of 1 s, and `:flunk` flunks right away,
+      naming the call and the limit, with a time limit of 20 s. The heap limit is the same for both
+      (default: `:flunk` with `calls: 0`, where the run has only the calls its test chose, else
+      `:drop`)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
       and put before its JS, apart from the functions `compilable/2` skips (default: none). Their C
       functions stay hand-written, and a call that reaches another skipped one counts as missing
     * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
       run's `:families`, in place of `:other_modules`, for several runs with the same modules. The
-      ported functions it was given count as given in `:ported`. Raises together with
-      `:other_modules`, `:pausable`, `:ported` or `:stacktraces?` (default: none)
+      ported and pausable functions it was given count as given in `:ported` and `:pausable`. Raises
+      together with `:other_modules`, `:pausable`, `:ported` or `:stacktraces?`, and when they were
+      prepared for another main module (default: none)
     * `:ported` - `{module, function, arity}` functions of the module and the other modules to leave
       out of their compiled JS, so the runtime's hand ports of them run, as in a build. The module's
       own ones get calls and are compared like the compiled ones. With `:prepared_other_modules`,
       give them to `prepare_other_modules/2` instead (default: none)
     * `:pausable` - the functions to compile as pausable, as in
-      `Hologram.Test.BytecodeRunner.run_js/4` (default: none)
+      `Hologram.Test.BytecodeRunner.run_js/4` (default: `:listed`)
     * `:stacktraces?` - whether to compile client stacktraces in, as in
       `Hologram.Test.BytecodeRunner.run_js/4` (default: `true`)
   """
@@ -490,21 +503,24 @@ defmodule Hologram.Test.Differential do
       |> Keyword.validate!(
         calls: @default_calls,
         seed: @default_seed,
-        families: BytecodeRunner.families(),
+        families: Bytecode.families(),
         only: nil,
         args: %{},
         known: %{},
         skipped: [],
+        on_beam_limit: if(opts[:calls] == 0, do: :flunk, else: :drop),
         setup_js: "",
         other_modules: [],
         ported: [],
         prepared_other_modules: nil,
         # Taken out by the callers, and here only so that the error for an unknown option lists
         # them.
-        pausable: nil,
+        pausable: :listed,
         stacktraces?: true
       )
       |> Keyword.update!(:other_modules, &Enum.map(&1, fn other -> object_code!(other) end))
+
+    validate_on_beam_limit!(opts[:on_beam_limit])
 
     binary = object_code!(module_or_binary)
     module = BytecodeRunner.load_beam(binary)
@@ -543,7 +559,7 @@ defmodule Hologram.Test.Differential do
       |> Map.merge(unsupported)
 
     {{beam_calls, beam_results, limited_calls}, _output} =
-      with_io(:stderr, fn -> run_beam_limited(module, calls) end)
+      with_io(:stderr, fn -> run_beam_limited(module, calls, opts[:on_beam_limit]) end)
 
     # A kept function can still reach a removed export dynamically, which the BEAM runs and the
     # client lacks.
@@ -609,6 +625,26 @@ defmodule Hologram.Test.Differential do
   end
 
   @doc """
+  Returns the message a module run with `on_beam_limit: :flunk` flunks with when the call goes over
+  the time limit (`:timeout`) or is killed (`:killed`) on the BEAM.
+  """
+  @spec beam_limit_message(module, {atom, [term]}, :timeout | :killed) :: String.t()
+  def beam_limit_message(module, call, reason) do
+    limit =
+      case reason do
+        :timeout ->
+          "took longer than #{@beam_timeouts.flunk} ms"
+
+        # Both kills give the same exit reason.
+        :killed ->
+          "was killed, by growing its heap past #{@beam_max_heap_words} words or by a :kill signal"
+      end
+
+    "#{inspect(module)}: a call went over a limit on the BEAM, where it #{limit}:" <>
+      "\n\n  #{format_call(call)}"
+  end
+
+  @doc """
   Runs the module with `run_module/3` and flunks, printing the mode and the seed, when a call
   gives different results (showing the first 10), when a `:known` function gave no difference, when
   a function missing from `:skipped` is skipped or a listed one isn't (C functions are always
@@ -634,7 +670,7 @@ defmodule Hologram.Test.Differential do
   @spec assert_module_runs_like_beam_in_modes(
           module | binary,
           Path.t(),
-          [[pausable: nil | :all | :listed | [mfa], stacktraces?: boolean]],
+          [[pausable: BytecodeRunner.pausable(), stacktraces?: boolean]],
           keyword
         ) :: [run]
   def assert_module_runs_like_beam_in_modes(module_or_binary, tmp_dir, modes, opts \\ []) do
@@ -660,7 +696,12 @@ defmodule Hologram.Test.Differential do
 
   defp check_run(run, mode, opts) do
     only = only_filter(Keyword.get(opts, :only))
-    pausable = if mode[:pausable] == nil, do: "", else: " as pausable code"
+
+    pausable =
+      mode
+      |> Keyword.get(:pausable, :listed)
+      |> BytecodeRunner.pausable_label()
+
     stacktraces = if mode[:stacktraces?] == false, do: " without stacktraces", else: ""
 
     header =
@@ -707,27 +748,41 @@ defmodule Hologram.Test.Differential do
   @doc """
   Loads the modules, or BEAM binaries with debug info, on the BEAM and compiles them, apart from the
   functions `compilable/2` skips, for the `:prepared_other_modules` option of several `run_module/3`
-  runs. The result holds no BEAM files, so it's cheap to pass through the test context.
+  runs of one module. The result holds no BEAM file but the one of that module, so it's cheap to pass
+  through the test context.
 
   Call it in `setup_all`, which has no timeout: a test that prepares the modules itself can run past
   ExUnit's timeout on a slow machine.
 
   ## Options
 
+    * `:main` - the module the runs run, or its BEAM binary. Required, since which functions can pause
+      depends on it too
     * `:families` - the instruction families to compile with, the same as the runs' (default: the
       real ones)
     * `:ported` - the ported functions of the runs, as in the `:ported` option of `run_module/3`, the
-      ones of the modules they run included (default: none)
+      ones of the module they run included (default: none)
   """
   @spec prepare_other_modules([module | binary], keyword) :: prepared_other_modules
-  def prepare_other_modules(modules, opts \\ []) do
-    opts = Keyword.validate!(opts, families: BytecodeRunner.families(), ported: [])
+  def prepare_other_modules(modules, opts) do
+    opts = Keyword.validate!(opts, [:main, families: Bytecode.families(), ported: []])
+    families = opts[:families]
+    ported = opts[:ported]
+
+    # A run's main module is what's kept of it, as in prepare_run/2.
+    {main, _skipped} =
+      opts
+      |> Keyword.fetch!(:main)
+      |> object_code!()
+      |> BeamFile.read()
+      |> compilable(families, ported)
+
     binaries = Enum.map(modules, &object_code!/1)
     Enum.each(binaries, &BytecodeRunner.load_beam/1)
-    {beam_files, removed_exports} = compilable_others(binaries, opts[:families], opts[:ported])
+    {beam_files, removed_exports} = compilable_others(binaries, families, ported)
 
     beam_files
-    |> BytecodeRunner.prepare_other_modules(families: opts[:families], ported: opts[:ported])
+    |> BytecodeRunner.prepare_other_modules(families: families, main: main, ported: ported)
     |> Map.put(:removed_exports, removed_exports)
   end
 
@@ -902,6 +957,13 @@ defmodule Hologram.Test.Differential do
     end
   end
 
+  defp validate_on_beam_limit!(on_beam_limit) when is_map_key(@beam_timeouts, on_beam_limit),
+    do: :ok
+
+  defp validate_on_beam_limit!(on_beam_limit) do
+    raise ArgumentError, ":on_beam_limit must be :drop or :flunk, got: #{inspect(on_beam_limit)}"
+  end
+
   # Checked against all the exports, so a mistyped entry raises rather than quietly running less.
   # module_info/0,1 never run, so naming one raises too.
   defp validate_only!(nil, _beam_file), do: :ok
@@ -952,9 +1014,19 @@ defmodule Hologram.Test.Differential do
   end
 
   # The returned message when compiling the functions raises UnsupportedError, else nil. A local call
-  # to an absent function goes through the module global, so a function compiles alone.
-  defp compile_error(beam_file, functions, families) do
-    Bytecode.compile(%{beam_file | functions: functions}, families)
+  # to an absent function goes through the module global, so a function compiles alone. Every function
+  # of the module counts as pausable, since an instruction that can pause compiles only in those,
+  # except the table lookups, which can't be.
+  defp compile_error(%BeamFile{module: module} = beam_file, functions, families) do
+    lookups = UnicodeTables.lookups(beam_file)
+
+    pausable_mfas =
+      for %{name: name, arity: arity} <- beam_file.functions,
+          not MapSet.member?(lookups, {name, arity}),
+          into: MapSet.new(),
+          do: {module, name, arity}
+
+    Bytecode.compile(%{beam_file | functions: functions}, families, pausable_mfas: pausable_mfas)
     nil
   rescue
     error in UnsupportedError -> {:cant_compile, Exception.message(error)}
@@ -1026,10 +1098,10 @@ defmodule Hologram.Test.Differential do
   end
 
   # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
-  # finished, their results and the dropped calls.
-  defp run_beam_limited(module, calls) do
+  # finished, their results and the dropped calls, or flunks at the first call past a limit.
+  defp run_beam_limited(module, calls, on_beam_limit) do
     call_opts = [
-      timeout: @beam_timeout,
+      timeout: @beam_timeouts[on_beam_limit],
       max_heap_words: @beam_max_heap_words,
       missing_modules: MissingModuleHandler.new_table()
     ]
@@ -1037,8 +1109,14 @@ defmodule Hologram.Test.Differential do
     {finished, limited} =
       Enum.reduce(calls, {[], []}, fn call, {finished, limited} ->
         case BytecodeRunner.run_beam_call(module, call, call_opts) do
-          {:ok, result} -> {[{call, result} | finished], limited}
-          :beam_limit -> {finished, [call | limited]}
+          {:ok, result} ->
+            {[{call, result} | finished], limited}
+
+          {:beam_limit, _reason} when on_beam_limit == :drop ->
+            {finished, [call | limited]}
+
+          {:beam_limit, reason} ->
+            flunk(beam_limit_message(module, call, reason))
         end
       end)
 
@@ -1057,11 +1135,13 @@ defmodule Hologram.Test.Differential do
   defp format_differences(differences) do
     differences
     |> Enum.take(@max_reported_differences)
-    |> Enum.map_join(fn {{name, args}, beam, js} ->
-      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect_arg/1)})" <>
+    |> Enum.map_join(fn {call, beam, js} ->
+      "\n\n  #{format_call(call)}" <>
         "\n    BEAM: #{inspect_term(beam)}\n    JS:   #{inspect_term(js)}"
     end)
   end
+
+  defp format_call({name, args}), do: "#{name}(#{Enum.map_join(args, ", ", &inspect_arg/1)})"
 
   # In full, so the call can be pasted into :args.
   defp inspect_arg(arg), do: inspect_term(arg, limit: :infinity, printable_limit: :infinity)

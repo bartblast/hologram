@@ -32,7 +32,6 @@ describe("ComponentProcesses", () => {
     PendingActions.lists.clear();
     ComponentProcesses.reset();
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
   });
 
   afterEach(() => {
@@ -40,7 +39,6 @@ describe("ComponentProcesses", () => {
     PendingActions.lists.clear();
     ComponentProcesses.reset();
     Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   it("reset()", () => {
@@ -110,13 +108,8 @@ describe("ComponentProcesses", () => {
     });
 
     it("does nothing when the component has no process, also with no scheduler", () => {
-      ERTS.scheduler = null;
-
       ComponentProcesses.retire(1, cid1);
-
-      ERTS.scheduler = Scheduler;
       ComponentProcesses.take(1, cid1, module1);
-      ERTS.scheduler = null;
 
       ComponentProcesses.retire(1, cid2);
     });
@@ -164,8 +157,6 @@ describe("ComponentProcesses", () => {
     });
 
     it("does nothing when there are no processes, also with no scheduler", () => {
-      ERTS.scheduler = null;
-
       ComponentProcesses.retireAll();
     });
   });

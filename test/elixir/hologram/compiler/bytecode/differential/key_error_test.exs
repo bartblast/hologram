@@ -7,7 +7,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.KeyErrorTest do
   setup_all do
     [
       prepared_other_modules:
-        prepare_other_modules([:elixir_utils, Exception | elixir_modules(KeyError)])
+        prepare_other_modules(
+          [:elixir_utils, Exception | elixir_modules(KeyError)],
+          main: KeyError
+        )
     ]
   end
 
@@ -39,6 +42,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.KeyErrorTest do
     run =
       assert_module_runs_like_beam(KeyError, tmp_dir,
         args: %{{:blame, 2} => Enum.map(exceptions, &[&1, []])},
+        on_beam_limit: :flunk,
         only: [blame: 2],
         prepared_other_modules: prepared_other_modules
       )

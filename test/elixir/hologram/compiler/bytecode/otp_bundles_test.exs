@@ -277,7 +277,6 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
 
     needed_mfas = [
       {:erlang, :spawn, 3},
-      {:hologram_logger, :can_spawn, 0},
       {:hologram_logger, :check_config, 1},
       {:hologram_logger, :format, 2},
       {:hologram_logger, :format_gen_server_terminate, 2},

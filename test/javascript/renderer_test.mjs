@@ -130,7 +130,6 @@ import Debouncer from "../../assets/js/debouncer.mjs";
 import DragEvent from "../../assets/js/events/drag_event.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
 import Erlang_Ets from "../../assets/js/erlang/ets.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import FocusEvent from "../../assets/js/events/focus_event.mjs";
@@ -8829,7 +8828,6 @@ describe("Renderer", () => {
       beforeEach(() => {
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = Scheduler;
 
         originalEpoch = PageEpochs.componentsEpoch;
         PageEpochs.componentsEpoch = epoch;
@@ -8841,7 +8839,6 @@ describe("Renderer", () => {
 
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = null;
       });
 
       it("different module under the same cid ends the process", () => {

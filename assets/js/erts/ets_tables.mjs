@@ -12,9 +12,6 @@ import Type from "../type.mjs";
 // checking the arguments and raising the errors is the ports' (erlang/ets.mjs), which reach this
 // through ERTS.etsTables.
 //
-// The scheduler is reached only as ERTS.scheduler, which is null in a build without pausable
-// execution. There, all code runs as the root process, which then owns every table.
-//
 // The tables elixir_config, with Elixir's global settings, and logger, with the settings of OTP's
 // logger, are there without anything making them. On the BEAM they're made when Elixir and the kernel
 // application start. Here each is made the first time something looks for a table by its name (see
@@ -91,10 +88,9 @@ function changeOwner(table, pid) {
   addToIndex(owned, pid, table);
 }
 
-// The PID object of the running process. Interpreter.scheduler() would throw in a build without
-// pausable execution.
+// The PID object of the running process.
 function currentPid() {
-  return ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
+  return ERTS.scheduler.current().pid;
 }
 
 // Returns the objects elixir:start/2 puts in elixir_config. The one it leaves out is
@@ -270,7 +266,7 @@ function makeLogger() {
 // Makes a startup table with the given objects. This thread's root process owns it, whichever process
 // asked for it, since a table goes away with its owner.
 function makeStartupTable(nameText, writeConcurrency, objects) {
-  const rootPid = ERTS.scheduler?.rootProcess().pid ?? ERTS.INIT_PID;
+  const rootPid = ERTS.scheduler.rootProcess().pid;
 
   const table = addTable(rootPid, {
     hasDecentralizedCounters: false,
@@ -470,12 +466,6 @@ export default class EtsTables {
   static livePid(term) {
     if (!Type.isPid(term)) {
       return null;
-    }
-
-    if (ERTS.scheduler === null) {
-      return Interpreter.isStrictlyEqual(term, ERTS.INIT_PID)
-        ? ERTS.INIT_PID
-        : null;
     }
 
     return ERTS.scheduler.lookup(term)?.pid ?? null;

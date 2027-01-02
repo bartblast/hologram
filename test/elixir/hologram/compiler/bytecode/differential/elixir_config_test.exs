@@ -9,9 +9,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.ElixirConfigTest do
 
   # Its other exports write to the running compiler's config server.
   test ":elixir_config", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam_in_modes(:elixir_config, tmp_dir, [[], [pausable: :listed]],
-      only: [identifier_tokenizer: 0]
-    )
+    assert_module_runs_like_beam(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
   end
 
   # The client writes the settings out by hand, so this fails when a version of Elixir adds one or

@@ -589,7 +589,6 @@ export function defineRuntimeGlobals() {
   CodeLoader.install({
     ERTS,
     HologramBoxedError,
-    HologramInterpreterError,
     Interpreter,
     Type,
   });

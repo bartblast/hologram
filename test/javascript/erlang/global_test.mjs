@@ -207,7 +207,6 @@ describe("Erlang_Global", () => {
 
   beforeEach(() => {
     Scheduler.reset();
-    ERTS.scheduler = Scheduler;
 
     pid1 = spawnWaiting();
     pid2 = spawnWaiting();
@@ -224,7 +223,6 @@ describe("Erlang_Global", () => {
     ERTS.applicationEnv.clear();
 
     Scheduler.reset();
-    ERTS.scheduler = null;
   });
 
   // Tests for a function that takes a name, a PID and a resolver.
@@ -671,18 +669,6 @@ describe("Erlang_Global", () => {
 
       del_lock(lockId, nodes);
       assert.isFalse(isFree());
-    });
-
-    // Client-only: on the BEAM there's always a process.
-    it("takes the lock for the root process when there is no scheduler", () => {
-      const nodes = Type.list([clientNode]);
-      ERTS.scheduler = null;
-
-      assertBoxedTrue(set_lock_on_nodes(lockId, nodes));
-      assert.isFalse(isFree());
-
-      ERTS.globalNames.releaseOwnedBy(ERTS.INIT_PID);
-      assert.isTrue(isFree());
     });
 
     // Client-only: on the BEAM the trace starts at gen_server:mc_send/6.

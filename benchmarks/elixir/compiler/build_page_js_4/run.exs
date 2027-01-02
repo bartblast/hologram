@@ -2,6 +2,7 @@ alias Hologram.Benchmarks.Fixtures.Page1
 alias Hologram.Commons.PLT
 alias Hologram.Compiler
 alias Hologram.Compiler.CallGraph
+alias Hologram.Compiler.PausableFunctions
 alias Hologram.Reflection
 
 Benchee.run(
@@ -15,7 +16,7 @@ Benchee.run(
     call_graph = Compiler.build_bundle_call_graph!(ir_plt, Reflection.list_pages())
 
     mfa_sets = %{
-      pausable_mfas: MapSet.new(),
+      pausable_mfas: PausableFunctions.list(call_graph.erlang_info_plt),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 

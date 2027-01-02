@@ -384,135 +384,6 @@ function defineLambdaFixture(
   );
 }
 
-// The calls of compiled funs whose lambda is pending, for each function that calls funs.
-// tailCall says whether the call hides the caller's frame once the fun counts as called.
-function testPendingLambda(call, {tailCall}) {
-  describe("compiled fun with a pending lambda", () => {
-    const args = [Type.integer(1)];
-
-    const buildFrame = (functionName) => ({
-      module: "my_module",
-      moduleIsAtom: true,
-      function: functionName,
-      arityOrArgs: 1,
-      file: null,
-      line: null,
-      errorInfo: null,
-      hidden: false,
-    });
-
-    const boxedFrame = (functionName) =>
-      Type.tuple([
-        Type.atom("my_module"),
-        Type.atom(functionName),
-        Type.integer(1),
-        Type.list(),
-      ]);
-
-    const raise = (fun, callArgs) => {
-      try {
-        call(fun, callArgs);
-      } catch (error) {
-        return error;
-      }
-
-      assert.fail("nothing was raised");
-    };
-
-    // The caller's frame is kept when the call fails before the fun counts as called.
-    const keptFrames = [boxedFrame("my_fun"), boxedFrame("my_outer_fun")];
-
-    const assertUndef = (fun) => {
-      const error = raise(fun, args);
-      const callerFrames = tailCall ? keptFrames.slice(1) : keptFrames;
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      assert.deepStrictEqual(error.value, Type.atom("undef"));
-
-      assert.deepStrictEqual(
-        Interpreter.boxStacktrace(error),
-        Type.list([
-          Type.tuple([fun, Type.list(args), Type.list()]),
-          ...callerFrames,
-        ]),
-      );
-    };
-
-    beforeEach(() => {
-      CallStack.reset();
-      CallStack.push(buildFrame("my_outer_fun"));
-      CallStack.push(buildFrame("my_fun"));
-    });
-
-    afterEach(() => {
-      CallStack.reset();
-    });
-
-    it("runs the lambda registered since, with the env", () => {
-      const fun = pendingFunFixture("pending_lambda_test_registered");
-      defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
-
-      assert.deepStrictEqual(
-        call(fun, args),
-        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
-      );
-    });
-
-    it("raises badarity for the wrong number of args, whether the code is there or not", () => {
-      defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
-      defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
-
-      for (const module of [
-        "pending_lambda_test_registered",
-        "pending_lambda_test_other_version",
-        "pending_lambda_test_no_module",
-      ]) {
-        const fun = pendingFunFixture(module);
-        const error = raise(fun, []);
-
-        assert.deepStrictEqual(
-          // eslint-disable-next-line hologram/no-term-field-access -- not a term
-          error.value,
-          Type.tuple([Type.atom("badarity"), Type.tuple([fun, Type.list([])])]),
-        );
-
-        assert.deepStrictEqual(
-          Interpreter.boxStacktrace(error),
-          Type.list(keptFrames),
-        );
-      }
-    });
-
-    it("raises badfun when only another version of the module is there", () => {
-      const fun = pendingFunFixture("pending_lambda_test_other_version");
-      defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
-
-      const error = raise(fun, args);
-
-      assert.deepStrictEqual(
-        // eslint-disable-next-line hologram/no-term-field-access -- not a term
-        error.value,
-        Type.tuple([Type.atom("badfun"), fun]),
-      );
-
-      assert.deepStrictEqual(
-        Interpreter.boxStacktrace(error),
-        Type.list(keptFrames),
-      );
-    });
-
-    it("raises undef when the module isn't there", () => {
-      assertUndef(pendingFunFixture("pending_lambda_test_no_module"));
-    });
-
-    it("raises undef when the module's version is there but not the lambda", () => {
-      defineLambdaFixture("pending_lambda_test_other_lambda", 1, 12345);
-
-      assertUndef(pendingFunFixture("pending_lambda_test_other_lambda"));
-    });
-  });
-}
-
 describe("Interpreter", () => {
   const message1 = Type.atom("message_1");
   const message2 = Type.atom("message_2");
@@ -612,22 +483,16 @@ describe("Interpreter", () => {
         Scheduler.waitForMessage(null),
       );
 
-      ERTS.scheduler = Scheduler;
-
-      try {
-        assertBoxedError(
-          () =>
-            Interpreter.applySync(
-              Type.atom("aaa_bbb"),
-              Type.atom("my_fun"),
-              Type.list(),
-            ),
-          "Hologram.MisuseError",
-          buildCantWaitHereErrorMsg("wait for a message"),
-        );
-      } finally {
-        ERTS.scheduler = null;
-      }
+      assertBoxedError(
+        () =>
+          Interpreter.applySync(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.list(),
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait for a message"),
+      );
     });
 
     it("raises ArgumentError for invalid args, as the apply/3 port does", () => {
@@ -796,32 +661,27 @@ describe("Interpreter", () => {
       );
     });
 
-    for (const name of ["callAnonymousFunctionSync", "callFunLast"]) {
-      it(`${name}() raises for a capture of a function that waits`, () => {
-        ERTS.scheduler = Scheduler;
+    it("callAnonymousFunctionSync() raises for a capture of a function that waits", () => {
+      try {
+        Interpreter.definePausableFunction("aaa_bbb", "my_fun", 0, () =>
+          Scheduler.waitForMessage(null),
+        );
 
-        try {
-          Interpreter.definePausableFunction("aaa_bbb", "my_fun", 0, () =>
-            Scheduler.waitForMessage(null),
-          );
+        const capture = Interpreter.buildFunctionCapture(
+          Type.atom("aaa_bbb"),
+          Type.atom("my_fun"),
+          0,
+        );
 
-          const capture = Interpreter.buildFunctionCapture(
-            Type.atom("aaa_bbb"),
-            Type.atom("my_fun"),
-            0,
-          );
-
-          assertBoxedError(
-            () => Interpreter[name](capture, []),
-            "Hologram.MisuseError",
-            buildCantWaitHereErrorMsg("wait for a message"),
-          );
-        } finally {
-          ERTS.scheduler = null;
-          delete globalThis.Erlang_Aaa_Bbb;
-        }
-      });
-    }
+        assertBoxedError(
+          () => Interpreter.callAnonymousFunctionSync(capture, []),
+          "Hologram.MisuseError",
+          buildCantWaitHereErrorMsg("wait for a message"),
+        );
+      } finally {
+        delete globalThis.Erlang_Aaa_Bbb;
+      }
+    });
   });
 
   describe("callAnonymousFunction()", () => {
@@ -865,7 +725,131 @@ describe("Interpreter", () => {
       );
     });
 
-    testPendingLambda(Interpreter.callAnonymousFunction, {tailCall: false});
+    describe("compiled fun with a pending lambda", () => {
+      const args = [Type.integer(1)];
+
+      const buildFrame = (functionName) => ({
+        module: "my_module",
+        moduleIsAtom: true,
+        function: functionName,
+        arityOrArgs: 1,
+        file: null,
+        line: null,
+        errorInfo: null,
+        hidden: false,
+      });
+
+      const boxedFrame = (functionName) =>
+        Type.tuple([
+          Type.atom("my_module"),
+          Type.atom(functionName),
+          Type.integer(1),
+          Type.list(),
+        ]);
+
+      const raise = (fun, callArgs) => {
+        try {
+          Interpreter.callAnonymousFunction(fun, callArgs);
+        } catch (error) {
+          return error;
+        }
+
+        assert.fail("nothing was raised");
+      };
+
+      const callerFrames = [boxedFrame("my_fun"), boxedFrame("my_outer_fun")];
+
+      const assertUndef = (fun) => {
+        const error = raise(fun, args);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(error),
+          Type.list([
+            Type.tuple([fun, Type.list(args), Type.list()]),
+            ...callerFrames,
+          ]),
+        );
+      };
+
+      beforeEach(() => {
+        CallStack.reset();
+        CallStack.push(buildFrame("my_outer_fun"));
+        CallStack.push(buildFrame("my_fun"));
+      });
+
+      afterEach(() => {
+        CallStack.reset();
+      });
+
+      it("runs the lambda registered since, with the env", () => {
+        const fun = pendingFunFixture("pending_lambda_test_registered");
+        defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
+
+        assert.deepStrictEqual(
+          Interpreter.callAnonymousFunction(fun, args),
+          Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+        );
+      });
+
+      it("raises badarity for the wrong number of args, whether the code is there or not", () => {
+        defineLambdaFixture("pending_lambda_test_registered", 0, 12345);
+        defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
+
+        for (const module of [
+          "pending_lambda_test_registered",
+          "pending_lambda_test_other_version",
+          "pending_lambda_test_no_module",
+        ]) {
+          const fun = pendingFunFixture(module);
+          const error = raise(fun, []);
+
+          assert.deepStrictEqual(
+            // eslint-disable-next-line hologram/no-term-field-access -- not a term
+            error.value,
+            Type.tuple([
+              Type.atom("badarity"),
+              Type.tuple([fun, Type.list([])]),
+            ]),
+          );
+
+          assert.deepStrictEqual(
+            Interpreter.boxStacktrace(error),
+            Type.list(callerFrames),
+          );
+        }
+      });
+
+      it("raises badfun when only another version of the module is there", () => {
+        const fun = pendingFunFixture("pending_lambda_test_other_version");
+        defineLambdaFixture("pending_lambda_test_other_version", 0, 54321);
+
+        const error = raise(fun, args);
+
+        assert.deepStrictEqual(
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          error.value,
+          Type.tuple([Type.atom("badfun"), fun]),
+        );
+
+        assert.deepStrictEqual(
+          Interpreter.boxStacktrace(error),
+          Type.list(callerFrames),
+        );
+      });
+
+      it("raises undef when the module isn't there", () => {
+        assertUndef(pendingFunFixture("pending_lambda_test_no_module"));
+      });
+
+      it("raises undef when the module's version is there but not the lambda", () => {
+        defineLambdaFixture("pending_lambda_test_other_lambda", 1, 12345);
+
+        assertUndef(pendingFunFixture("pending_lambda_test_other_lambda"));
+      });
+    });
 
     it("raises UndefinedFunctionError naming the fun when a compiled fun has no code", () => {
       const fun = pendingFunFixture("pending_lambda_test_no_module");
@@ -970,7 +954,6 @@ describe("Interpreter", () => {
       let fun;
 
       beforeEach(() => {
-        ERTS.scheduler = Scheduler;
         globalThis.Elixir_Task = Elixir_Task;
 
         const task = ERTS.registerPromise(Promise.resolve(42));
@@ -1000,7 +983,6 @@ describe("Interpreter", () => {
 
       afterEach(() => {
         ERTS.promiseRegistry.clear();
-        ERTS.scheduler = null;
         delete globalThis.Elixir_Aaa_Bbb;
         delete globalThis.Elixir_Task;
       });
@@ -1121,184 +1103,6 @@ describe("Interpreter", () => {
         buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
       );
     });
-  });
-
-  describe("callFunLast()", () => {
-    const buildFrame = (functionName) => ({
-      module: "my_module",
-      moduleIsAtom: true,
-      function: functionName,
-      arityOrArgs: 1,
-      file: "my_module.erl",
-      line: 7,
-      errorInfo: null,
-      hidden: false,
-    });
-
-    const raise = (fun, args) => {
-      try {
-        Interpreter.callFunLast(fun, args);
-      } catch (error) {
-        return error;
-      }
-
-      assert.fail("nothing was raised");
-    };
-
-    afterEach(() => {
-      CallStack.reset();
-    });
-
-    it("calls the fun", () => {
-      const result = Interpreter.callFunLast(compiledFunFixture(), [
-        Type.integer(1),
-      ]);
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
-      );
-    });
-
-    it("hides the caller's frame while the fun runs", () => {
-      let framesDuringCall;
-
-      const fun = Type.compiledFunction(
-        Type.atom("my_module"),
-        "-my_fun/0-fun-0-",
-        1,
-        0,
-        12345,
-        [],
-        (x) => {
-          framesDuringCall = CallStack.snapshot();
-          return x;
-        },
-      );
-
-      const outerFrame = buildFrame("my_outer_fun");
-      CallStack.push(outerFrame);
-      CallStack.push(buildFrame("my_fun"));
-
-      Interpreter.callFunLast(fun, [Type.integer(1)]);
-
-      assert.deepStrictEqual(framesDuringCall, [outerFrame]);
-    });
-
-    // Stacktraces are off by default in JS tests, so no frame is on the stack.
-    it("raises BadFunctionError for a term that isn't a fun", () => {
-      const term = Type.integer(1);
-
-      assertBoxedError(
-        () => Interpreter.callFunLast(term, [Type.integer(1)]),
-        "BadFunctionError",
-        buildBadFunctionErrorMsg(term),
-      );
-    });
-
-    it("raises BadArityError when the fun gets the wrong number of args", () => {
-      const fun = compiledFunFixture();
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.callFunLast(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    // The BEAM's interpreter keeps the frame the caller returns to as well, and Hologram
-    // follows it.
-    it("keeps the caller's frame and the one it returns to when the call fails", () => {
-      CallStack.push(buildFrame("my_outermost_fun"));
-      CallStack.push(buildFrame("my_outer_fun"));
-      CallStack.push(buildFrame("my_fun"));
-
-      for (const [fun, args] of [
-        [Type.atom("foo"), [Type.integer(1)]],
-        [compiledFunFixture(), []],
-      ]) {
-        const error = raise(fun, args);
-
-        assert.deepStrictEqual(
-          error.stacktrace.map((frame) => frame.function),
-          ["my_fun", "my_outer_fun", "my_outermost_fun"],
-        );
-
-        assert.isFalse(CallStack.peek().hidden);
-      }
-    });
-
-    it("calls a capture of a named function, hiding the caller's frame", () => {
-      globalThis.Hologram.config = {stacktraces: true};
-
-      try {
-        let framesDuringCall;
-
-        Interpreter.defineErlangFunction(
-          "aaa_bbb",
-          "my_captured_fun",
-          1,
-          (x) => {
-            framesDuringCall = CallStack.snapshot();
-            return x;
-          },
-        );
-
-        const fun = Interpreter.buildFunctionCapture(
-          Type.atom("aaa_bbb"),
-          Type.atom("my_captured_fun"),
-          1,
-        );
-
-        CallStack.push(buildFrame("my_outer_fun"));
-        CallStack.push(buildFrame("my_fun"));
-
-        const result = Interpreter.callFunLast(fun, [Type.integer(1)]);
-
-        assert.deepStrictEqual(result, Type.integer(1));
-
-        assert.deepStrictEqual(
-          framesDuringCall.map((frame) => frame.function),
-          ["my_captured_fun", "my_outer_fun"],
-        );
-      } finally {
-        globalThis.Hologram.config = {stacktraces: false};
-        delete globalThis.Erlang_Aaa_Bbb;
-      }
-    });
-
-    it("raises UndefinedFunctionError for a capture of a missing function", () => {
-      const fun = Interpreter.buildFunctionCapture(
-        Type.alias("Xxx"),
-        Type.atom("my_fun"),
-        1,
-      );
-
-      assertBoxedError(
-        () => Interpreter.callFunLast(fun, [Type.integer(1)]),
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(Type.alias("Xxx"), "my_fun", 1, false),
-      );
-    });
-
-    it("raises BadArityError when a capture gets the wrong number of args", () => {
-      const fun = Interpreter.buildFunctionCapture(
-        Type.atom("erlang"),
-        Type.atom("abs"),
-        1,
-      );
-
-      const args = [Type.integer(1), Type.integer(2)];
-
-      assertBoxedError(
-        () => Interpreter.callFunLast(fun, args),
-        "BadArityError",
-        buildBadArityErrorMsg(fun, args),
-      );
-    });
-
-    testPendingLambda(Interpreter.callFunLast, {tailCall: true});
   });
 
   describe("canCallFun()", () => {
@@ -3637,12 +3441,7 @@ describe("Interpreter", () => {
         }),
     };
 
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-    });
-
     afterEach(() => {
-      ERTS.scheduler = null;
       delete globalThis.Elixir_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Bbb;
     });
@@ -4552,7 +4351,6 @@ describe("Interpreter", () => {
       const stack = [];
       let fun;
 
-      ERTS.scheduler = Scheduler;
       globalThis.Hologram.config.stacktraces = true;
 
       try {
@@ -4563,7 +4361,6 @@ describe("Interpreter", () => {
           code,
         );
       } finally {
-        ERTS.scheduler = null;
         globalThis.Hologram.config.stacktraces = false;
       }
 
@@ -4626,15 +4423,6 @@ describe("Interpreter", () => {
 
       const define = (code, arity = 2) =>
         Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", arity, code);
-
-      beforeEach(() => {
-        ERTS.scheduler = Scheduler;
-      });
-
-      afterEach(() => {
-        ERTS.scheduler = null;
-        Scheduler.reset();
-      });
 
       it("runs the function with the args and returns the result", () => {
         const fun = define(pair);
@@ -4888,13 +4676,7 @@ describe("Interpreter", () => {
     describe("entry block of a function read from the module proxy", () => {
       const x = Scheduler.state.x;
 
-      beforeEach(() => {
-        Scheduler.reset();
-        ERTS.scheduler = Scheduler;
-      });
-
       afterEach(() => {
-        ERTS.scheduler = null;
         Scheduler.state.stack = null;
         Scheduler.reset();
       });
@@ -5053,7 +4835,6 @@ describe("Interpreter", () => {
       );
 
       register();
-      ERTS.scheduler = Scheduler;
 
       try {
         Scheduler.state.x.push(a);
@@ -5072,7 +4853,6 @@ describe("Interpreter", () => {
           Type.list([a]),
         ]);
       } finally {
-        ERTS.scheduler = null;
         Scheduler.reset();
       }
     });
@@ -5215,16 +4995,8 @@ describe("Interpreter", () => {
       assert.fail("nothing was raised");
     };
 
-    const assertUndefined = (call, calledModule, functionName, arity) =>
-      assertBoxedError(
-        call,
-        "UndefinedFunctionError",
-        buildUndefinedFunctionErrorMsg(calledModule, functionName, arity),
-      );
-
     beforeEach(() => {
       Scheduler.reset();
-      ERTS.scheduler = Scheduler;
 
       Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (arg) => arg);
 
@@ -5235,7 +5007,6 @@ describe("Interpreter", () => {
     afterEach(() => {
       delete globalThis.Erlang_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Handler;
-      ERTS.scheduler = null;
       Scheduler.state.stack = null;
       Scheduler.reset();
     });
@@ -5459,19 +5230,6 @@ describe("Interpreter", () => {
       assert.notInclude(boxedErrorMessage(error), "error handler");
     });
 
-    it("isn't asked in a build without the scheduler", () => {
-      defineErrorHandler();
-      setErrorHandler("aaa_handler");
-      ERTS.scheduler = null;
-
-      assertUndefined(
-        () => globalThis.Erlang_Aaa_Bbb["missing/1"](a),
-        module,
-        "missing",
-        1,
-      );
-    });
-
     it("leaves only the error handler's frame in the stack trace", () => {
       Interpreter.defineErlangFunction(
         "aaa_handler",
@@ -5532,7 +5290,6 @@ describe("Interpreter", () => {
       for (const [name, call] of [
         ["callAnonymousFunction()", Interpreter.callAnonymousFunction],
         ["callFun()", Interpreter.callFun],
-        ["callFunLast()", Interpreter.callFunLast],
       ]) {
         it(`${name} runs undefined_lambda/3`, () => {
           defineErrorHandler();
@@ -5596,15 +5353,6 @@ describe("Interpreter", () => {
           assert.deepStrictEqual(
             traceOf(["outer", "inner"], () =>
               Interpreter.callFun(buildPendingFun(), [a]),
-            ),
-            boxedStackOf(["inner", "outer"]),
-          );
-        });
-
-        it("raises undef with the caller on top after a tail call", () => {
-          assert.deepStrictEqual(
-            traceOf(["outer", "inner"], () =>
-              Interpreter.callFunLast(buildPendingFun(), [a]),
             ),
             boxedStackOf(["inner", "outer"]),
           );
@@ -5717,13 +5465,11 @@ describe("Interpreter", () => {
     let port;
 
     beforeEach(() => {
-      ERTS.scheduler = Scheduler;
       Scheduler.reset();
       port = sinon.spy(async () => term);
     });
 
     afterEach(() => {
-      ERTS.scheduler = null;
       Scheduler.reset();
       delete globalThis.Elixir_Aaa_Bbb;
       delete globalThis.Erlang_Aaa_Bbb;
@@ -5863,26 +5609,17 @@ describe("Interpreter", () => {
       );
     });
 
-    for (const isSchedulerOn of [true, false]) {
-      it(`raises when it's called in the root process, without calling the port, scheduler ${isSchedulerOn ? "on" : "off"}`, () => {
-        ERTS.scheduler = isSchedulerOn ? Scheduler : null;
+    it("raises when it's called in the root process, without calling the port", () => {
+      const fun = Interpreter.defineWaitingPort("aaa_bbb", "my_fun_a", 1, port);
 
-        const fun = Interpreter.defineWaitingPort(
-          "aaa_bbb",
-          "my_fun_a",
-          1,
-          port,
-        );
+      assertBoxedError(
+        () => fun(Type.integer(1)),
+        "Hologram.MisuseError",
+        buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun_a/1"),
+      );
 
-        assertBoxedError(
-          () => fun(Type.integer(1)),
-          "Hologram.MisuseError",
-          buildCantWaitHereErrorMsg("wait for :aaa_bbb.my_fun_a/1"),
-        );
-
-        sinon.assert.notCalled(port);
-      });
-    }
+      sinon.assert.notCalled(port);
+    });
   });
 
   describe("dotOperator()", () => {
@@ -8489,14 +8226,7 @@ describe("Interpreter", () => {
         Scheduler.reset();
       });
 
-      afterEach(() => {
-        ERTS.scheduler = null;
-        Scheduler.reset();
-      });
-
       it("raises undef with the args from the registers", () => {
-        ERTS.scheduler = Scheduler;
-
         // The last register is one the caller used for something else.
         Scheduler.state.x.push(
           Type.integer(1),
@@ -8519,14 +8249,6 @@ describe("Interpreter", () => {
             Type.list([Type.integer(1), Type.integer(2)]),
             Type.list(),
           ]),
-        );
-      });
-
-      it("raises when the build doesn't ship the scheduler", () => {
-        assert.throw(
-          Interpreter.missingModule("nomod")["my_fun/2"].entry,
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
         );
       });
     });
@@ -10972,39 +10694,6 @@ describe("Interpreter", () => {
     });
   });
 
-  describe("raiseReceiveWouldWait()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
-    it("throws, keeps the messages and makes the next receive start at the first one", () => {
-      Scheduler.send(ERTS.INIT_PID, message1);
-      Scheduler.send(ERTS.INIT_PID, message2);
-      Interpreter.receiveNext();
-      Interpreter.receiveNext();
-
-      assert.throw(
-        () => Interpreter.raiseReceiveWouldWait(),
-        HologramInterpreterError,
-        "receive has no matching message and would have to wait, which compiled code can't do yet",
-      );
-
-      assert.strictEqual(Interpreter.receivePeek(), message1);
-
-      Interpreter.receiveRemove();
-      assert.strictEqual(Interpreter.receivePeek(), message2);
-
-      Interpreter.receiveRemove();
-      assert.isUndefined(Interpreter.receivePeek());
-    });
-  });
-
   it("raiseServerOnlyCallError()", () => {
     let caught;
 
@@ -11423,16 +11112,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveMarkerBind()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("binds the marker to the reference", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       const marker = Interpreter.receiveMarkerReserve();
@@ -11448,27 +11127,9 @@ describe("Interpreter", () => {
 
       assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
     });
-
-    it("does nothing without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
-
-      assert.isUndefined(Interpreter.receiveMarkerBind(null, ref));
-    });
   });
 
   describe("receiveMarkerClear()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("drops the marker of the reference", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
@@ -11479,27 +11140,9 @@ describe("Interpreter", () => {
 
       assert.strictEqual(Interpreter.receivePeek(), message1);
     });
-
-    it("does nothing without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
-
-      assert.isUndefined(Interpreter.receiveMarkerClear(ref));
-    });
   });
 
   describe("receiveMarkerReserve()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns a marker that isn't bound", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
 
@@ -11509,25 +11152,9 @@ describe("Interpreter", () => {
     it("returns null when the mailbox is empty", () => {
       assert.isNull(Interpreter.receiveMarkerReserve());
     });
-
-    it("returns null without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.isNull(Interpreter.receiveMarkerReserve());
-    });
   });
 
   describe("receiveMarkerUse()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("makes the receive start after the messages older than the reference", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
@@ -11538,27 +11165,9 @@ describe("Interpreter", () => {
 
       assert.strictEqual(Interpreter.receivePeek(), message2);
     });
-
-    it("does nothing without the scheduler", () => {
-      ERTS.scheduler = null;
-
-      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
-
-      assert.isUndefined(Interpreter.receiveMarkerUse(ref));
-    });
   });
 
   describe("receiveNext()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("moves to the second message", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -11578,16 +11187,6 @@ describe("Interpreter", () => {
   });
 
   describe("receivePeek()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns the first message", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -11611,16 +11210,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveRemove()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("takes out the message the receive is at and keeps the others in order", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -11640,16 +11229,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveReset()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("makes the next receive start at the first message", () => {
       Scheduler.send(ERTS.INIT_PID, message1);
       Scheduler.send(ERTS.INIT_PID, message2);
@@ -11663,16 +11242,6 @@ describe("Interpreter", () => {
   });
 
   describe("receiveTimeout()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
     it("returns an integer from 0 to 4294967295 as a number", () => {
       assert.strictEqual(Interpreter.receiveTimeout(Type.integer(0)), 0);
       assert.strictEqual(Interpreter.receiveTimeout(Type.integer(100)), 100);
@@ -11729,53 +11298,6 @@ describe("Interpreter", () => {
       Interpreter.receiveTimeout(Type.integer(100));
 
       assert.strictEqual(Interpreter.receivePeek(), message2);
-    });
-  });
-
-  describe("receiveWaitTimeout()", () => {
-    beforeEach(() => {
-      ERTS.scheduler = Scheduler;
-      Scheduler.reset();
-    });
-
-    afterEach(() => {
-      Scheduler.reset();
-      ERTS.scheduler = null;
-    });
-
-    it("returns when the timeout is 0", () => {
-      assert.isUndefined(Interpreter.receiveWaitTimeout(Type.integer(0)));
-    });
-
-    [
-      ["a timeout above 0", Type.integer(1)],
-      ["the timeout infinity", Type.atom("infinity")],
-    ].forEach(([description, term]) => {
-      it(`throws for ${description} and makes the next receive start at the first message`, () => {
-        Scheduler.send(ERTS.INIT_PID, message1);
-        Interpreter.receiveNext();
-
-        assert.throw(
-          () => Interpreter.receiveWaitTimeout(term),
-          HologramInterpreterError,
-          "receive has no matching message and would have to wait, which compiled code can't do yet",
-        );
-
-        assert.strictEqual(Interpreter.receivePeek(), message1);
-      });
-    });
-
-    it("raises timeout_value for a bad timeout and makes the next receive start at the first message", () => {
-      Scheduler.send(ERTS.INIT_PID, message1);
-      Interpreter.receiveNext();
-
-      assertBoxedError(
-        () => Interpreter.receiveWaitTimeout(Type.float(0.0)),
-        "ErlangError",
-        "Erlang error: :timeout_value",
-      );
-
-      assert.strictEqual(Interpreter.receivePeek(), message1);
     });
   });
 
@@ -12079,29 +11601,6 @@ describe("Interpreter", () => {
       assert.isNull(result);
       assert.strictEqual(fun.lambda, lambda);
       assert.equal(fun.name, "-my_fun/0-fun-0-");
-    });
-  });
-
-  describe("scheduler()", () => {
-    afterEach(() => {
-      ERTS.scheduler = null;
-    });
-
-    it("returns the scheduler when the build ships it", () => {
-      const scheduler = class {};
-      ERTS.scheduler = scheduler;
-
-      assert.strictEqual(Interpreter.scheduler(), scheduler);
-    });
-
-    it("throws when the build doesn't ship the scheduler", () => {
-      ERTS.scheduler = null;
-
-      assert.throw(
-        () => Interpreter.scheduler(),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
     });
   });
 

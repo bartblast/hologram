@@ -63,6 +63,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.MacroTest do
           {:inspect_atom, 2} => calls(@special_names, []),
           {:inspect_atom, 3} => calls(names, [[]])
         },
+        on_beam_limit: :flunk,
         ported: [{Macro, :inspect_atom, 3}, {String.Tokenizer, :tokenize, 1}]
       )
 

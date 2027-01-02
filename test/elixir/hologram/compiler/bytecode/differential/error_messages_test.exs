@@ -341,9 +341,11 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
     other_modules = opts[:other_modules] ++ @other_modules ++ elixir_modules
     ported = CallGraph.manually_ported_elixir_mfas() ++ opts[:ported]
 
+    caller = BytecodeRunner.compile_erlang(@caller_source, [:debug_info])
+
     [
-      caller: BytecodeRunner.compile_erlang(@caller_source, [:debug_info]),
-      prepared_other_modules: prepare_other_modules(other_modules, ported: ported)
+      caller: caller,
+      prepared_other_modules: prepare_other_modules(other_modules, main: caller, ported: ported)
     ]
   end
 
@@ -377,9 +379,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
 
     assert different == []
     assert run.passed > 0
-
-    # The calls that went over the BEAM's time or memory limit, so they weren't compared.
-    assert run.limited_calls == []
 
     assert MapSet.new(run.skipped_calls, &elem(&1, 0)) == MapSet.new(missing, &{:missing, &1})
   end

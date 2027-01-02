@@ -59,12 +59,13 @@ defmodule Hologram.Compiler.Bytecode.StackFramesTest do
   }
   """
 
-  # Checks that plain and pausable code give the frames the BEAM gives, and returns their functions.
+  # Checks that code with the pausable functions of a build and with all of them gives the frames the
+  # BEAM gives, and returns their functions.
   defp assert_frames_like_beam(binary, calls, tmp_dir) do
     beam_results = run_beam(binary, calls)
 
-    for mode_opts <- [[], [pausable: :all]] do
-      opts = [setup_js: @setup_js, stacktraces: true] ++ mode_opts
+    for pausable <- [:listed, :all] do
+      opts = [pausable: pausable, setup_js: @setup_js, stacktraces: true]
       assert run_js(binary, calls, tmp_dir, opts) == beam_results
     end
 

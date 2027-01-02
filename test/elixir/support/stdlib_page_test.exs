@@ -11,10 +11,6 @@ defmodule Hologram.Test.StdlibPageTest do
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.StdlibSuite
 
-  # JS that runs before the calls, for the page with pausable execution on, where the steps run in
-  # processes, and off, where they run in the root process.
-  @page_modes ["", "ERTS.scheduler = null;"]
-
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
@@ -315,19 +311,13 @@ defmodule Hologram.Test.StdlibPageTest do
 
       calls = [["openScope", "my_group"], ["runCase", "my_case"], ["closeScope", "my_group"]]
 
-      for scheduler_js <- @page_modes do
-        assert run_calls(
-                 tmp_dir,
-                 calls,
-                 [init_per_group: 2, end_per_group: 2],
-                 functions_js,
-                 helpers_js: scheduler_js <> helpers_js
-               ) == [
-                 %{},
-                 %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
-                 %{"end" => {:ok, {:fail, {[init: {0, 0, 0}], {0, 0, 0}}}}}
-               ]
-      end
+      callbacks = [init_per_group: 2, end_per_group: 2]
+
+      assert run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js: helpers_js) == [
+               %{},
+               %{"case" => {:ok, [init: {0, 0, 0}, case: {0, 0, 0}]}},
+               %{"end" => {:ok, {:fail, {[init: {0, 0, 0}], {0, 0, 0}}}}}
+             ]
     end
   end
 
@@ -484,15 +474,8 @@ defmodule Hologram.Test.StdlibPageTest do
         "end" => {:ok, {:fail, {1, 2, 1}}}
       }
 
-      for scheduler_js <- @page_modes do
-        assert run_cases(
-                 tmp_dir,
-                 [:my_case, :my_case],
-                 callbacks,
-                 functions_js,
-                 scheduler_js <> helpers_js
-               ) == [answer, answer]
-      end
+      assert run_cases(tmp_dir, [:my_case, :my_case], callbacks, functions_js, helpers_js) ==
+               [answer, answer]
     end
 
     test "reports what running the on_exit callbacks of an ExUnit test gave, unless it's :ok",
@@ -545,12 +528,6 @@ defmodule Hologram.Test.StdlibPageTest do
 
       assert Map.keys(passed) == ["case"]
       assert Map.keys(failed_setup) == ["init"]
-
-      # With pausable execution off there are no on_exit callbacks, so the handler isn't called.
-      assert run_calls(tmp_dir, [["runCase", "raises"], ["runCase", "in_setup"]], [], "",
-               helpers_js: "ERTS.scheduler = null;" <> helpers_js,
-               run_js: ~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}'
-             ) == [%{"case" => {:ok, :ran}}, %{"init" => {:ok, :no_context}}]
     end
 
     test "gives an ExUnit test the stacktrace depth and the caller of ExUnit's runner, and a Common Test case neither",
@@ -588,17 +565,13 @@ defmodule Hologram.Test.StdlibPageTest do
 
       calls = [["runCase", "my_case"], ["runCase", "my_case"]]
 
-      for scheduler_js <- @page_modes,
-          {run_js, expected} <- [
+      for {run_js, expected} <- [
             {~s'{configs: [Type.map()], kind: "elixir", scopeEnv: new Map()}',
              {20, [{ExUnit.Runner, :exec_test, 2, []}]}},
             {~s'{kind: "otp"}', {8, []}}
           ] do
         answers =
-          run_calls(tmp_dir, calls, [], functions_js,
-            helpers_js: scheduler_js <> helpers_js,
-            run_js: run_js
-          )
+          run_calls(tmp_dir, calls, [], functions_js, helpers_js: helpers_js, run_js: run_js)
 
         assert answers == [%{"case" => {:ok, expected}}, %{"case" => {:ok, expected}}]
       end

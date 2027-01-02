@@ -61,8 +61,7 @@ defmodule Hologram.Test.StdlibPage do
     * `closeScope(module, group)` - calls the end callback of the scope opened last, if it has one
 
   Each call of these functions runs its callbacks, and the case, in one new process, except for the
-  on_exit callbacks, which run once that process has ended. With pausable execution off the page has no
-  processes, so they run in the root process, and there are no on_exit callbacks.
+  on_exit callbacks, which run once that process has ended.
   """
   @spec build!(StdlibSuite.t(), Path.t()) :: String.t()
   def build!(suite, static_dir) do
@@ -167,13 +166,8 @@ defmodule Hologram.Test.StdlibPage do
 
     Compiler.build_reach!(call_graph, ir_plt)
 
-    pausable_mfas =
-      if Hologram.pausable_execution?(),
-        do: PausableFunctions.list(erlang_info_plt),
-        else: MapSet.new()
-
     mfa_sets = %{
-      pausable_mfas: pausable_mfas,
+      pausable_mfas: PausableFunctions.list(erlang_info_plt),
       server_only_mfas: CallGraph.server_only_mfas(call_graph)
     }
 
@@ -246,7 +240,6 @@ defmodule Hologram.Test.StdlibPage do
     start_opts = %{
       config: %{stacktraces: true},
       consolidatedProtocols: suite.consolidated_protocols,
-      pausableExecution: Hologram.pausable_execution?(),
       pcre2Version: :re.version()
     }
 

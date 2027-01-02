@@ -59,7 +59,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErlangErrorTest do
       CallGraph.manually_ported_elixir_mfas() ++
         BytecodeRunner.otp_module_opts([:erlang])[:ported]
 
-    [prepared_other_modules: prepare_other_modules(other_modules, ported: ported)]
+    prepared_other_modules =
+      prepare_other_modules(other_modules, main: ErlangError, ported: ported)
+
+    [prepared_other_modules: prepared_other_modules]
   end
 
   defp apply_calls do
@@ -269,6 +272,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErlangErrorTest do
       assert_module_runs_like_beam(ErlangError, tmp_dir,
         only: [normalize: 2],
         args: %{{:normalize, 2} => calls},
+        on_beam_limit: :flunk,
         prepared_other_modules: prepared_other_modules,
         setup_js: BytecodeRunner.ported_functions_js()
       )
