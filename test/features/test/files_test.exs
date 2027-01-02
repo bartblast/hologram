@@ -6,6 +6,7 @@ defmodule HologramFeatureTests.FilesTest do
   alias Hologram.Router.Helpers, as: RouterHelpers
   alias HologramFeatureTests.Files.Page1
   alias HologramFeatureTests.Files.Page2
+  alias HologramFeatureTests.Files.StreamPage
   alias HologramFeatureTests.Files.TemplatePage
   alias HologramFeatureTests.Files.WildcardPage
   alias HologramFeatureTests.Files.WritePage
@@ -107,6 +108,30 @@ defmodule HologramFeatureTests.FilesTest do
     |> await_script("return globalThis.__writeHold.active;")
   end
 
+  # Puts a file of the given size in MB in the app's folder, made in the browser as it's too big for a script.
+  # It's zeros with "end\n" at the end.
+  defp put_big_file(session, path, size_mb) do
+    script_result(session, """
+    return (async () => {
+      const storage = await navigator.storage.getDirectory();
+      const root = await storage.getDirectoryHandle("hologram_files", {create: true});
+      const file = await root.getFileHandle("#{path}", {create: true});
+      const writable = await file.createWritable();
+      const chunk = new Uint8Array(1024 * 1024);
+
+      for (let i = 1; i < #{size_mb}; ++i) {
+        await writable.write(chunk);
+      }
+
+      chunk.set(new TextEncoder().encode("end\\n"), chunk.length - 4);
+      await writable.write(chunk);
+      await writable.close();
+    })();
+    """)
+
+    session
+  end
+
   # Puts the files, given by their paths in the app's folder, in the browser's file system.
   defp put_files(session, files) do
     script_result(session, """
@@ -128,6 +153,39 @@ defmodule HologramFeatureTests.FilesTest do
         await writable.close();
       }
     })();
+    """)
+
+    session
+  end
+
+  # Records the bytes that the page reads from files from now on: the biggest read at once, and all of them.
+  # The browser's own read ahead of a stream doesn't count, only what the page takes from it.
+  defp record_reads(session) do
+    script_result(session, """
+    const reads = {biggest: 0, total: 0};
+    const arrayBuffer = Blob.prototype.arrayBuffer;
+    const read = ReadableStreamDefaultReader.prototype.read;
+
+    const record = (size) => {
+      reads.biggest = Math.max(reads.biggest, size);
+      reads.total += size;
+    };
+
+    globalThis.__reads = reads;
+
+    Blob.prototype.arrayBuffer = async function () {
+      const buffer = await arrayBuffer.call(this);
+      record(buffer.byteLength);
+
+      return buffer;
+    };
+
+    ReadableStreamDefaultReader.prototype.read = async function () {
+      const result = await read.call(this);
+      record(result.value?.byteLength ?? 0);
+
+      return result;
+    };
     """)
 
     session
@@ -629,6 +687,177 @@ defmodule HologramFeatureTests.FilesTest do
       |> click_with_path("List folder", "/$hologram/drops")
       |> assert_result([])
     end
+  end
+
+  describe "streaming files" do
+    @describetag :tmp_dir
+
+    feature "by lines and by bytes", %{session: session} do
+      session
+      |> visit(StreamPage)
+      |> put_files(%{"empty.txt" => "", "notes.txt" => "zażółć\r\n\nlast"})
+      |> click_with_path("Stream lines", "notes.txt")
+      |> assert_result({:stream_lines, ["zażółć\n", "\n", "last"]})
+      |> click_with_path("Stream bytes", "notes.txt")
+      |> assert_result(
+        {:stream_bytes, ["zaż", <<0xC3, 0xB3, 0xC5, 0x82>>, "ć\r\n", "\nlas", "t"]}
+      )
+      |> click_with_path("Count parts", "notes.txt")
+      |> assert_result({:count_parts, {3, 5}})
+      |> click_with_path("Stream lines", "empty.txt")
+      |> assert_result({:stream_lines, []})
+    end
+
+    feature "with a byte order mark and an offset", %{session: session} do
+      session
+      |> visit(StreamPage)
+      |> put_files(%{"notes.txt" => "\uFEFFabcd\nef"})
+      |> click_with_path("Stream with modes", "notes.txt")
+      |> assert_result({:stream_with_modes, {["abcd\n", "ef"], ["cd\n", "ef"], ["abcd\n", "ef"]}})
+    end
+
+    feature "a missing file", %{session: session} do
+      message =
+        Exception.message(%File.Error{action: "stream", path: "missing.txt", reason: :enoent})
+
+      session
+      |> visit(StreamPage)
+      |> click_with_path("Rescue error", "missing.txt")
+      |> assert_result({:rescue_error, {:rescued, message}})
+    end
+
+    feature "a big file without having it in memory", %{session: session} do
+      size = 50 * 1024 * 1024
+
+      session =
+        session
+        |> visit(StreamPage)
+        |> put_big_file("big.bin", 50)
+        |> record_reads()
+        |> click_with_path("Measure", "big.bin")
+        |> assert_result({:measure, {800, size, "end\n"}})
+
+      assert %{"biggest" => biggest, "total" => ^size} =
+               script_result(session, "return globalThis.__reads;")
+
+      # OTP asks for the part and what it reads ahead, 64 KB each.
+      assert biggest <= 131_072
+    end
+
+    feature "a dropped file", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "notes.txt")
+      File.write!(path, "\uFEFFabcd\nef")
+
+      session =
+        session
+        |> visit(StreamPage)
+        |> drop([path])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Stream lines", dropped_path)
+      |> assert_result({:stream_lines, ["\uFEFFabcd\n", "ef"]})
+      |> click_with_path("Stream bytes", dropped_path)
+      |> assert_result({:stream_bytes, ["\uFEFFa", "bcd\n", "ef"]})
+      |> click_with_path("Count parts", dropped_path)
+      |> assert_result({:count_parts, {2, 3}})
+      |> click_with_path("Stream with modes", dropped_path)
+      |> assert_result({:stream_with_modes, {["abcd\n", "ef"], ["cd\n", "ef"], ["abcd\n", "ef"]}})
+    end
+
+    feature "a dropped file that changes after the drop", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "log.txt")
+      File.write!(path, "first\n")
+
+      session =
+        session
+        |> visit(StreamPage)
+        |> drop([path])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Stream lines", dropped_path)
+      |> assert_result({:stream_lines, ["first\n"]})
+
+      File.write!(path, "second\n", [:append])
+
+      session
+      |> click_with_path("Stream lines", dropped_path)
+      |> assert_result({:stream_lines, ["first\n", "second\n"]})
+
+      File.rm!(path)
+
+      message =
+        Exception.message(%File.Error{action: "stream", path: dropped_path, reason: :enoent})
+
+      session
+      |> click_with_path("Rescue error", dropped_path)
+      |> assert_result({:rescue_error, {:rescued, message}})
+    end
+
+    feature "only the first lines of a big dropped file", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "log.txt")
+      File.write!(path, ["first\n", "second\n", String.duplicate("more\n", 4_000_000)])
+
+      session =
+        session
+        |> visit(StreamPage)
+        |> drop([path])
+        |> record_reads()
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Take lines", dropped_path)
+      |> assert_result({:take_lines, ["first", "second"]})
+
+      # The file has 20 MB. How big the chunks of its stream are is up to the browser.
+      assert script_result(session, "return globalThis.__reads.total;") < 5_000_000
+    end
+
+    feature "a big dropped file to its end", %{session: session, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "big.bin")
+      size = 50 * 1024 * 1024
+      File.write!(path, [:binary.copy(<<0>>, size - 4), "end\n"])
+
+      session =
+        session
+        |> visit(StreamPage)
+        |> drop([path])
+
+      dropped_path = Browser.text(session, css("#dropped"))
+
+      session
+      |> click_with_path("Measure", dropped_path)
+      |> assert_result({:measure, {800, size, "end\n"}})
+    end
+
+    feature "in DB.transaction/2", %{session: session} do
+      message =
+        "can't wait for :prim_file.open_nif/2 in a callback passed to Hologram.DB.transaction/2, because code there can't wait. Do it in an action instead, outside any callback passed to JavaScript or to a function that can't wait, like DB.transaction/2."
+
+      assert_client_error(session, MisuseError, message, fn ->
+        session
+        |> visit(StreamPage)
+        |> put_files(%{"notes.txt" => "note"})
+        |> click_with_path("Stream in transaction", "notes.txt")
+      end)
+    end
+  end
+
+  feature "opening a file", %{session: session} do
+    message = "Function :file.open/2 is not yet ported for files"
+
+    session =
+      session
+      |> visit(StreamPage)
+      |> put_files(%{"notes.txt" => "note"})
+
+    assert_js_error(session, message, fn ->
+      click_with_path(session, "Open file", "notes.txt")
+    end)
   end
 
   feature "reading a file in a template", %{session: session} do
