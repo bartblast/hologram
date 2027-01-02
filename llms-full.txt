@@ -2870,7 +2870,7 @@ These processes pause:
 
 While an action of the page is still under way, like one that waits for a `Task`, the processes of all the page's components go on until it's over. An action that never ends keeps them running. A process linked to components of two pages goes on while either page is on screen or has such an action.
 
-A pause stops the clock for a process. `Process.sleep/1`, the `after` of a `receive` and a `Process.send_after/3` to the process continue with the time that was left. JavaScript doesn't pause, so a `Task` can finish meanwhile, and the process gets its result when it goes on.
+A pause stops the clock for a process. `Process.sleep/1`, the `after` of a `receive` and a `Process.send_after/3` to its PID, like `self()`, continue with the time that was left. A `Process.send_after/3` to a registered name keeps counting, since the name is looked up only when the time is up, and its message then waits in the mailbox. JavaScript doesn't pause, so a `Task` can finish meanwhile, and the process gets its result when it goes on.
 
 Other processes still see a paused process as alive:
 
