@@ -330,7 +330,6 @@ describe("PageCode", () => {
       sinon.assert.notCalled(define);
     });
 
-    // The bundle could not be fetched, or the document names none.
     it("rejects when the document has loaded without the bundle", async () => {
       stubReadyState("complete");
 
@@ -339,7 +338,10 @@ describe("PageCode", () => {
         assert.fail("expected a rejection");
       } catch (error) {
         assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
+        assert.equal(
+          error.message,
+          "Failed to load the data model bundle: the page has no script tag for it",
+        );
       }
 
       assert.isUndefined(globalThis.Hologram.sync);
@@ -356,7 +358,10 @@ describe("PageCode", () => {
         assert.fail("expected a rejection");
       } catch (error) {
         assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
+        assert.equal(
+          error.message,
+          "Failed to load the data model bundle: the page has no script tag for it",
+        );
       }
     });
 
@@ -505,12 +510,119 @@ describe("PageCode", () => {
       assert.isUndefined(globalThis.Hologram.pendingDataModel);
     });
 
-    it("raises when the bundle left no function behind", () => {
-      assert.throws(
-        () => PageCode.definePendingDataModel(),
-        HologramRuntimeError,
-        "Failed to load the data model bundle",
-      );
+    describe("when the bundle left no function behind", () => {
+      const bundlePath = "/hologram/data-model-DDDDDDDD.js";
+      const bundleUrl = `https://my-host.com/my-app${bundlePath}`;
+      const otherUrl = "https://my-host.com/hologram/chunk-CCCCCCCC.js";
+
+      // The whole message, as chai takes a string for a part of it.
+      const assertRaises = (message) => {
+        let error = null;
+
+        try {
+          PageCode.definePendingDataModel();
+        } catch (caught) {
+          error = caught;
+        }
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, message);
+      };
+
+      // The afterEach hook of the file takes it out.
+      const addBundleScript = () => {
+        const script = document.createElement("script");
+        script.setAttribute("src", bundlePath);
+        document.head.appendChild(script);
+      };
+
+      // The asset manifest is read after the data model is defined, so a page has none yet.
+      beforeEach(() => {
+        delete globalThis.Hologram.assetManifest;
+        globalThis.Hologram._failedScripts = [];
+        globalThis.Hologram._loadedScripts = [];
+      });
+
+      afterEach(() => {
+        delete globalThis.Hologram._failedScripts;
+        delete globalThis.Hologram._loadedScripts;
+      });
+
+      it("names the URL the browser couldn't load", () => {
+        addBundleScript();
+        globalThis.Hologram._failedScripts = [otherUrl, bundleUrl];
+
+        assertRaises(
+          `Failed to load the data model bundle: the browser couldn't load ${bundleUrl}`,
+        );
+      });
+
+      it("names the script that loaded but didn't define the data model", () => {
+        addBundleScript();
+        globalThis.Hologram._failedScripts = [otherUrl];
+        globalThis.Hologram._loadedScripts = [otherUrl, bundleUrl];
+
+        assertRaises(
+          `Failed to load the data model bundle: ${bundleUrl} loaded but didn't define the data model`,
+        );
+      });
+
+      it("says that the page has no script tag for it", () => {
+        globalThis.Hologram._failedScripts = [otherUrl];
+        globalThis.Hologram._loadedScripts = [otherUrl];
+
+        assertRaises(
+          "Failed to load the data model bundle: the page has no script tag for it",
+        );
+      });
+
+      it("passes over a recorded src that isn't a URL", () => {
+        globalThis.Hologram._failedScripts = ["http://[", bundleUrl];
+
+        assertRaises(
+          `Failed to load the data model bundle: the browser couldn't load ${bundleUrl}`,
+        );
+      });
+
+      it("gives no reason when the page has the script tag and nothing was recorded for it", () => {
+        addBundleScript();
+
+        assertRaises("Failed to load the data model bundle");
+      });
+
+      it("gives no reason in a worker, which has no document and no record", () => {
+        delete globalThis.Hologram._failedScripts;
+        delete globalThis.Hologram._loadedScripts;
+        globalThis.Hologram.assetManifest = {
+          "hologram/data-model.js": bundlePath,
+        };
+
+        const originalDocument = globalThis.document;
+        delete globalThis.document;
+
+        try {
+          assertRaises("Failed to load the data model bundle");
+        } finally {
+          globalThis.document = originalDocument;
+        }
+      });
+
+      // InitialScripts.track() replays them later.
+      it("leaves what the shell recorded as it was", () => {
+        const failedScripts = [otherUrl, bundleUrl];
+        const loadedScripts = [otherUrl];
+        globalThis.Hologram._failedScripts = failedScripts;
+        globalThis.Hologram._loadedScripts = loadedScripts;
+
+        assertRaises(
+          `Failed to load the data model bundle: the browser couldn't load ${bundleUrl}`,
+        );
+
+        assert.equal(globalThis.Hologram._failedScripts, failedScripts);
+        assert.equal(globalThis.Hologram._loadedScripts, loadedScripts);
+        assert.deepStrictEqual(failedScripts, [otherUrl, bundleUrl]);
+        assert.deepStrictEqual(loadedScripts, [otherUrl]);
+      });
     });
 
     it("raises the error the bundle's function raises", () => {

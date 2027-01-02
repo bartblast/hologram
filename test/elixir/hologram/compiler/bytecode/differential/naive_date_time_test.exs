@@ -5,7 +5,10 @@ defmodule Hologram.Compiler.Bytecode.Differential.NaiveDateTimeTest do
   @moduletag :tmp_dir
 
   setup_all do
-    [prepared_other_modules: prepare_other_modules(elixir_modules(NaiveDateTime))]
+    [
+      prepared_other_modules:
+        prepare_other_modules(elixir_modules(NaiveDateTime), main: NaiveDateTime)
+    ]
   end
 
   test "NaiveDateTime", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do

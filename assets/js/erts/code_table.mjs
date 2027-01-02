@@ -88,7 +88,7 @@ function dropMarker() {
   }
 }
 
-// Whether the given process, undefined or null for none, runs the code with the given marker.
+// Whether the given process, null for none, runs the code with the given marker.
 function isAt(process, marker) {
   // A process that has ended has no stack. One that yielded in a tail call goes on at the entry that
   // yield took off its stack, which can be the marker.
@@ -134,7 +134,7 @@ function killProcesses(marker) {
 
 // Returns the live processes that run the code with the given marker.
 function processesAt(marker) {
-  if (ERTS.scheduler === null || marker === undefined) {
+  if (marker === undefined) {
     return [];
   }
 
@@ -305,29 +305,26 @@ export default class CodeTable {
     Interpreter.compiledLambda = (name, ...key) =>
       lookupLambda(name, ...key) ?? keptLambda(lookupLambda, name, key);
 
-    // Null in a build with pausable execution off.
-    if (ERTS.scheduler !== null) {
-      const resetScheduler = ERTS.scheduler.reset;
+    const resetScheduler = ERTS.scheduler.reset;
 
-      ERTS.scheduler.reset = () => {
-        CodeTable.reset();
-        resetScheduler.call(ERTS.scheduler);
+    ERTS.scheduler.reset = () => {
+      CodeTable.reset();
+      resetScheduler.call(ERTS.scheduler);
+    };
+
+    // What the blocks call for a tail call.
+    for (const functionName of [
+      "applyFunLast",
+      "applyLast",
+      "callFunLast",
+      "dropFrame",
+    ]) {
+      const original = ERTS.scheduler[functionName];
+
+      ERTS.scheduler[functionName] = (...args) => {
+        dropMarker();
+        return original.apply(ERTS.scheduler, args);
       };
-
-      // What the blocks call for a tail call.
-      for (const functionName of [
-        "applyFunLast",
-        "applyLast",
-        "callFunLast",
-        "dropFrame",
-      ]) {
-        const original = ERTS.scheduler[functionName];
-
-        ERTS.scheduler[functionName] = (...args) => {
-          dropMarker();
-          return original.apply(ERTS.scheduler, args);
-        };
-      }
     }
 
     const mustBeAtom = (term) => (Type.isAtom(term) ? "" : "not_atom");
@@ -371,7 +368,7 @@ export default class CodeTable {
     ERTS.codeTable = CodeTable;
   }
 
-  // Whether the given process, undefined or null for none, runs the old code of the given module.
+  // Whether the given process, null for none, runs the old code of the given module.
   //
   // A process that runs the page's original code of a module that was replaced isn't found, since the
   // page's functions have no marker: marking them would make every page larger. The original code isn't

@@ -70,93 +70,95 @@ defmodule Hologram.Compiler.Bytecode.Differential.InspectTest do
     # The frames of an Inspect.Error are different on the BEAM and in JS, so without_frames/1 cuts them
     # from its text and its struct. The first line of its text has another indentation without frames, so
     # it's cut too. Erlang comments can't be in the source, as :merl.quote/1 keeps them.
-    [
-      caller:
-        BytecodeRunner.compile_erlang(
-          """
-          -module(hologram_inspect_caller).
-          -export([color_doc/3, custom/4, default/2, impl/3, inspect/2, run/2, to_doc/2, to_doc_with_opts/2, twice/3]).
-          color_doc(Doc, Key, Opts) -> 'Elixir.Inspect.Algebra':color_doc(Doc, Key, Opts).
-          custom(Function, Name, Term, Opts) ->
-            Fun = fun(Item, ItemOpts) -> custom_doc(Name, Item, ItemOpts) end,
-            case Function of
-              inspect -> run(Term, [{inspect_fun, Fun} | Opts]);
-              to_doc -> to_doc(Term, Opts\#{inspect_fun := Fun});
-              to_doc_with_opts ->
-                {Doc, OptsLeft} = to_doc_with_opts(Term, Opts\#{inspect_fun := Fun}),
-                {Doc, OptsLeft\#{inspect_fun := nil}}
-            end.
-          custom_doc(change_colors, 1, Opts) ->
-            {<<"colors">>, Opts\#{syntax_colors := [{number, red}, {reset, yellow}]}};
-          custom_doc(change_colors, a, Opts) -> {<<"no colors">>, Opts\#{syntax_colors := []}};
-          custom_doc(change_opts, 255, Opts) -> {<<"hex">>, Opts\#{base := hex}};
-          custom_doc(change_opts, 1, Opts) -> {<<"limit">>, Opts\#{limit := 2}};
-          custom_doc(change_opts, a, Opts) ->
-            {<<"default">>, Opts\#{inspect_fun := fun 'Elixir.Inspect':inspect/2}};
-          custom_doc(mark, Term, Opts) when is_integer(Term); is_atom(Term) ->
-            [<<"<">>, 'Elixir.Inspect.Algebra':to_doc(Term, Opts\#{inspect_fun := fun 'Elixir.Inspect':inspect/2}) | <<">">>];
-          custom_doc(no_doc, 255, _Opts) -> {no_doc};
-          custom_doc(no_doc_for_binaries, Term, _Opts) when is_binary(Term) -> {no_doc};
-          custom_doc(no_doc_for_lists, Term, _Opts) when is_list(Term) -> {no_doc};
-          custom_doc(raise_for_structs, \#{'__struct__' := _}, _Opts) -> erlang:error(badarith);
-          custom_doc(raise, 255, _Opts) -> erlang:error(badarith);
-          custom_doc(replace_structs, \#{'__struct__' := Module}, _Opts) when is_atom(Module) ->
-            <<"struct">>;
-          custom_doc(_Name, Term, Opts) -> 'Elixir.Inspect':inspect(Term, Opts).
-          default(Term, Opts) ->
-            Fun = fun
-              (inspect_fun_test, _ItemOpts) -> <<"marked">>;
-              (Item, ItemOpts) -> 'Elixir.Inspect':inspect(Item, ItemOpts)
-            end,
-            'Elixir.Inspect.Opts':default_inspect_fun(Fun),
-            try run(Term, Opts)
-            after 'Elixir.Inspect.Opts':default_inspect_fun(fun 'Elixir.Inspect':inspect/2)
-            end.
-          impl(Impl, Term, Opts) -> without_frames(fun() -> Impl:inspect(Term, Opts) end).
-          inspect(Term, Opts) -> without_frames(fun() -> 'Elixir.Inspect':inspect(Term, Opts) end).
-          run(Term, Opts) -> without_frames(fun() -> 'Elixir.Kernel':inspect(Term, Opts) end).
-          to_doc(Term, Opts) -> without_frames(fun() -> 'Elixir.Inspect.Algebra':to_doc(Term, Opts) end).
-          to_doc_with_opts(Term, Opts) ->
-            without_frames(fun() -> 'Elixir.Inspect.Algebra':to_doc_with_opts(Term, Opts) end).
-          twice(Term1, Term2, Opts) ->
-            {Doc1, Opts1} = to_doc_with_opts(Term1, Opts),
-            {Doc2, Opts2} = to_doc_with_opts(Term2, Opts1\#{base := hex}),
-            {Doc1, Doc2, Opts2}.
-          without_frames(Fun) ->
-            try cut(Fun())
-            catch error:\#{'__struct__' := 'Elixir.Inspect.Error'} = Error ->
-              erlang:error(Error\#{stacktrace := []})
-            end.
-          cut(Text) when is_binary(Text) ->
-            Lines = binary:split(Text, <<"\\n">>, [global]),
-            iolist_to_binary(lists:join(<<"\\n">>, cut_lines(Lines)));
-          cut([Head | Tail]) -> [cut(Head) | cut(Tail)];
-          cut(Tuple) when is_tuple(Tuple) -> list_to_tuple(cut(tuple_to_list(Tuple)));
-          cut(Term) -> Term.
-          cut_lines([<<>>, <<"  Stacktrace:">> | Lines]) -> cut_lines(after_frames(Lines));
-          cut_lines([Line, Next | Lines]) ->
-            case binary:split(Line, <<"#Inspect.Error<">>, [global]) of
-              [_, _ | _] = Parts ->
-                case lists:last(Parts) of
-                  <<>> -> [Line, unindent(Next) | cut_lines(Lines)];
-                  _ -> [Line | cut_lines([Next | Lines])]
-                end;
-              _ -> [Line | cut_lines([Next | Lines])]
-            end;
-          cut_lines(Lines) -> Lines.
-          after_frames([<<">", _/binary>> | _] = Lines) -> Lines;
-          after_frames([_ | Lines]) -> after_frames(Lines).
-          unindent(<<" ", Line/binary>>) -> unindent(Line);
-          unindent(Line) -> Line.
-          """,
-          [:debug_info]
-        ),
-      other_modules:
-        prepare_other_modules(
-          elixir_modules(Kernel) ++ @struct_modules,
-          ported: CallGraph.manually_ported_elixir_mfas()
-        )
-    ]
+    caller =
+      BytecodeRunner.compile_erlang(
+        """
+        -module(hologram_inspect_caller).
+        -export([color_doc/3, custom/4, default/2, impl/3, inspect/2, run/2, to_doc/2, to_doc_with_opts/2, twice/3]).
+        color_doc(Doc, Key, Opts) -> 'Elixir.Inspect.Algebra':color_doc(Doc, Key, Opts).
+        custom(Function, Name, Term, Opts) ->
+          Fun = fun(Item, ItemOpts) -> custom_doc(Name, Item, ItemOpts) end,
+          case Function of
+            inspect -> run(Term, [{inspect_fun, Fun} | Opts]);
+            to_doc -> to_doc(Term, Opts\#{inspect_fun := Fun});
+            to_doc_with_opts ->
+              {Doc, OptsLeft} = to_doc_with_opts(Term, Opts\#{inspect_fun := Fun}),
+              {Doc, OptsLeft\#{inspect_fun := nil}}
+          end.
+        custom_doc(change_colors, 1, Opts) ->
+          {<<"colors">>, Opts\#{syntax_colors := [{number, red}, {reset, yellow}]}};
+        custom_doc(change_colors, a, Opts) -> {<<"no colors">>, Opts\#{syntax_colors := []}};
+        custom_doc(change_opts, 255, Opts) -> {<<"hex">>, Opts\#{base := hex}};
+        custom_doc(change_opts, 1, Opts) -> {<<"limit">>, Opts\#{limit := 2}};
+        custom_doc(change_opts, a, Opts) ->
+          {<<"default">>, Opts\#{inspect_fun := fun 'Elixir.Inspect':inspect/2}};
+        custom_doc(mark, Term, Opts) when is_integer(Term); is_atom(Term) ->
+          [<<"<">>, 'Elixir.Inspect.Algebra':to_doc(Term, Opts\#{inspect_fun := fun 'Elixir.Inspect':inspect/2}) | <<">">>];
+        custom_doc(no_doc, 255, _Opts) -> {no_doc};
+        custom_doc(no_doc_for_binaries, Term, _Opts) when is_binary(Term) -> {no_doc};
+        custom_doc(no_doc_for_lists, Term, _Opts) when is_list(Term) -> {no_doc};
+        custom_doc(raise_for_structs, \#{'__struct__' := _}, _Opts) -> erlang:error(badarith);
+        custom_doc(raise, 255, _Opts) -> erlang:error(badarith);
+        custom_doc(replace_structs, \#{'__struct__' := Module}, _Opts) when is_atom(Module) ->
+          <<"struct">>;
+        custom_doc(_Name, Term, Opts) -> 'Elixir.Inspect':inspect(Term, Opts).
+        default(Term, Opts) ->
+          Fun = fun
+            (inspect_fun_test, _ItemOpts) -> <<"marked">>;
+            (Item, ItemOpts) -> 'Elixir.Inspect':inspect(Item, ItemOpts)
+          end,
+          'Elixir.Inspect.Opts':default_inspect_fun(Fun),
+          try run(Term, Opts)
+          after 'Elixir.Inspect.Opts':default_inspect_fun(fun 'Elixir.Inspect':inspect/2)
+          end.
+        impl(Impl, Term, Opts) -> without_frames(fun() -> Impl:inspect(Term, Opts) end).
+        inspect(Term, Opts) -> without_frames(fun() -> 'Elixir.Inspect':inspect(Term, Opts) end).
+        run(Term, Opts) -> without_frames(fun() -> 'Elixir.Kernel':inspect(Term, Opts) end).
+        to_doc(Term, Opts) -> without_frames(fun() -> 'Elixir.Inspect.Algebra':to_doc(Term, Opts) end).
+        to_doc_with_opts(Term, Opts) ->
+          without_frames(fun() -> 'Elixir.Inspect.Algebra':to_doc_with_opts(Term, Opts) end).
+        twice(Term1, Term2, Opts) ->
+          {Doc1, Opts1} = to_doc_with_opts(Term1, Opts),
+          {Doc2, Opts2} = to_doc_with_opts(Term2, Opts1\#{base := hex}),
+          {Doc1, Doc2, Opts2}.
+        without_frames(Fun) ->
+          try cut(Fun())
+          catch error:\#{'__struct__' := 'Elixir.Inspect.Error'} = Error ->
+            erlang:error(Error\#{stacktrace := []})
+          end.
+        cut(Text) when is_binary(Text) ->
+          Lines = binary:split(Text, <<"\\n">>, [global]),
+          iolist_to_binary(lists:join(<<"\\n">>, cut_lines(Lines)));
+        cut([Head | Tail]) -> [cut(Head) | cut(Tail)];
+        cut(Tuple) when is_tuple(Tuple) -> list_to_tuple(cut(tuple_to_list(Tuple)));
+        cut(Term) -> Term.
+        cut_lines([<<>>, <<"  Stacktrace:">> | Lines]) -> cut_lines(after_frames(Lines));
+        cut_lines([Line, Next | Lines]) ->
+          case binary:split(Line, <<"#Inspect.Error<">>, [global]) of
+            [_, _ | _] = Parts ->
+              case lists:last(Parts) of
+                <<>> -> [Line, unindent(Next) | cut_lines(Lines)];
+                _ -> [Line | cut_lines([Next | Lines])]
+              end;
+            _ -> [Line | cut_lines([Next | Lines])]
+          end;
+        cut_lines(Lines) -> Lines.
+        after_frames([<<">", _/binary>> | _] = Lines) -> Lines;
+        after_frames([_ | Lines]) -> after_frames(Lines).
+        unindent(<<" ", Line/binary>>) -> unindent(Line);
+        unindent(Line) -> Line.
+        """,
+        [:debug_info]
+      )
+
+    other_modules =
+      prepare_other_modules(
+        elixir_modules(Kernel) ++ @struct_modules,
+        main: caller,
+        ported: CallGraph.manually_ported_elixir_mfas()
+      )
+
+    [caller: caller, other_modules: other_modules]
   end
 
   # Checks the given calls of the caller's functions, by {name, arity}.

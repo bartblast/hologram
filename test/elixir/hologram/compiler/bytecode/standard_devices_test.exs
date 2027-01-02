@@ -375,7 +375,7 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
       assert [{:error, :error, :badarg}, {:error, :error, :calling_self}] =
                run_beam(compile_erlang(source), calls)
 
-      # As plain code and as pausable code.
+      # With the pausable functions of a build and with all of them.
       assert_runs_like_beam(source, calls, tmp_dir, Keyword.delete(warnings_opts(), :stacktraces))
     end
   end

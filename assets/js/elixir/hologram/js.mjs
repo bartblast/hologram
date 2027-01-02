@@ -258,7 +258,7 @@ function unboxCut(term, results, walk) {
 // The function works for the page and the user that the code that made it works for, whenever JS calls
 // it. So a listener added on one page doesn't act on the next one.
 function unboxFun(term, callerModule) {
-  const origin = ERTS.scheduler?.originForSpawn() ?? null;
+  const origin = ERTS.scheduler.originForSpawn();
 
   // The result is unboxed here too, so a function in it gets the same origin.
   const callAndUnbox = (boxedArgs) => {
@@ -276,9 +276,7 @@ function unboxFun(term, callerModule) {
         const boxedArgs = jsArgs.slice(0, term.arity).map(box);
 
         return JsError.runRuntime(() =>
-          ERTS.scheduler === null
-            ? callAndUnbox(boxedArgs)
-            : ERTS.scheduler.withOrigin(origin, () => callAndUnbox(boxedArgs)),
+          ERTS.scheduler.withOrigin(origin, () => callAndUnbox(boxedArgs)),
         );
       });
     } catch (error) {

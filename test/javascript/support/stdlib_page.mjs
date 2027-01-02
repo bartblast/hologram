@@ -26,12 +26,7 @@ import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
-import {
-  callRaw,
-  encodeOutcome,
-  finishedResult,
-  resultJson,
-} from "./bytecode_runner.mjs";
+import {encodeOutcome, finishedResult, resultJson} from "./bytecode_runner.mjs";
 
 // The classes a script's define function takes, the ones PageCode hands to it (see scriptDeps()).
 export const deps = {
@@ -124,35 +119,21 @@ const propertySeed = {checks: 0, module: "", name: ""};
 // The client's folder for the app's files, the only one it can write to.
 const FILES_DIR = "/$hologram/files";
 
-// The scopes and the cases of a suite share the page, and with pausable execution off its root process
-// too, while on the BEAM each callback of a scope, and each case with its callbacks, runs in a new
-// process. This clears what the ones before left, like tables, global names, global locks, and the
-// dictionary and the mailbox of the root process. The tables are dropped without giving them to their
-// heirs, since an heir can be the root process itself.
+// The scopes and the cases of a suite share the page, while on the BEAM each callback of a scope, and
+// each case with its callbacks, runs in a new process. This ends every process the ones before left,
+// with its tables and its names, and clears what they left in the root process. The tables are dropped
+// without giving them to their heirs, since an heir can be the root process itself.
 //
-// With pausable execution on it ends every other process, with its tables and its names.
-// The BEAM keeps the ones an init callback left running on purpose, so a case that needs such a process
-// fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP leaves
-// it out of the suite's cases).
-//
-// With it off there is nothing but the dictionary, the tables, the global names and the global locks to
-// clear, since the functions that would leave anything else raise without a scheduler, and the root
-// process is the only one.
+// The BEAM keeps the processes an init callback left running on purpose, so a case that needs such a
+// process fails here. No suite that runs today has one (the benchmark group of ets_SUITE would, but OTP
+// leaves it out of the suite's cases).
 //
 // The system flags are reset too, like the depth of stacktraces. The BEAM keeps them for the whole node,
 // so there a case that changes one changes it for the cases after it.
 function clearProcessState() {
   ERTS.callStack.backtraceDepth = ERTS.callStack.DEFAULT_BACKTRACE_DEPTH;
   ERTS.systemFlags.reset();
-
-  if (ERTS.scheduler !== null) {
-    ERTS.scheduler.reset();
-    return;
-  }
-
-  ERTS.processDictionary.clear();
-  ERTS.etsTables.reset();
-  ERTS.globalNames.reset();
+  ERTS.scheduler.reset();
 }
 
 // A copy of the application env that later changes don't reach. The values are terms, which don't change.
@@ -651,21 +632,6 @@ function defineTraceSessions() {
   );
 }
 
-// The steps of a case or a scope are written as a generator, which runSteps() runs. It yields each call
-// to make as {module, name, args}, with the names as strings, and gets the call's outcome back, as
-// callRaw returns it. A step can also be {promise}, which the run waits for, with the value it resolves
-// to or the error it's rejected with as the outcome. What the generator returns is the result of the run.
-//
-// All the steps run in one process, which can wait for a message, as in Common Test and in ExUnit. A
-// step {end: reason} ends it with the reason, and the next steps run in a new one. With pausable
-// execution off there is no scheduler, so they run in the root process, where a step that has to wait
-// fails, and which no step can end.
-function runSteps(steps) {
-  return ERTS.scheduler === null
-    ? runStepsInRootProcess(steps)
-    : runStepsInProcess(steps);
-}
-
 // Gives the generator the outcome of its last step, if any. Returns the next call it yields, or the
 // result it returns when it's over.
 function resumeSteps(steps, outcome) {
@@ -675,30 +641,14 @@ function resumeSteps(steps, outcome) {
   return {isOver: done, yielded: value};
 }
 
-async function runStepsInRootProcess(steps) {
-  let {isOver, yielded} = resumeSteps(steps);
-
-  while (!isOver) {
-    const outcome = await runStepInRootProcess(yielded);
-    ({isOver, yielded} = resumeSteps(steps, outcome));
-  }
-
-  return yielded;
-}
-
-async function runStepInRootProcess({promise, module, name, args}) {
-  if (promise === undefined) {
-    return callRaw(moduleProxy(module), name, args);
-  }
-
-  return promise.then(
-    (returned) => ({returned}),
-    (error) => ({thrown: error}),
-  );
-}
-
-// Runs the steps in a new process, and returns once it has ended. One that waits forever never ends, so
-// the runner's time limit ends the run.
+// The steps of a case or a scope are written as a generator, which runSteps() runs. It yields each call
+// to make as {module, name, args}, with the names as strings, and gets the call's outcome back, as
+// {returned} or {thrown}. A step can also be {promise}, which the run waits for, with the value it resolves
+// to or the error it's rejected with as the outcome. What the generator returns is the result of the run.
+//
+// All the steps run in one new process, which can wait for a message, as in Common Test and in ExUnit.
+// This returns once the process has ended. One that waits forever never ends, so the runner's time limit
+// ends the run.
 //
 // A step can end the process too, with an exit signal or an error that blocks can't catch. The step's
 // outcome is then the process's own, and a new process goes on with the next step, as Common Test runs
@@ -706,7 +656,7 @@ async function runStepInRootProcess({promise, module, name, args}) {
 // page runs it then too). It fails such a case even when the process ended normally, as one that
 // hibernated does, so the same goes for a step here. A step {end: reason} ends the process on purpose, and
 // its outcome is the process's own too.
-async function runStepsInProcess(steps) {
+async function runSteps(steps) {
   // isOver tells whether the generator has returned or thrown. outcome is the one of the last step, or
   // of the whole run at the end.
   const run = {isOver: false, outcome: undefined, steps};
@@ -1027,13 +977,8 @@ function* testContext(module, name, context) {
 
 // Starts the processes of ExUnit that on_exit/2, start_supervised/2 and capture_io/2 need, and lets the
 // running process use the first two. They aren't linked to it, so that they outlive it. Returns its PID
-// for runOnExit(), or null with pausable execution off, where there are no processes, so these functions
-// fail.
+// for runOnExit().
 function* startExUnit() {
-  if (ERTS.scheduler === null) {
-    return null;
-  }
-
   for (const name of ["Elixir.ExUnit.Server", "Elixir.ExUnit.CaptureServer"]) {
     yield* callOrThrow("gen_server", "start", [
       Type.tuple([Type.atom("local"), Type.atom(name)]),
@@ -1050,8 +995,9 @@ function* startExUnit() {
 }
 
 // Ends the process of the test, waits until the processes it supervised have stopped and runs its on_exit
-// callbacks, latest first, as ExUnit does. Takes what startExUnit() returned. Returns the result as JSON
-// when one of them failed, and undefined otherwise. There is no time limit, since the runner has one.
+// callbacks, latest first, as ExUnit does. Takes what startExUnit() returned, or null when it failed, which
+// leaves nothing to run. Returns the result as JSON when one of them failed, and undefined otherwise. There
+// is no time limit, since the runner has one.
 function* runOnExit(pid) {
   if (pid === null) {
     return undefined;
@@ -1287,16 +1233,8 @@ export async function runCase(run, module, name) {
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting
 // one. Takes the entries of the manually ported Elixir functions, the ones of the error bundle
 // included, since the page holds all the functions (see Compiler.render_ported_functions/2).
-export function start(
-  {config, pausableExecution, pcre2Version},
-  portedEntries,
-) {
+export function start({config, pcre2Version}, portedEntries) {
   globalThis.Hologram.config = config;
-
-  // Set before the functions are defined, since pausable ones read it then.
-  if (pausableExecution) {
-    ERTS.scheduler = Scheduler;
-  }
 
   FileSystem.provideDeps({Bitstring, DroppedFileRegistry, ERTS, Type});
   ERTS.fileSystem = FileSystem;
@@ -1313,12 +1251,6 @@ export function start(
   PortedFunctions.entries = portedEntries;
   PortedFunctions.define();
   ScriptRegistry.defineLoaded(deps);
-
-  // The last step of ct:log and ct:pal. It sends the message to Common Test's logger process, which the
-  // client doesn't have. With pausable execution off it isn't compiled for the page, so this one runs and
-  // drops the message. With it on it's compiled and its module calls it directly, not this one: it finds
-  // no logger and prints the message.
-  replaceFunction("ct_logs", "cast", 1, () => Type.atom("ok"));
 
   // The compiled one needs Common Test's processes, which the client doesn't have. The runner limits
   // how long a case may run (see Hologram.Test.StdlibRunner), so no timetrap is set.

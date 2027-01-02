@@ -17,12 +17,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # recv_marker_use, which comes before the loop, moves the cursor to the marker, and
   # recv_marker_clear drops the marker once no receive needs it. See assets/js/erts/mailbox.mjs.
   #
-  # In pausable mode wait ends the block, and the process waits until it gets a message. The cursor
-  # stays where it is, so the function goes on at loop_rec with the new message, also when it's a
-  # priority one, which goes in before the ordinary ones. The x registers aren't kept, as on the BEAM.
-  # wait_timeout does the same, and when the timeout passes first, the function goes on at the code
-  # after it, which starts with the timeout instruction. In plain mode both raise when the
-  # process would have to wait.
+  # wait ends the block, and the process waits until it gets a message. The cursor stays where it is,
+  # so the function goes on at loop_rec with the new message, also when it's a priority one, which
+  # goes in before the ordinary ones. The x registers aren't kept, as on the BEAM. wait_timeout does
+  # the same, and when the timeout passes first, the function goes on at the code after it, which
+  # starts with the timeout instruction. A function with a receive is always pausable, so neither has
+  # a plain version.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
@@ -103,26 +103,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   def encode(:timeout, context), do: {"Interpreter.receiveReset();", context}
 
   # Process.info/2 can read the stacktrace of a waiting process, so the location is written first.
-  def encode({:wait, {:f, label}}, %Context{mode: :pausable} = context) do
+  def encode({:wait, {:f, label}}, context) do
     {js, new_context} = Blocks.wait(context, label)
     {[Context.location_js(context), js], new_context}
   end
 
-  # It always throws, so the jump back to the loop isn't written.
-  def encode({:wait, {:f, _label}}, context),
-    do: {"Interpreter.raiseReceiveWouldWait();", context}
-
   # A bad timeout raises an error, so the location is written first.
-  def encode({:wait_timeout, {:f, label}, src}, %Context{mode: :pausable} = context) do
+  def encode({:wait_timeout, {:f, label}, src}, context) do
     {js, new_context} = Blocks.wait_timeout(context, label, src)
     {[Context.location_js(context), js], new_context}
-  end
-
-  # It returns only when the timeout is 0, and then the timeout instruction after it runs. Otherwise
-  # it throws, so the jump back to the loop isn't written.
-  def encode({:wait_timeout, {:f, _label}, src}, context) do
-    {timeout, new_context} = Context.operand(context, src)
-
-    {[Context.location_js(context), "Interpreter.receiveWaitTimeout(#{timeout});"], new_context}
   end
 end

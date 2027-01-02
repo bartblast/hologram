@@ -7710,7 +7710,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "dumps the compile state with the bundles it built", %{opts: opts} do
       run(opts)
 
-      {19, compile_state} = load_compile_state_dump(opts)
+      {21, compile_state} = load_compile_state_dump(opts)
       state = cache_state()
 
       assert compile_state.pages == PLT.get_all(state.pages_plt)
@@ -7733,7 +7733,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
 
-      {19, compile_state} = load_compile_state_dump(opts)
+      {21, compile_state} = load_compile_state_dump(opts)
       assert compile_state.pending_pages == pending_pages
     end
 
@@ -7952,7 +7952,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_built_bundles(fn -> run(opts) end) ==
                @num_pages + 2 + num_chunk_bundles()
 
-      assert {19, _compile_state} = load_compile_state_dump(opts)
+      assert {21, _compile_state} = load_compile_state_dump(opts)
     end
 
     # Stands for a compile killed between the call graph dump and the module info dump: the graph
@@ -8065,7 +8065,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       %{js_input_paths: js_input_paths, pages_plt: pages_plt, runtime: runtime} = cache_state()
       {:ok, page_state} = PLT.get(pages_plt, Module3)
-      {19, compile_state} = load_compile_state_dump(opts)
+      {21, compile_state} = load_compile_state_dump(opts)
 
       fixture_paths =
         Enum.map(
@@ -8322,7 +8322,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps the optional subsystems the runtime bundle was built with", %{opts: opts} do
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
     end
 
     # The test build declares entity types, so its runtime carries the data layer: the bundle's
@@ -8347,7 +8347,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer]
       assert bundled_dev_tools_files() == []
 
       # What every build reads of live reload stays.
@@ -8362,29 +8362,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(opts)
 
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
-      assert bundled_dev_tools_files() == @dev_tools_files
-    end
-
-    test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      Application.put_env(:hologram, :pausable_execution, false)
-
-      run_building(opts, [])
-
       assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
-
-      sources = runtime_sources()
-
-      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
-      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
-      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/mailbox.mjs"))
+      assert bundled_dev_tools_files() == @dev_tools_files
     end
 
     test "bundles the scheduler into the runtime", %{opts: opts} do
       run(opts)
-
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
 
       sources = runtime_sources()
 
@@ -8393,21 +8376,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     test "bundles no worker pool into the runtime by default", %{opts: opts} do
       run(opts)
-
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
-      assert bundled_worker_pool_files() == []
-    end
-
-    test "bundles no worker pool into the runtime when pausable execution is off", %{opts: opts} do
-      on_exit(fn ->
-        Application.delete_env(:hologram, :pausable_execution)
-        Application.delete_env(:hologram, :worker_pool)
-      end)
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      Application.put_env(:hologram, :worker_pool, true)
-
-      run_building(opts, [])
 
       assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
       assert bundled_worker_pool_files() == []
@@ -8426,7 +8394,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert recorded_built.() == [[:runtime]]
 
       assert cache_state().runtime.subsystems ==
-               [:data_layer, :dev_tools, :scheduler, :threads, :worker_pool]
+               [:data_layer, :dev_tools, :threads, :worker_pool]
 
       assert bundled_worker_pool_files() == @worker_pool_files
       test_runtime_bundle(opts)
@@ -8514,51 +8482,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute Module21 in PLT.get!(pages_plt, Module24).chunk_types
     end
 
-    test "the running VM builds the call graph again when pausable execution changes", %{
-      opts: opts
-    } do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-
-      # One of the edges only pausable execution adds.
-      server_edge? = fn ->
-        cache_state().call_graph
-        |> CallGraph.edges()
-        |> Enum.member?({{:gen_server, :start, 3}, {:gen_server, :init_it, 6}})
-      end
-
-      run_building(opts, [])
-      assert server_edge?.()
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      run_building(opts, [])
-      refute server_edge?.()
-
-      Application.put_env(:hologram, :pausable_execution, true)
-      run_building(opts, [])
-      assert server_edge?.()
-    end
-
-    test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
-      opts: opts
-    } do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      run_building(opts, [])
-      Cache.reset()
-
-      Application.put_env(:hologram, :pausable_execution, true)
-
-      assert count_built_bundles(fn -> run(opts) end) ==
-               @num_pages + 2 + num_chunk_bundles()
-
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
-      test_runtime_bundle(opts)
-
-      # The file system's script is built only with pausable execution on too.
-      assert [_digest] = load_chunk_registry_items(opts)[{:type, :file_system}]
-    end
-
     test "rebuilds only the runtime when the subsystems it was built with differ",
          %{opts: opts} do
       run(opts)
@@ -8572,7 +8495,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(Keyword.put(opts, :bundles_built, record_built))
 
       assert recorded_built.() == [[:runtime]]
-      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools, :scheduler]
+      assert cache_state().runtime.subsystems == [:data_layer, :dev_tools]
       test_runtime_bundle(opts)
     end
 
@@ -11288,24 +11211,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       end
     end
 
-    test "compiles a function with a loop as pausable when pausable execution is on only", %{
-      opts: opts
-    } do
-      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+    test "compiles a function with a loop as pausable", %{opts: opts} do
+      run_building(opts, [Module1])
 
-      for pausable_execution? <- [false, true, false] do
-        Application.put_env(:hologram, :pausable_execution, pausable_execution?)
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
+      run_building(opts, [Module1])
 
-        # A change of the setting builds the call graph again, without the call added to the kept one.
-        File.rm(erlang_beam_path())
-        run_building(opts, [Module1])
-
-        call_missing_erlang_module({Module1, :template, 0})
-        write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
-        run_building(opts, [Module1])
-
-        assert pausable?(@erlang_module) == pausable_execution?
-      end
+      assert pausable?(@erlang_module)
     end
 
     test "compiles a function again when an edit of the one it calls makes it pausable or plain",
@@ -13433,36 +13346,6 @@ defmodule Mix.Tasks.Compile.HologramTest do
       removed_record = build_incrementally(page_opts)
       assert list_loading_pages.(page_opts) == []
       assert removed_record.bundles.runtime == initial_record.bundles.runtime
-    end
-
-    # Without pausable execution a port that waits for a promise only raises.
-    @tag timeout: 600_000
-    test "build no script with the file system when pausable execution is off", %{opts: opts} do
-      on_exit(fn ->
-        Application.delete_env(:hologram, :pausable_execution)
-        unload(IncrementalBuild.WaitingPage)
-      end)
-
-      Application.put_env(:hologram, :pausable_execution, false)
-
-      edit_incremental_source(
-        IncrementalBuild.WaitingPage,
-        waiting_page_source("WaitingPage", "page", "File.read(params.path)")
-      )
-
-      build_from_scratch(put_incremental_pages(opts))
-
-      assert :file_system in page_state(IncrementalBuild.WaitingPage).chunk_types
-
-      signatures = Map.keys(cache_state().chunks.bundle_infos)
-      refute MapSet.new([:file_system]) in signatures
-
-      registry_keys =
-        opts
-        |> load_chunk_registry_items()
-        |> Map.keys()
-
-      refute {:type, :file_system} in registry_keys
     end
 
     # The client opens only raw files, so nothing needs the process of an open file, nor the code that

@@ -30,7 +30,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.StringTest do
   ]
 
   setup_all do
-    [prepared_other_modules: prepare_other_modules(elixir_modules(String))]
+    [prepared_other_modules: prepare_other_modules(elixir_modules(String), main: String)]
   end
 
   test "String", %{prepared_other_modules: prepared_other_modules, tmp_dir: tmp_dir} do

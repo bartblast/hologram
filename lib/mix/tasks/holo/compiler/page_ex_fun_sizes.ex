@@ -28,6 +28,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.DynamicCallGate
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Reflection
 
   @requirements ["app.config"]
@@ -48,8 +49,14 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
       )
       |> filter_elixir_mfas()
 
+    # The sets a build compiles the page's functions with.
+    mfa_sets = %{
+      pausable_mfas: PausableFunctions.list(call_graph.erlang_info_plt),
+      server_only_mfas: CallGraph.server_only_mfas(call_graph)
+    }
+
     mfas
-    |> calculate_fun_sizes(call_graph.erlang_info_plt, CallGraph.server_only_mfas(call_graph))
+    |> calculate_fun_sizes(call_graph.erlang_info_plt, mfa_sets)
     |> sort_by_size_and_mfa()
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
     |> IO.inspect(limit: :infinity)
@@ -68,7 +75,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
 
   # Each module's BEAM file is read once. The module's other functions are given as ones another bundle
   # has, so the JS of a function doesn't hold the local functions it calls.
-  defp calculate_fun_sizes(mfas, erlang_info_plt, server_only_mfas) do
+  defp calculate_fun_sizes(mfas, erlang_info_plt, mfa_sets) do
     mfas
     |> Enum.group_by(
       fn {module, _fun, _arity} -> module end,
@@ -78,21 +85,21 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
       info = PLT.get!(erlang_info_plt, module)
       compiled_functions = Enum.filter(functions, &compiled?(info, &1))
 
-      calculate_module_fun_sizes(module, compiled_functions, info, server_only_mfas)
+      calculate_module_fun_sizes(module, compiled_functions, info, mfa_sets)
     end)
   end
 
   # A module with no compiled functions may have no BEAM file to read.
-  defp calculate_module_fun_sizes(_module, [], _info, _server_only_mfas), do: []
+  defp calculate_module_fun_sizes(_module, [], _info, _mfa_sets), do: []
 
-  defp calculate_module_fun_sizes(module, functions, info, server_only_mfas) do
+  defp calculate_module_fun_sizes(module, functions, info, mfa_sets) do
     beam_file =
       info.beam_path
       |> File.read!()
       |> CompiledErlang.beam_file()
 
     Enum.map(functions, fn {fun, arity} = function ->
-      size = compiled_fun_size(beam_file, function, info.skipped, server_only_mfas)
+      size = compiled_fun_size(beam_file, function, info.skipped, mfa_sets)
 
       {{module, fun, arity}, size}
     end)
@@ -104,7 +111,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     CompiledErlang.compiled?(info, function) and not MapSet.member?(info.skipped, function)
   end
 
-  defp compiled_fun_size(beam_file, function, skipped, server_only_mfas) do
+  defp compiled_fun_size(beam_file, function, skipped, mfa_sets) do
     external =
       for %{name: name, arity: arity} <- beam_file.functions,
           {name, arity} != function,
@@ -115,7 +122,8 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     |> Bytecode.compile(Bytecode.families(),
       external: external,
       functions: MapSet.new([function]),
-      server_only_mfas: server_only_mfas,
+      pausable_mfas: mfa_sets.pausable_mfas,
+      server_only_mfas: mfa_sets.server_only_mfas,
       skip: skipped,
       stacktraces?: Hologram.client_stacktraces?()
     )

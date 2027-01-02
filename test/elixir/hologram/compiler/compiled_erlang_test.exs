@@ -1021,7 +1021,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
     end
 
     @tag :tmp_dir
-    test "covers the code of the compiler's modules, the OTP and Elixir versions and the pausable execution setting",
+    test "covers the code of the compiler's modules and the OTP and Elixir versions",
          %{js_dir: js_dir, module: module} do
       path = beam_path(module)
 
@@ -1034,8 +1034,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], [], compiler_digests, otp_version, System.version(), true,
-         false}
+        {path, beam_digest, [], [], [], compiler_digests, otp_version, System.version(), false}
         |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
 
@@ -1193,7 +1192,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
 
       expected =
         {path, beam_digest, hidden, [{type, keys}], [], compiler_digests, otp_version,
-         System.version(), true, false}
+         System.version(), false}
         |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
 
@@ -1210,8 +1209,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
       otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
       expected =
-        {path, beam_digest, [], [], ported, compiler_digests, otp_version, System.version(), true,
-         true}
+        {path, beam_digest, [], [], ported, compiler_digests, otp_version, System.version(), true}
         |> :erlang.term_to_binary([:deterministic, minor_version: 2])
         |> :erlang.md5()
 

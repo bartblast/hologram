@@ -12,6 +12,7 @@ import {
   setDevTools,
   sinon,
   snapshotKeyOf,
+  stubActionFunction,
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
@@ -42,7 +43,6 @@ import Client from "../../assets/js/client.mjs";
 import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
-import ERTS from "../../assets/js/erts.mjs";
 import ErrorCode from "../../assets/js/error_code.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
@@ -2453,8 +2453,6 @@ describe("PageMount", () => {
     describe("the processes they run in, once the page is left", () => {
       const cid = Type.bitstring("page");
 
-      let originalScheduler;
-
       const takeProcess = () =>
         ComponentProcesses.take(
           PageEpochs.componentsEpoch,
@@ -2463,16 +2461,13 @@ describe("PageMount", () => {
         );
 
       beforeEach(() => {
-        originalScheduler = ERTS.scheduler;
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = Scheduler;
       });
 
       afterEach(() => {
         ComponentProcesses.reset();
         Scheduler.reset();
-        ERTS.scheduler = originalScheduler;
       });
 
       it("go on while a snapshot can restore the page, which finds them again", async () => {
@@ -3560,24 +3555,11 @@ describe("PageMount", () => {
         rejections = [];
         seenStates = [];
 
-        const callNamedFunctionStub = sinon
-          .stub(Interpreter, "callNamedFunction")
-          .callsFake((module, fun, args, context) => {
-            if (Type.atomToString(fun) !== "action") {
-              return callNamedFunctionStub.wrappedMethod(
-                module,
-                fun,
-                args,
-                context,
-              );
-            }
+        stubActionFunction((name, _params, componentStruct) => {
+          ran.push(`${Type.atomToString(name)} on ${pageName()}`);
 
-            const [name, _params, componentStruct] = Type.listToArray(args);
-
-            ran.push(`${Type.atomToString(name)} on ${pageName()}`);
-
-            return bodies[Type.atomToString(name)](componentStruct);
-          });
+          return bodies[Type.atomToString(name)](componentStruct);
+        });
 
         // The rejection of an action goes on to the "unhandledrejection" listener, which would fail
         // the test here.
@@ -3602,7 +3584,7 @@ describe("PageMount", () => {
       afterEach(() => {
         goToStub.restore();
         sendCommandStub.restore();
-        Interpreter.callNamedFunction.restore();
+        Interpreter.namedFunction.restore();
         Renderer.refreshDerived.restore();
         BackForward.untaggedEntriesMayBeStale = false;
 

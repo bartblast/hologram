@@ -538,6 +538,12 @@ defmodule Hologram.Framework do
   @spec elixir_stdlib_refused_deps :: %{mfa => [mfa]}
   def elixir_stdlib_refused_deps, do: stdlib_deps().refused_deps
 
+  # The same for the given call graph of the standard library, so that a test can give one with
+  # refused functions.
+  @doc false
+  @spec elixir_stdlib_refused_deps(CallGraph.t()) :: %{mfa => [mfa]}
+  def elixir_stdlib_refused_deps(call_graph), do: stdlib_deps(call_graph).refused_deps
+
   @doc """
   Returns whether each Erlang function of the Elixir standard library's call graph runs on the
   client, on the running Elixir and Erlang/OTP versions.
@@ -1144,14 +1150,19 @@ defmodule Hologram.Framework do
   # seconds to build.
   defp stdlib_deps do
     call_graph = start_stdlib_call_graph()
+    deps = stdlib_deps(call_graph)
+    CallGraph.stop(call_graph)
 
+    deps
+  end
+
+  defp stdlib_deps(call_graph) do
     refused_mfas =
       call_graph
       |> refused_elixir_mfas()
       |> MapSet.new()
 
     graph = CallGraph.get_graph(call_graph)
-    CallGraph.stop(call_graph)
 
     # Listed once, since asking the code server about every function each one reaches takes most of
     # a minute.

@@ -936,7 +936,6 @@ defmodule Mix.Tasks.Compile.Hologram do
       # to every listing of pages, the kept pages' relisting included.
       gate = %{
         ir_plt: ir_plt,
-        pausable_execution?: call_graph.pausable_execution?,
         runtime: runtime_dynamic_calls
       }
 
@@ -3575,12 +3574,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the sync handshake and the sync constants statement, and decides whether the build serves a
   # data model bundle (see Hologram.Compiler.data_model_bundle/3), the dev tools when live reload or
   # the client error overlay is on (see Hologram.Compiler.live_reload?/0 and
-  # Hologram.client_error_overlay?/0), since nothing calls them with both off, the scheduler when
-  # pausable execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry,
-  # so that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1), and the
-  # worker pool, with the channels between its threads, when its setting is on (see
-  # Hologram.worker_pool?/0) and the scheduler ships, since a worker runs its calls on it. Only the
-  # runtime depends on the pool's setting, so the bundle inputs don't carry it, and flipping it
+  # Hologram.client_error_overlay?/0), since nothing calls them with both off, and the worker pool,
+  # with the channels between its threads, when its setting is on (see Hologram.worker_pool?/0). Only
+  # the runtime depends on the pool's setting, so the bundle inputs don't carry it, and flipping it
   # rebuilds the runtime alone (see keep_runtime_bundle?/3).
   defp runtime_subsystems(entity_types) do
     data_layer = if entity_types == [], do: [], else: [:data_layer]
@@ -3588,14 +3584,9 @@ defmodule Mix.Tasks.Compile.Hologram do
     dev_tools =
       if Compiler.live_reload?() or Hologram.client_error_overlay?(), do: [:dev_tools], else: []
 
-    scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
+    worker_pool = if Hologram.worker_pool?(), do: [:threads, :worker_pool], else: []
 
-    worker_pool =
-      if Hologram.worker_pool?() and Hologram.pausable_execution?(),
-        do: [:threads, :worker_pool],
-        else: []
-
-    data_layer ++ dev_tools ++ scheduler ++ worker_pool
+    data_layer ++ dev_tools ++ worker_pool
   end
 
   defp compiler_enabled? do
@@ -3659,13 +3650,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # that edit too, so their bundles are rebuilt with the ones the edit reaches (see
   # CallGraph.list_modules_reaching/2). That walk stops at protocol functions, but a protocol's
   # dispatcher always counts as able to pause (see Hologram.Compiler.Bytecode.PauseTargets), so the
-  # set never changes through a protocol. Turning the setting on or off rebuilds every bundle (see
-  # Hologram.Compiler.build_bundle_inputs/1).
-  defp list_pausable_mfas(erlang_info_plt) do
-    if Hologram.pausable_execution?(),
-      do: PausableFunctions.list(erlang_info_plt),
-      else: MapSet.new()
-  end
+  # set never changes through a protocol.
+  defp list_pausable_mfas(erlang_info_plt), do: PausableFunctions.list(erlang_info_plt)
 
   # The types that decide the chunks each of the batch's pages preloads, sorted: the struct types its
   # client code names, with the regex scripts its functions need (see
@@ -3877,18 +3863,14 @@ defmodule Mix.Tasks.Compile.Hologram do
   # info reuse guard takes. The kept module infos are the proof that the kept IR PLT and call graph
   # are exactly in line with them, whatever another VM wrote to the build dir since, and they are
   # trusted only between two finished compiles (the cache keeps the editable modules then). Without
-  # them (the first compile in a VM, or after a failed one), or when the pausable execution setting
-  # is no longer the one the kept graph was built with, the cache is emptied and the build dir is the
-  # before picture: the graph comes from its dump and the module info dump written next to it says
+  # them (the first compile in a VM, or after a failed one), the cache is emptied and the build dir is
+  # the before picture: the graph comes from its dump and the module info dump written next to it says
   # what changed. The compile state dump next to them is the after picture, what the bundles on disk
   # were built from.
   defp load_before_state(build_dir, paths, sup) do
     kept_cache = Cache.get()
 
-    pausable_setting_changed? =
-      kept_cache.call_graph.pausable_execution? != Hologram.pausable_execution?()
-
-    if kept_cache.editable_modules == nil or pausable_setting_changed? do
+    if kept_cache.editable_modules == nil do
       :ok = Cache.reset_kept_state()
       cache = Cache.get()
 
@@ -3897,13 +3879,12 @@ defmodule Mix.Tasks.Compile.Hologram do
       # against it would report no changes and leave the empty graph with nothing to patch. Neither
       # is a graph dump whose module info dump was deleted: diffing against no infos would report no
       # module as removed, and the graph would keep the vertices and edges of the modules deleted
-      # since the dump (see CallGraph.patch/2). Neither is a graph dump of another dump version or of
-      # the other pausable execution setting, which the graph does not load (see CallGraph.load/2).
-      # Without a graph dump every module counts as added, of which the pages and the broadcast
-      # callers are patched in, and the graph is grown from them (see
-      # Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that stopped writing
-      # them left the before picture marker (see compile/1): the graph can be from an edit the infos
-      # are from before.
+      # since the dump (see CallGraph.patch/2). Neither is a graph dump of another dump version,
+      # which the graph does not load (see CallGraph.load/2). Without a graph dump every module counts
+      # as added, of which the pages and the broadcast callers are patched in, and the graph is grown
+      # from them (see Hologram.Compiler.build_reach!/2). Nor are the dumps while a compile that
+      # stopped writing them left the before picture marker (see compile/1): the graph can be from an
+      # edit the infos are from before.
       {module_info_plt, dump_stamp} =
         with false <- paths.before_picture_pending?,
              true <- File.exists?(paths.call_graph_dump_path),

@@ -394,12 +394,7 @@ describe("Erlang_Code_Server", () => {
           isEnsuring,
         );
 
-      beforeEach(() => {
-        ERTS.scheduler = Scheduler;
-      });
-
       afterEach(() => {
-        ERTS.scheduler = null;
         CodeLoader.compileModule = compileModule;
       });
 

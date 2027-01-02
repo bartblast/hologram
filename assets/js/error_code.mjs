@@ -2,6 +2,7 @@
 
 import App from "./app.mjs";
 import Bitstring from "./bitstring.mjs";
+import ERTS from "./erts.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
@@ -194,7 +195,7 @@ export default class ErrorCode {
     };
 
     stub.entry = () => {
-      const {state} = Interpreter.scheduler();
+      const {state} = ERTS.scheduler;
       const args = state.x.slice(0, arity);
       const fun = definedFunction();
 

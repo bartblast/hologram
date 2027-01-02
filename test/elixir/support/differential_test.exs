@@ -6,6 +6,7 @@ defmodule Hologram.Test.DifferentialTest do
 
   import Hologram.Test.Differential
 
+  alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Test.MadeFun
@@ -482,7 +483,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "compilable/2 skips C functions and keeps their callers" do
     {:lists, binary, _file} = :code.get_object_code(:lists)
 
-    {kept, skipped} = compilable(BeamFile.read(binary), families())
+    {kept, skipped} = compilable(BeamFile.read(binary), Bytecode.families())
 
     assert skipped[{:keysearch, 3}] == :c_function
     assert skipped[{:reverse, 2}] == :c_function
@@ -562,7 +563,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "compilable/2 skips NIFs and keeps their callers" do
     {:crypto, binary, _file} = :code.get_object_code(:crypto)
 
-    {kept, skipped} = compilable(BeamFile.read(binary), families())
+    {kept, skipped} = compilable(BeamFile.read(binary), Bytecode.families())
 
     assert skipped[{:hash_nif, 2}] == :c_function
     refute Map.has_key?(skipped, {:hash, 2})
@@ -650,7 +651,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "a module run raises on hand-picked args of another arity for a skipped function", %{
     tmp_dir: tmp_dir
   } do
-    families = families() -- [Instructions.Collections]
+    families = Bytecode.families() -- [Instructions.Collections]
 
     assert_raise ArgumentError, "the :args of pair/1 hold [], which isn't 1 args", fn ->
       run_module(run_binary(), tmp_dir,
@@ -662,7 +663,7 @@ defmodule Hologram.Test.DifferentialTest do
   end
 
   test "a module run skips a function it can't compile", %{tmp_dir: tmp_dir} do
-    families = families() -- [Instructions.Collections]
+    families = Bytecode.families() -- [Instructions.Collections]
     run = run_module(run_binary(), tmp_dir, only: [{:id, 1}, {:pair, 1}], families: families)
 
     assert %{{:pair, 1} => {:cant_compile, _message}} = run.skipped_functions
@@ -672,7 +673,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "a module run counts a dynamic call to an export it can't compile as missing", %{
     tmp_dir: tmp_dir
   } do
-    families = families() -- [Instructions.Collections]
+    families = Bytecode.families() -- [Instructions.Collections]
     run = run_module(run_binary(), tmp_dir, only: [{:pair, 1}, {:dyn, 1}], families: families)
 
     assert %{{:pair, 1} => {:cant_compile, _message}} = run.skipped_functions
@@ -808,7 +809,7 @@ defmodule Hologram.Test.DifferentialTest do
         run_module(run_binary(), tmp_dir,
           only: [id: 1, pair: 1],
           # So pair/1 can't compile.
-          families: families() -- [Instructions.Collections],
+          families: Bytecode.families() -- [Instructions.Collections],
           ported: [{:differential_test_run, :pair, 1}],
           setup_js: ported_setup_js("[x, x]")
         )
@@ -877,7 +878,7 @@ defmodule Hologram.Test.DifferentialTest do
 
       # So neither pair/1 can compile, and run/1 is skipped too unless the main module's one counts as
       # ported.
-      families = families() -- [Instructions.Collections]
+      families = Bytecode.families() -- [Instructions.Collections]
       other_modules = [run_binary()]
       ported = [{:differential_test_ported_both, :pair, 1}, {:differential_test_run, :pair, 1}]
 
@@ -897,7 +898,12 @@ defmodule Hologram.Test.DifferentialTest do
         setup_js: setup_js
       ]
 
-      prepared = prepare_other_modules(other_modules, families: families, ported: ported)
+      prepared =
+        prepare_other_modules(other_modules,
+          families: families,
+          main: main_binary,
+          ported: ported
+        )
 
       [given_run, prepared_run] =
         for other_modules_opts <- [
@@ -923,13 +929,20 @@ defmodule Hologram.Test.DifferentialTest do
     opts = [
       only: [f: 1],
       args: %{{:f, 1} => [[1]]},
+      seed: 7,
       setup_js: pausable_setup_js("x", ~s'Type.atom("pausable")')
     ]
 
     plain_run = run_module(binary, tmp_dir, opts)
+    script_path = Path.join(tmp_dir, "run.mjs")
+    script = File.read!(script_path)
 
     assert plain_run.passed > 0
     assert plain_run.different == []
+
+    # The seed makes the calls, so it has to be the same for the scripts to be.
+    assert run_module(binary, tmp_dir, [{:pausable, :listed} | opts]) == plain_run
+    assert File.read!(script_path) == script
 
     pausable_run = run_module(binary, tmp_dir, [{:pausable, @pausable_mfas} | opts])
 
@@ -1053,7 +1066,7 @@ defmodule Hologram.Test.DifferentialTest do
     [given_run, prepared_run] =
       for other_modules_opt <- [
             {:other_modules, other_modules},
-            {:prepared_other_modules, prepare_other_modules(other_modules)}
+            {:prepared_other_modules, prepare_other_modules(other_modules, main: Enum)}
           ] do
         assert_module_runs_like_beam(Enum, tmp_dir, [other_modules_opt | opts])
       end
@@ -1066,7 +1079,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "a run raises on :other_modules or :ported together with :prepared_other_modules", %{
     tmp_dir: tmp_dir
   } do
-    prepared = prepare_other_modules([])
+    prepared = prepare_other_modules([], main: Enum)
 
     for {name, value} <- [other_modules: [Range], ported: [{Enum, :map, 2}]],
         run <- [&run_module/3, &assert_module_runs_like_beam/3] do
@@ -1076,6 +1089,24 @@ defmodule Hologram.Test.DifferentialTest do
                      run.(Enum, tmp_dir, [{:prepared_other_modules, prepared}, {name, value}])
                    end
     end
+  end
+
+  test "a run raises on modules prepared for another main module", %{tmp_dir: tmp_dir} do
+    prepared = prepare_other_modules([], main: run_binary())
+
+    assert_raise ArgumentError,
+                 ~r/^the modules were prepared for another main module than Enum /,
+                 fn ->
+                   run_module(Enum, tmp_dir,
+                     calls: 1,
+                     only: [reverse: 1],
+                     prepared_other_modules: prepared
+                   )
+                 end
+  end
+
+  test "prepare_other_modules/2 requires :main" do
+    assert_raise KeyError, ~r/key :main not found/, fn -> prepare_other_modules([], []) end
   end
 
   test "prepare_other_modules/2 loads the modules and leaves out what it can't compile" do
@@ -1093,7 +1124,7 @@ defmodule Hologram.Test.DifferentialTest do
         [:debug_info]
       )
 
-    prepared = prepare_other_modules([binary])
+    prepared = prepare_other_modules([binary], main: run_binary())
 
     assert :code.is_loaded(:differential_test_prepared)
     assert [js] = prepared.js
@@ -1103,7 +1134,7 @@ defmodule Hologram.Test.DifferentialTest do
     refute {:differential_test_prepared, :answer, 0} in prepared.removed_exports
 
     ported = [{:differential_test_prepared, :answer, 0}]
-    with_ported = prepare_other_modules([binary], ported: ported)
+    with_ported = prepare_other_modules([binary], main: run_binary(), ported: ported)
 
     assert [ported_js] = with_ported.js
     refute ported_js =~ ~s'(m, "answer", 0,'
@@ -1363,7 +1394,7 @@ defmodule Hologram.Test.DifferentialTest do
       end
 
     assert error.message =~
-             ":differential_test_pausable compiled from bytecode as pausable code with seed"
+             ":differential_test_pausable compiled from bytecode with more pausable functions with seed"
 
     assert error.message =~ "JS:   {:ok, :pausable}"
   end

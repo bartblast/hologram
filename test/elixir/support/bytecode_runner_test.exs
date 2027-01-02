@@ -2,6 +2,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
@@ -424,6 +425,45 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     refute os_process_alive?(os_pid)
   end
 
+  # The lines are written synchronously, so the exit can't lose them, and the exit comes before the
+  # runner's own result lines.
+  test "a failed node run raises with its output without the result lines", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    import {writeSync} from "node:fs";
+    writeSync(1, "first warning\\nBYTECODE_RUNNER_RESULT 1\\nsecond warning\\nBYTECODE_RUNNER_RESULT 2\\nlast error\\n");
+    process.exit(3);
+    """
+
+    error =
+      assert_raise RuntimeError, fn ->
+        run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, setup_js: setup_js)
+      end
+
+    assert error.message ==
+             "node failed with exit status 3. Output without its 2 result lines:\n" <>
+               "first warning\nsecond warning\nlast error\n"
+  end
+
+  test "a node run with a wrong number of results raises with its output without the result lines",
+       %{tmp_dir: tmp_dir} do
+    setup_js = """
+    import {writeSync} from "node:fs";
+    writeSync(1, "first warning\\nBYTECODE_RUNNER_RESULT 1\\nbroken BYTECODE_RUNNER_RESULT 2\\n");
+    process.exit(0);
+    """
+
+    calls = [{:id, [:a]}, {:id, [:b]}]
+
+    error =
+      assert_raise RuntimeError, fn ->
+        run_js(compile_erlang(@identity_source), calls, tmp_dir, setup_js: setup_js)
+      end
+
+    assert error.message ==
+             "expected 2 results from node, got 1. Output without its 1 result lines:\n" <>
+               "first warning\nbroken BYTECODE_RUNNER_RESULT 2\n"
+  end
+
   test "run_beam/3 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 
@@ -594,7 +634,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
         f() -> {bytecode_runner_test_ending:f(7)}.
         """)
 
-      opts = [families: [Ending | families()], other_modules: [other_beam_file]]
+      opts = [families: [Ending | Bytecode.families()], other_modules: [other_beam_file]]
 
       # Only the other module has an instruction of this family, and no test running at the same time
       # uses the family.
@@ -688,7 +728,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     assert Enum.map(opts[:other_modules], &:beam_lib.info(&1)[:module]) == [:io, :lists]
     assert {:lists, :keyfind, 3} in opts[:ported]
-    refute {:io, :execute_request, 3} in opts[:ported]
   end
 
   describe "the :ported option" do
@@ -731,7 +770,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
         {:ok, {{:ported, 1}, {:compiled_g, 1}}}
       ]
 
-      for pausable <- [nil, :all, :listed] do
+      for pausable <- [:listed, :all] do
         assert run_js(binary, calls, tmp_dir,
                  pausable: pausable,
                  ported: ported,
@@ -836,7 +875,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
         g(X) -> {bytecode_runner_test_prepared:g(X)}.
         """)
 
-      prepared = prepare_other_modules([BeamFile.read(other_binary)])
+      prepared = prepare_other_modules([BeamFile.read(other_binary)], main: binary)
 
       [binary: binary, other_binary: other_binary, prepared: prepared]
     end
@@ -905,7 +944,8 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       expected_script = File.read!(script_path)
       File.rm!(script_path)
 
-      prepared = prepare_other_modules([BeamFile.read(other_binary)], ported: ported)
+      prepared =
+        prepare_other_modules([BeamFile.read(other_binary)], main: binary, ported: ported)
 
       assert run_js(binary, calls, tmp_dir,
                prepared_other_modules: prepared,
@@ -917,8 +957,8 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     test "registers the field names of the struct types", %{tmp_dir: tmp_dir} do
       {Range, range_binary, _file} = :code.get_object_code(Range)
-      prepared = prepare_other_modules([BeamFile.read(range_binary)])
       binary = compile_erlang(@identity_source)
+      prepared = prepare_other_modules([BeamFile.read(range_binary)], main: binary)
       calls = [{:id, [{:js, @range_fields_js}]}]
 
       assert run_js(binary, calls, tmp_dir, prepared_other_modules: prepared) ==
@@ -931,7 +971,10 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       tmp_dir: tmp_dir
     } do
       ported = [{:bytecode_runner_test_prepared, :f, 1}, {:another_module, :g, 1}]
-      prepared = prepare_other_modules([BeamFile.read(other_binary)], ported: ported)
+
+      prepared =
+        prepare_other_modules([BeamFile.read(other_binary)], main: binary, ported: ported)
+
       calls = [{:f, [1]}, {:g, [1]}]
 
       assert [js] = prepared.js
@@ -1037,13 +1080,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
         {:bytecode_runner_test_pausable_first, :f, 1}
       ]
 
-      for {pausable, pid} <- [{nil, root}, {:all, spawned}, {list, spawned}] do
+      for {pausable, main_opts, pid} <- [
+            {:listed, [main: binary], root},
+            {:all, [], spawned},
+            {:all, [main: binary], spawned},
+            {list, [], spawned},
+            {list, [main: binary], spawned}
+          ] do
         {results, script} =
           run_with_script(binary, calls, tmp_dir, other_modules: beam_files, pausable: pausable)
 
         assert [{:ok, {^pid, {^pid, 1, {^pid, _atom, _literal}}}}, {:ok, _g}] = results
 
-        prepared = prepare_other_modules(beam_files, pausable: pausable)
+        prepared = prepare_other_modules(beam_files, [{:pausable, pausable} | main_opts])
 
         assert "bytecode_runner_test_shared_atom" in prepared.body_atoms
 
@@ -1116,10 +1165,77 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                    end
     end
 
-    test "can't be prepared with :listed", %{beam_files: beam_files} do
-      assert_raise ArgumentError, ~r/^modules can't be prepared with pausable: :listed/, fn ->
-        prepare_other_modules(beam_files, pausable: :listed)
+    test "can't be prepared with :listed, the default, without :main", %{beam_files: beam_files} do
+      for opts <- [[], [pausable: :listed]] do
+        assert_raise ArgumentError,
+                     ~r/^modules can't be prepared with pausable: :listed without :main/,
+                     fn -> prepare_other_modules(beam_files, opts) end
       end
+    end
+
+    test "a prepared module pauses in a function of the main module that can pause", %{
+      naming_beam_file: naming_beam_file,
+      tmp_dir: tmp_dir
+    } do
+      binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_calls_pausable).
+        -export([f/0, h/0]).
+        f() -> {bytecode_runner_test_names_main:f()}.
+        h() -> receive after 5 -> waited end.
+        """)
+
+      prepared = prepare_other_modules([naming_beam_file], main: binary)
+
+      {results, script} =
+        run_with_script(binary, [f: []], tmp_dir, other_modules: [naming_beam_file])
+
+      assert results == [{:ok, {{:waited}}}]
+
+      assert run_with_script(binary, [f: []], tmp_dir, prepared_other_modules: prepared) ==
+               {results, script}
+    end
+
+    test "raises in a run with another main module than the one they were prepared for", %{
+      beam_files: beam_files,
+      binary: binary,
+      tmp_dir: tmp_dir
+    } do
+      prepared = prepare_other_modules(beam_files, main: binary)
+
+      same_name_binary =
+        compile_erlang("""
+        -module(bytecode_runner_test_calls_pausable).
+        -export([h/0]).
+        h() -> {self()}.
+        """)
+
+      for other_binary <- [same_name_binary, compile_erlang(@identity_source)] do
+        assert_raise ArgumentError,
+                     ~r/^the modules were prepared for another main module than/,
+                     fn ->
+                       run_js(other_binary, [h: []], tmp_dir, prepared_other_modules: prepared)
+                     end
+      end
+    end
+
+    test "raises in a run that skips other functions of the main module", %{
+      beam_files: beam_files,
+      binary: binary,
+      tmp_dir: tmp_dir
+    } do
+      prepared = prepare_other_modules(beam_files, main: binary, skip: MapSet.new(g: 1))
+
+      assert_raise ArgumentError,
+                   "the modules were prepared for a main module with other skipped functions: " <>
+                     "[g: 1], and not []",
+                   fn -> run_js(binary, [h: []], tmp_dir, prepared_other_modules: prepared) end
+
+      assert [{:ok, _pid}] =
+               run_js(binary, [h: []], tmp_dir,
+                 prepared_other_modules: prepared,
+                 skip: MapSet.new(g: 1)
+               )
     end
 
     test "takes :all with no modules", %{binary: binary, spawned: spawned, tmp_dir: tmp_dir} do
@@ -1145,16 +1261,42 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     @root {:js_term, :pid, "#PID<0.0.0>"}
     @spawned {:js_term, :pid, "#PID<0.3.0>"}
 
-    test "is off by default", %{tmp_dir: tmp_dir} do
-      assert run_js(compile_erlang(@self_source), [{:a, []}], tmp_dir) == [{:ok, @root}]
+    test "is :listed by default", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_default).
+      -export([plain/0, waits/0]).
+      plain() -> self().
+      waits() -> receive after 5 -> self() end.
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:plain, []}, {:waits, []}]
+      script_path = Path.join(tmp_dir, "run.mjs")
+
+      results = run_js(binary, calls, tmp_dir)
+      script = File.read!(script_path)
+
+      assert [{:ok, @root}, {:ok, {:js_term, :pid, _text} = waiting_pid}] = results
+      assert waiting_pid != @root
+
+      assert run_js(binary, calls, tmp_dir, pausable: :listed) == results
+      assert File.read!(script_path) == script
     end
 
-    test "takes a list of functions", %{tmp_dir: tmp_dir} do
-      pausable = [{:bytecode_runner_test_pausable, :a, 0}]
-      binary = compile_erlang(@self_source)
+    test "takes a list of functions, next to the listed ones", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_list).
+      -export([a/0, b/0, waits/0]).
+      a() -> self().
+      b() -> self().
+      waits() -> receive after 5 -> done end.
+      """
 
-      assert run_js(binary, [{:a, []}, {:b, []}], tmp_dir, pausable: pausable) ==
-               [{:ok, @spawned}, {:ok, {@root}}]
+      calls = [{:a, []}, {:b, []}, {:waits, []}]
+      pausable = [{:bytecode_runner_test_list, :a, 0}]
+
+      assert run_js(compile_erlang(source), calls, tmp_dir, pausable: pausable) ==
+               [{:ok, @spawned}, {:ok, @root}, {:ok, :done}]
     end
 
     test "takes :all", %{tmp_dir: tmp_dir} do
@@ -1317,8 +1459,10 @@ defmodule Hologram.Test.BytecodeRunnerTest do
       calls = [{:f, []}, {:g, []}]
       expected = [{:error, :exit, :my_reason}, {:ok, :ok}]
 
-      assert run_js(binary, calls, tmp_dir, setup_js: setup_js) == expected
-      assert run_js(binary, calls, tmp_dir, setup_js: setup_js, pausable: :all) == expected
+      opts = [ported: [{:bytecode_runner_test_js, :exit_self, 0}], setup_js: setup_js]
+
+      assert run_js(binary, calls, tmp_dir, opts) == expected
+      assert run_js(binary, calls, tmp_dir, [{:pausable, :all} | opts]) == expected
     end
 
     test "a process that a timer wakes ends its call", %{tmp_dir: tmp_dir} do
@@ -1441,8 +1585,8 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                    fn -> assert_differing_runs(@differing_source, tmp_dir) end
     end
 
-    test "leaves the second run out with pausable: nil", %{tmp_dir: tmp_dir} do
-      assert_differing_runs(@differing_source, tmp_dir, pausable: nil)
+    test "leaves the second run out with pausable: :listed", %{tmp_dir: tmp_dir} do
+      assert_differing_runs(@differing_source, tmp_dir, pausable: :listed)
     end
 
     test "runs the calls once with modules prepared as pausable", %{tmp_dir: tmp_dir} do
