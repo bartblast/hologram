@@ -67,14 +67,13 @@ export default class ActionScheduler {
   // snapshot could restore can become one that a snapshot can, as when a rollback of a deploy makes the
   // tab hold the page's earlier bundle again. So each action is checked afresh, and only the warning is
   // given once (see ActionRunner.warnLeft).
-  static dispatchFromProcess(action, origin) {
+  //
+  // The process is the spawned one whose own code dispatched the action, or null when there is none, as
+  // for an action's code and for a callback JavaScript calls. On a left page such a process most likely
+  // runs because nobody linked it to a component, which gets a warning of its own, whatever happens to
+  // the action.
+  static dispatchFromProcess(action, origin, process = null) {
     const {actorKeyChanges} = origin;
-
-    if (!PageUser.isCurrent(origin.epoch, actorKeyChanges, true)) {
-      ActionRunner.warnUserChanged(action, origin);
-      return;
-    }
-
     const latestEpoch = PageEpochs.latest();
 
     const epoch = PendingActions.isSamePage(origin.epoch, latestEpoch)
@@ -82,6 +81,15 @@ export default class ActionScheduler {
       : origin.epoch;
 
     const isLeft = PageEpochs.isLeft(epoch);
+
+    if (isLeft && process !== null) {
+      ActionRunner.warnUnlessLinked(action, epoch, process);
+    }
+
+    if (!PageUser.isCurrent(origin.epoch, actorKeyChanges, true)) {
+      ActionRunner.warnUserChanged(action, origin);
+      return;
+    }
 
     if (isLeft && BackForward.restorableSnapshots(epoch).length === 0) {
       ActionRunner.warnLeft(action, origin);

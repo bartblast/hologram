@@ -211,6 +211,55 @@ describe("ComponentProcesses", () => {
     });
   });
 
+  describe("isLinked()", () => {
+    let process, spawned;
+
+    beforeEach(() => {
+      process = ComponentProcesses.take(1, cid1, module1);
+      spawned = Scheduler.spawn(() => Scheduler.waitForMessage(null), []);
+      spawned.worksForPage = true;
+    });
+
+    it("is true for a process linked to a component of the page", () => {
+      Scheduler.link(process, spawned);
+
+      assert.isTrue(ComponentProcesses.isLinked(1, spawned));
+    });
+
+    it("is true for the epoch of the page's restore", () => {
+      Scheduler.link(process, spawned);
+      PendingActions.restore(2, PendingActions.list(1));
+
+      assert.isTrue(ComponentProcesses.isLinked(2, spawned));
+    });
+
+    it("is true when the component's process was retired during its action", async () => {
+      Scheduler.link(process, spawned);
+      const promise = runWaitingTurn(process);
+      ComponentProcesses.retire(1, cid1);
+
+      assert.isTrue(ComponentProcesses.isLinked(1, spawned));
+
+      Scheduler.send(process.pid, Type.atom("go_on"));
+      await promise;
+    });
+
+    it("is false for a process that isn't linked", () => {
+      assert.isFalse(ComponentProcesses.isLinked(1, spawned));
+    });
+
+    it("is false for a process linked to a component of another page", () => {
+      ComponentProcesses.take(2, cid1, module1);
+      Scheduler.link(process, spawned);
+
+      assert.isFalse(ComponentProcesses.isLinked(2, spawned));
+    });
+
+    it("is false when no component of the page has had a process", () => {
+      assert.isFalse(ComponentProcesses.isLinked(2, spawned));
+    });
+  });
+
   it("reset()", () => {
     const process = ComponentProcesses.take(1, cid1, module1);
 

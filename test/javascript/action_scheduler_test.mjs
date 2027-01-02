@@ -15,8 +15,10 @@ import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import AwaitingActions from "../../assets/js/awaiting_actions.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
+import ComponentProcesses from "../../assets/js/component_processes.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import JsError from "../../assets/js/errors/js_error.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -25,6 +27,7 @@ import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import PendingActions from "../../assets/js/pending_actions.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -617,6 +620,118 @@ describe("ActionScheduler", () => {
 
       assert.deepStrictEqual(PendingActions.list(0), []);
       assert.equal(clock.countTimers(), 0);
+    });
+
+    describe("given the process that dispatched the action", () => {
+      const unlinkedMessage =
+        "Hologram: a process that isn't linked to a component keeps running after its page has been left, and dispatched an action. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:";
+
+      const spawn = () => {
+        const process = Scheduler.spawn(
+          () => Scheduler.waitForMessage(null),
+          [],
+        );
+
+        process.worksForPage = true;
+
+        return process;
+      };
+
+      let process;
+
+      beforeEach(() => {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+
+        process = spawn();
+        restorableSnapshotsStub.returns([{}]);
+      });
+
+      afterEach(() => {
+        ComponentProcesses.reset();
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      });
+
+      it("warns once for an unlinked process on a left page, and handles the actions as usual", () => {
+        leavePage();
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+        ActionScheduler.dispatchFromProcess(action2, origin, process);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          unlinkedMessage,
+          ":action_1",
+        );
+
+        assert.deepStrictEqual(
+          PendingActions.list(0).map((entry) => entry.action),
+          [action1, action2],
+        );
+      });
+
+      it("warns for each of two processes with one origin", () => {
+        leavePage();
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+        ActionScheduler.dispatchFromProcess(action2, origin, spawn());
+
+        assert.deepStrictEqual(warnStub.args, [
+          [unlinkedMessage, ":action_1"],
+          [unlinkedMessage, ":action_2"],
+        ]);
+      });
+
+      it("warns also when the logged-in user changed", () => {
+        leavePage();
+        sinon.stub(PageUser, "actorKeyChanges").returns(1);
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        assert.deepStrictEqual(warnStub.args, [
+          [unlinkedMessage, ":action_1"],
+          [
+            "Hologram: dropped an action from a process started before the logged-in user changed, and won't report its later ones:",
+            ":action_1",
+          ],
+        ]);
+      });
+
+      it("doesn't warn for a process linked to a component of the page", () => {
+        const resident = ComponentProcesses.take(
+          0,
+          cid1,
+          Type.alias("MyComponent"),
+        );
+
+        Scheduler.link(resident, process);
+        leavePage();
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("doesn't warn when the page is there, never left or restored", () => {
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        PageEpochs.domEpoch = 2;
+        PageEpochs.registryEpoch = 2;
+        PendingActions.restore(2, PendingActions.list(0));
+        ActionScheduler.dispatchFromProcess(action2, origin, process);
+
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("doesn't warn without a process", () => {
+        leavePage();
+
+        ActionScheduler.dispatchFromProcess(action1, origin, null);
+
+        sinon.assert.notCalled(warnStub);
+      });
     });
   });
 

@@ -17536,6 +17536,53 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("isCallbackRunning()", () => {
+    const origin = {epoch: 1, actorKeyChanges: 0};
+
+    it("is false outside a callback, in the root process and in a spawned one", () => {
+      const process = Scheduler.spawn(() => {
+        x[0] = Scheduler.isCallbackRunning();
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.isFalse(process.result);
+      assert.isFalse(Scheduler.isCallbackRunning());
+    });
+
+    it("is true during a callback, also after a nested one, and false after it", () => {
+      const isRunning = Scheduler.withOrigin(origin, () => {
+        assert.isTrue(Scheduler.withOrigin(null, Scheduler.isCallbackRunning));
+        return Scheduler.isCallbackRunning();
+      });
+
+      assert.isTrue(isRunning);
+      assert.isFalse(Scheduler.isCallbackRunning());
+    });
+
+    it("is false after a callback that throws", () => {
+      assert.throws(() =>
+        Scheduler.withOrigin(origin, () => {
+          throw new Error("my message");
+        }),
+      );
+
+      assert.isFalse(Scheduler.isCallbackRunning());
+    });
+
+    it("is false in another process that runs during the callback", () => {
+      const process = Scheduler.spawn(() => {
+        x[0] = Scheduler.isCallbackRunning();
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.withOrigin(origin, () => Scheduler.run());
+
+      assert.isFalse(process.result);
+    });
+  });
+
   describe("isLinkedToAny()", () => {
     it("tells whether holding the residents would pause the process", () => {
       const origin = {epoch: 1, actorKeyChanges: 0};

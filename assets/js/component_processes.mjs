@@ -68,6 +68,23 @@ export default class ComponentProcesses {
     ERTS.scheduler.holdResidents(held);
   }
 
+  // Whether the process is linked to a component of the page of the given epoch in the way that pauses it
+  // while the page is left (see Scheduler.isLinkedToAny).
+  static isLinked(epoch, process) {
+    const page = $.#pages.get(PendingActions.list(epoch));
+
+    if (page === undefined) {
+      return false;
+    }
+
+    const residents = [...page.entries.values()].map((entry) => entry.process);
+
+    return ERTS.scheduler.isLinkedToAny(process, [
+      ...residents,
+      ...page.finishing,
+    ]);
+  }
+
   // Forgets all the processes without ending them, for tests, which reset the scheduler too.
   static reset() {
     $.#pages.clear();

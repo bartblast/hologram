@@ -612,6 +612,9 @@ let walkedLinks = 0;
 // A callEntry() is in progress.
 let calling = false;
 
+// The process that runs a callback JavaScript called (see Scheduler.withOrigin()), or null when none does.
+let callbackProcess = null;
+
 // A run() is scheduled, on a microtask or at the end of the turn, and hasn't started yet.
 let drainScheduled = false;
 
@@ -3596,6 +3599,12 @@ export default class Scheduler {
     return running || calling;
   }
 
+  // Whether the running code is a callback that JavaScript called. It can run in any process, when that
+  // process's own code called the JavaScript.
+  static isCallbackRunning() {
+    return callbackProcess === Scheduler.current();
+  }
+
   // Whether the process is linked to one of the residents in the way that pauses it when they are held, directly
   // or through other processes (see the header).
   static isLinkedToAny(process, residents) {
@@ -4747,12 +4756,16 @@ export default class Scheduler {
   static withOrigin(origin, callable) {
     const process = Scheduler.current();
     const outerOrigin = process.origin;
+    const outerCallbackProcess = callbackProcess;
+
     process.origin = origin;
+    callbackProcess = process;
 
     try {
       return callable();
     } finally {
       process.origin = outerOrigin;
+      callbackProcess = outerCallbackProcess;
     }
   }
 
