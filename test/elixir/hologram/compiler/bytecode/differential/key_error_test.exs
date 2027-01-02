@@ -39,6 +39,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.KeyErrorTest do
     run =
       assert_module_runs_like_beam(KeyError, tmp_dir,
         args: %{{:blame, 2} => Enum.map(exceptions, &[&1, []])},
+        on_beam_limit: :flunk,
         only: [blame: 2],
         prepared_other_modules: prepared_other_modules
       )

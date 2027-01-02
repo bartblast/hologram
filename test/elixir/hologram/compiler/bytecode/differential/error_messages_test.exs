@@ -378,9 +378,6 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorMessagesTest do
     assert different == []
     assert run.passed > 0
 
-    # The calls that went over the BEAM's time or memory limit, so they weren't compared.
-    assert run.limited_calls == []
-
     assert MapSet.new(run.skipped_calls, &elem(&1, 0)) == MapSet.new(missing, &{:missing, &1})
   end
 

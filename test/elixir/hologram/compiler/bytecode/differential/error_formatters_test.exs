@@ -201,6 +201,7 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
       assert_module_runs_like_beam(ErlangError, context.tmp_dir,
         only: [normalize: 2],
         args: %{{:normalize, 2} => calls},
+        on_beam_limit: :flunk,
         prepared_other_modules: context.prepared_other_modules,
         setup_js: BytecodeRunner.ported_functions_js()
       )

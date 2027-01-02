@@ -19,11 +19,14 @@ defmodule Hologram.Test.Differential do
 
   @default_seed 2284
 
-  # A BEAM call running longer, or growing its heap past this many words, is dropped.
-  @beam_timeout 1_000
+  # The milliseconds a BEAM call may take, by what the run does at a limit. A run that drops calls
+  # waits the whole time for each generated call that never ends, and there can be many of them. A
+  # run that flunks waits it out at most once, so its calls can outlast a stall of the machine or of a
+  # process they wait for, like the :user process that the whole test run prints through.
+  @beam_timeouts %{drop: 1_000, flunk: 20_000}
 
-  # This low because a dropped call costs time in proportion to it, and generated args like a huge
-  # repeat count make many of them.
+  # The words a BEAM call may grow its heap to. This low because a dropped call costs time in
+  # proportion to it, and generated args like a huge repeat count make many of them.
   @beam_max_heap_words 1_000_000
 
   @max_reported_differences 10
@@ -426,9 +429,9 @@ defmodule Hologram.Test.Differential do
   BEAM binary with debug info.
 
   Leaves out macros, which run at compile time. Skips the functions `compilable/2` skips and those
-  the generator can't build args for, and drops the calls that run longer than 1 s or grow their heap
-  past 1 M words on the BEAM. What the calls print to stderr on the BEAM, like deprecation warnings,
-  is left out of the output.
+  the generator can't build args for. A call that runs too long, grows its heap past 1 M words or is
+  killed on the BEAM is dropped or flunks the run, as `:on_beam_limit` says. What the calls print to
+  stderr on the BEAM, like deprecation warnings, is left out of the output.
 
   A function outside `:known` with no passing call that returned a value is skipped too, when no
   call passed at all or when some were left out because they reached a function the client lacks,
@@ -455,6 +458,11 @@ defmodule Hologram.Test.Differential do
       `assert_module_runs_like_beam/3` and ignored here. Listing a function doesn't keep it from
       running: one that compiles still runs on the BEAM, and one that can't compile yet will once it
       does. Leave a function with side effects out with `:only` instead
+    * `:on_beam_limit` - what to do with a call that goes over a limit on the BEAM: `:drop` leaves it
+      out and lists it in `limited_calls`, with a time limit of 1 s, and `:flunk` flunks right away,
+      naming the call and the limit, with a time limit of 20 s. The heap limit is the same for both
+      (default: `:flunk` with `calls: 0`, where the run has only the calls its test chose, else
+      `:drop`)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
       and put before its JS, apart from the functions `compilable/2` skips (default: none). Their C
@@ -495,6 +503,7 @@ defmodule Hologram.Test.Differential do
         args: %{},
         known: %{},
         skipped: [],
+        on_beam_limit: if(opts[:calls] == 0, do: :flunk, else: :drop),
         setup_js: "",
         other_modules: [],
         ported: [],
@@ -505,6 +514,8 @@ defmodule Hologram.Test.Differential do
         stacktraces?: true
       )
       |> Keyword.update!(:other_modules, &Enum.map(&1, fn other -> object_code!(other) end))
+
+    validate_on_beam_limit!(opts[:on_beam_limit])
 
     binary = object_code!(module_or_binary)
     module = BytecodeRunner.load_beam(binary)
@@ -543,7 +554,7 @@ defmodule Hologram.Test.Differential do
       |> Map.merge(unsupported)
 
     {{beam_calls, beam_results, limited_calls}, _output} =
-      with_io(:stderr, fn -> run_beam_limited(module, calls) end)
+      with_io(:stderr, fn -> run_beam_limited(module, calls, opts[:on_beam_limit]) end)
 
     # A kept function can still reach a removed export dynamically, which the BEAM runs and the
     # client lacks.
@@ -606,6 +617,26 @@ defmodule Hologram.Test.Differential do
     |> Enum.reduce(initial, &tally(&1, &2, opts[:known]))
     |> Map.update!(:different, &Enum.reverse/1)
     |> Map.update!(:known, &Enum.reverse/1)
+  end
+
+  @doc """
+  Returns the message a module run with `on_beam_limit: :flunk` flunks with when the call goes over
+  the time limit (`:timeout`) or is killed (`:killed`) on the BEAM.
+  """
+  @spec beam_limit_message(module, {atom, [term]}, :timeout | :killed) :: String.t()
+  def beam_limit_message(module, call, reason) do
+    limit =
+      case reason do
+        :timeout ->
+          "took longer than #{@beam_timeouts.flunk} ms"
+
+        # Both kills give the same exit reason.
+        :killed ->
+          "was killed, by growing its heap past #{@beam_max_heap_words} words or by a :kill signal"
+      end
+
+    "#{inspect(module)}: a call went over a limit on the BEAM, where it #{limit}:" <>
+      "\n\n  #{format_call(call)}"
   end
 
   @doc """
@@ -902,6 +933,13 @@ defmodule Hologram.Test.Differential do
     end
   end
 
+  defp validate_on_beam_limit!(on_beam_limit) when is_map_key(@beam_timeouts, on_beam_limit),
+    do: :ok
+
+  defp validate_on_beam_limit!(on_beam_limit) do
+    raise ArgumentError, ":on_beam_limit must be :drop or :flunk, got: #{inspect(on_beam_limit)}"
+  end
+
   # Checked against all the exports, so a mistyped entry raises rather than quietly running less.
   # module_info/0,1 never run, so naming one raises too.
   defp validate_only!(nil, _beam_file), do: :ok
@@ -1026,10 +1064,10 @@ defmodule Hologram.Test.Differential do
   end
 
   # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
-  # finished, their results and the dropped calls.
-  defp run_beam_limited(module, calls) do
+  # finished, their results and the dropped calls, or flunks at the first call past a limit.
+  defp run_beam_limited(module, calls, on_beam_limit) do
     call_opts = [
-      timeout: @beam_timeout,
+      timeout: @beam_timeouts[on_beam_limit],
       max_heap_words: @beam_max_heap_words,
       missing_modules: MissingModuleHandler.new_table()
     ]
@@ -1037,8 +1075,14 @@ defmodule Hologram.Test.Differential do
     {finished, limited} =
       Enum.reduce(calls, {[], []}, fn call, {finished, limited} ->
         case BytecodeRunner.run_beam_call(module, call, call_opts) do
-          {:ok, result} -> {[{call, result} | finished], limited}
-          :beam_limit -> {finished, [call | limited]}
+          {:ok, result} ->
+            {[{call, result} | finished], limited}
+
+          {:beam_limit, _reason} when on_beam_limit == :drop ->
+            {finished, [call | limited]}
+
+          {:beam_limit, reason} ->
+            flunk(beam_limit_message(module, call, reason))
         end
       end)
 
@@ -1057,11 +1101,13 @@ defmodule Hologram.Test.Differential do
   defp format_differences(differences) do
     differences
     |> Enum.take(@max_reported_differences)
-    |> Enum.map_join(fn {{name, args}, beam, js} ->
-      "\n\n  #{name}(#{Enum.map_join(args, ", ", &inspect_arg/1)})" <>
+    |> Enum.map_join(fn {call, beam, js} ->
+      "\n\n  #{format_call(call)}" <>
         "\n    BEAM: #{inspect_term(beam)}\n    JS:   #{inspect_term(js)}"
     end)
   end
+
+  defp format_call({name, args}), do: "#{name}(#{Enum.map_join(args, ", ", &inspect_arg/1)})"
 
   # In full, so the call can be pasted into :args.
   defp inspect_arg(arg), do: inspect_term(arg, limit: :infinity, printable_limit: :infinity)
