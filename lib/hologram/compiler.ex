@@ -3410,7 +3410,9 @@ defmodule Hologram.Compiler do
   bodies in its entry file name (see `Hologram.Compiler.BodyAtoms.list/1`), all the ones in the entry
   file of the error bundle, which makes none before the first error, and the ones Hologram's own
   JavaScript in the given dir makes when it runs. The dir's `erlang` folder is left out: its functions
-  are rendered into the bundles that need them.
+  are rendered into the bundles that need them. Only the ones that an optional runtime subsystem calls
+  are read from it, whether the build ships the subsystem or not. So the names don't depend on the
+  shipped subsystems, as they don't for the subsystems' own files.
   """
   @spec list_runtime_body_atoms(T.file_path(), T.file_path(), T.file_path()) :: [String.t()]
   def list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) do
@@ -6644,7 +6646,7 @@ defmodule Hologram.Compiler do
   end
 
   # The names of the atoms that Hologram's own JavaScript in the given dir makes when it runs, without
-  # the ports (see list_runtime_body_atoms/3).
+  # the ports but the ones that the optional runtime subsystems call (see list_runtime_body_atoms/3).
   defp list_own_js_atoms(js_dir) do
     # The dir is passed apart from the pattern, so that glob characters in its own path, a project dir
     # named like "[work]" say, aren't read as a pattern. The wildcard also matches hidden files, like
@@ -6661,6 +6663,7 @@ defmodule Hologram.Compiler do
       |> BodyAtoms.list_literals()
     end)
     |> Enum.concat()
+    |> Enum.concat(list_subsystem_port_atoms(js_dir))
   end
 
   # The infos of the page's bundle and of the files it loads the code it shares with other pages from.
@@ -6761,6 +6764,16 @@ defmodule Hologram.Compiler do
     type_scripts
     |> Enum.sort()
     |> Enum.group_by(fn {type, _script} -> type end, fn {_type, script} -> script end)
+  end
+
+  # The names of the atoms that the ported functions the optional runtime subsystems call name in their
+  # bodies, for every subsystem, shipped or not (see list_runtime_body_atoms/3).
+  defp list_subsystem_port_atoms(js_dir) do
+    @optional_runtime_subsystems
+    |> Enum.flat_map(fn {_key, subsystem} -> subsystem.used_mfas end)
+    |> Enum.uniq()
+    |> render_not_compiled_erlang_functions(Path.join(js_dir, "erlang"))
+    |> Enum.flat_map(&BodyAtoms.list/1)
   end
 
   # Every type and exception callback of the signatures whose chunk's MFAs the given function returns

@@ -7382,10 +7382,14 @@ describe("RemoteProcesses", () => {
       const target = startOn(1);
       const ref = ERTS.uniqueReference();
 
-      actingFor(1, () => Scheduler.startTimer(ref, target.pid, a, 60_000));
+      const deadline = performance.now() + 60_000;
+
+      actingFor(1, () => Scheduler.startTimer(ref, target.pid, a, deadline));
       await suspendAndSettle(process, target);
 
       const left = actingFor(1, () => Scheduler.readTimer(ref));
+      assert.isNumber(left);
+
       await new Promise((resolve) => setTimeout(resolve, 20));
       assert.strictEqual(
         actingFor(1, () => Scheduler.readTimer(ref)),

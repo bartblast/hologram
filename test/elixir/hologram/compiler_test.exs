@@ -16348,6 +16348,32 @@ defmodule Hologram.CompilerTest do
              ]
     end
 
+    # Else the names would depend on the shipped subsystems, and turning one on would change them.
+    test "lists the atoms of the ports that the optional runtime subsystems call", %{
+      entry_file_path: entry_file_path,
+      error_entry_file_path: error_entry_file_path,
+      js_dir: js_dir,
+      write_file: write_file
+    } do
+      write_file.("js/erlang/erlang.mjs", """
+      // Start _process_info/3
+      "_process_info/3": (pid) => Type.atom("in_used_port"),
+      // End _process_info/3
+
+      // Start self/0
+      "self/0": () => Type.atom("in_other_port"),
+      // End self/0
+      """)
+
+      assert list_runtime_body_atoms(entry_file_path, error_entry_file_path, js_dir) == [
+               "in_entry",
+               "in_error_entry",
+               "in_file",
+               "in_used_port",
+               "shared"
+             ]
+    end
+
     test "finds the JS files in a dir with glob characters in its path", %{
       entry_file_path: entry_file_path,
       error_entry_file_path: error_entry_file_path,
