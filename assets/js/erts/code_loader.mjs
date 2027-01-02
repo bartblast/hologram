@@ -350,6 +350,7 @@ function runOnLoad(name, file) {
   // The scheduler's loop skips a process that isn't runnable.
   const process = scheduler.spawn(null, []);
   process.status = "running";
+  process.restingCall = null;
 
   // The function goes on when a signal ends its process outside the scheduler's loop (see below), so the
   // process keeps its stack. Without it the scheduler couldn't unwind a ProcessExit of the root.

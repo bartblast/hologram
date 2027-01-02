@@ -1026,6 +1026,33 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert Enum.sort(cases) == ["2", "3", "5", "6"]
     end
 
+    test "lists the functions that go on at a label of a split call, with the first one of each" do
+      js =
+        compile_groups("""
+        -module(group_test).
+        -export([a/1, b/1, c/1, id/1]).
+        a(X) -> [b(id(X)), id(X)].
+        b(X) -> c(X).
+        c(X) -> [a(id(X))].
+        id(X) -> X.
+        """)
+
+      # Each function has the labels from its first one up to the next one's. b/1 has none.
+      assert [_match, a_label, c_label] =
+               Regex.run(~r/^f0g\.members = \[\[(\d+), f0\], \[(\d+), f2\]\];$/m, js)
+
+      [_before, after_c] = String.split(js, ~r/^case #{c_label}:$/m)
+      [_start, rest] = String.split(js, ~r/^case #{a_label}:$/m)
+
+      assert rest =~ "case #{c_label}:"
+      refute after_c =~ "case #{a_label}:"
+      assert String.to_integer(a_label) < String.to_integer(c_label)
+    end
+
+    test "has no list when no function goes on at a label of a split call" do
+      refute compile_groups(@source) =~ "members"
+    end
+
     test "leaves them apart with client stacktraces on" do
       js = compile_groups(@source, stacktraces?: true)
 

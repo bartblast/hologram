@@ -175,6 +175,21 @@ export default class CallStack {
     return $.#frames.at(-1);
   }
 
+  // Returns a frame of the function with the given arity, whose names are atom texts, with no location.
+  static newFrame(module, functionName, arity) {
+    return {
+      module,
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: arity,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+      site: 0,
+    };
+  }
+
   // Removes the innermost frame and returns it, or undefined when the stack is empty.
   static pop() {
     return $.#frames.pop();

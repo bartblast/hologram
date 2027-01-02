@@ -6,8 +6,6 @@ defmodule Hologram.Conformance.Elixir.Task.SupervisorTest do
       # Registry: a name given as a via tuple is looked up through the module in the tuple.
       called: [Registry],
       failing: [
-        {"asks for the priority of a process, which the client doesn't have yet (#2312)",
-         [:"test start with spawn_opt"]},
         {"await a task made in Elixir, which the client can't do yet (#3154)",
          [
            :"test async/1 with $callers",
