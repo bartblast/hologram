@@ -12,8 +12,13 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
 
   @moduletag :tmp_dir
 
-  # How many random calls each function gets for each of its reasons and causes.
+  # How many random candidate calls each function gets for each of its reasons and causes. Only the ones
+  # that check something new run on the client.
   @calls_per_case 20
+
+  # How many of the candidates with the same function, reason, cause and BEAM result run on the client.
+  # More than one, so that each text gets a few different args.
+  @calls_per_result 3
 
   # Args that the random ones miss, which get each of the function's reasons and causes too.
   @chosen_args %{
@@ -229,6 +234,36 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
     end
   end
 
+  # Keeps the first calls of each function, reason, cause and BEAM result, and any call that has a value
+  # at an arg position where no kept call of the function has it yet. The other calls repeat what these
+  # check, and with them the test can run past its time limit on a slow machine.
+  defp calls_with_new_checks(calls) do
+    {kept_calls, _seen} =
+      calls
+      |> Enum.uniq()
+      |> Enum.flat_map_reduce({%{}, MapSet.new()}, fn call, {result_counts, seen_values} ->
+        [reason, [{module, name, args, info}] = stacktrace] = call
+        mfa = {module, name, length(args)}
+
+        result_key = {mfa, reason, info, ErlangError.normalize(reason, stacktrace)}
+        result_count = Map.get(result_counts, result_key, 0)
+
+        call_values =
+          for {value, position} <- Enum.with_index(args),
+              into: MapSet.new(),
+              do: {mfa, position, value}
+
+        if result_count < @calls_per_result or not MapSet.subset?(call_values, seen_values) do
+          new_counts = Map.put(result_counts, result_key, result_count + 1)
+          {[call], {new_counts, MapSet.union(seen_values, call_values)}}
+        else
+          {[], {result_counts, seen_values}}
+        end
+      end)
+
+    kept_calls
+  end
+
   # The reasons and the causes, nil for none, that the function's calls get.
   defp cases({:json, _name, _arity}) do
     with_position =
@@ -300,6 +335,14 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
 
   defp cause_var?(_pattern), do: false
 
+  # The args of the ErlangError.normalize/2 call that formats the error of the function.
+  defp formatter_call(formatter, {module, name, _arity}, {reason, cause}, args) do
+    cause_info = if cause == nil, do: %{}, else: %{cause: cause}
+    error_info = Map.put(cause_info, :module, formatter)
+
+    [reason, [{module, name, args, [error_info: error_info]}]]
+  end
+
   defp forms(module) do
     {^module, binary, _path} = :code.get_object_code(module)
 
@@ -329,26 +372,28 @@ defmodule Hologram.Compiler.Bytecode.Differential.ErrorFormattersTest do
   end
 
   defp module_calls(formatter, module) do
-    for mfa <- browser_functions(module),
-        function_cases = cases(mfa),
-        call_count = @calls_per_case * length(function_cases),
-        args_lists = ErrorArgs.random_args(mfa, call_count),
-        repeated_cases = Stream.cycle(function_cases),
-        random_calls = Enum.zip(repeated_cases, args_lists),
-        chosen_calls =
-          for(
-            args <- Map.get(@chosen_args, mfa, []),
-            function_case <- function_cases,
-            do: {function_case, args}
-          ),
-        {{reason, cause}, args} <- random_calls ++ chosen_calls,
-        real?(mfa, args, cause) do
-      {_module, name, _arity} = mfa
-      cause_info = if cause == nil, do: %{}, else: %{cause: cause}
-      error_info = Map.put(cause_info, :module, formatter)
+    mfas = browser_functions(module)
 
-      [reason, [{module, name, args, [error_info: error_info]}]]
-    end
+    random_calls =
+      for mfa <- mfas,
+          function_cases = cases(mfa),
+          call_count = @calls_per_case * length(function_cases),
+          args_lists = ErrorArgs.random_args(mfa, call_count),
+          repeated_cases = Stream.cycle(function_cases),
+          {function_case, args} <- Enum.zip(repeated_cases, args_lists),
+          real?(mfa, args, elem(function_case, 1)) do
+        formatter_call(formatter, mfa, function_case, args)
+      end
+
+    chosen_calls =
+      for mfa <- mfas,
+          args <- Map.get(@chosen_args, mfa, []),
+          function_case <- cases(mfa),
+          real?(mfa, args, elem(function_case, 1)) do
+        formatter_call(formatter, mfa, function_case, args)
+      end
+
+    calls_with_new_checks(random_calls) ++ chosen_calls
   end
 
   defp pattern_atoms({:atom, _position, atom}), do: [atom]

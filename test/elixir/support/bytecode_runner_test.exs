@@ -424,6 +424,45 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     refute os_process_alive?(os_pid)
   end
 
+  # The lines are written synchronously, so the exit can't lose them, and the exit comes before the
+  # runner's own result lines.
+  test "a failed node run raises with its output without the result lines", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    import {writeSync} from "node:fs";
+    writeSync(1, "first warning\\nBYTECODE_RUNNER_RESULT 1\\nsecond warning\\nBYTECODE_RUNNER_RESULT 2\\nlast error\\n");
+    process.exit(3);
+    """
+
+    error =
+      assert_raise RuntimeError, fn ->
+        run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, setup_js: setup_js)
+      end
+
+    assert error.message ==
+             "node failed with exit status 3. Output without its 2 result lines:\n" <>
+               "first warning\nsecond warning\nlast error\n"
+  end
+
+  test "a node run with a wrong number of results raises with its output without the result lines",
+       %{tmp_dir: tmp_dir} do
+    setup_js = """
+    import {writeSync} from "node:fs";
+    writeSync(1, "first warning\\nBYTECODE_RUNNER_RESULT 1\\nbroken BYTECODE_RUNNER_RESULT 2\\n");
+    process.exit(0);
+    """
+
+    calls = [{:id, [:a]}, {:id, [:b]}]
+
+    error =
+      assert_raise RuntimeError, fn ->
+        run_js(compile_erlang(@identity_source), calls, tmp_dir, setup_js: setup_js)
+      end
+
+    assert error.message ==
+             "expected 2 results from node, got 1. Output without its 1 result lines:\n" <>
+               "first warning\nbroken BYTECODE_RUNNER_RESULT 2\n"
+  end
+
   test "run_beam/3 gives values and caught errors" do
     binary = compile_erlang(@identity_source)
 
