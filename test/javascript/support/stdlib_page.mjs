@@ -458,14 +458,23 @@ function definePropertyTests() {
 // Replaces __protocol__/1 of the protocols with one that answers as if they weren't consolidated, since
 // Elixir runs its own tests without consolidation. Protocol.UndefinedError lists the implementations of
 // a consolidated protocol in its message, which Elixir's tests don't expect. The dispatch stays
-// consolidated, as in an app.
-function defineProtocolImpls() {
+// consolidated, as in an app. The given protocols, which the test file consolidates itself, keep their
+// answers.
+function defineProtocolImpls(consolidatedProtocols) {
+  const keptNames = new Set(
+    consolidatedProtocols.map((protocol) => Interpreter.moduleJsName(protocol)),
+  );
+
   const consolidated = Type.atom("consolidated?");
   const impls = Type.atom("impls");
 
   for (const [name, proxy] of Object.entries(globalThis)) {
     // The proxy gives a function that raises for one the module doesn't have, so it's asked with in.
-    if (!name.startsWith("Elixir_") || !("__protocol__/1" in proxy)) {
+    if (
+      !name.startsWith("Elixir_") ||
+      keptNames.has(name) ||
+      !("__protocol__/1" in proxy)
+    ) {
       continue;
     }
 
@@ -1288,7 +1297,7 @@ export async function runCase(run, module, name) {
 // one. Takes the entries of the manually ported Elixir functions, the ones of the error bundle
 // included, since the page holds all the functions (see Compiler.render_ported_functions/2).
 export function start(
-  {config, pausableExecution, pcre2Version},
+  {config, consolidatedProtocols, pausableExecution, pcre2Version},
   portedEntries,
 ) {
   globalThis.Hologram.config = config;
@@ -1354,7 +1363,7 @@ export function start(
   defineInternalState();
   defineMemoryInfo();
   definePropertyTests();
-  defineProtocolImpls();
+  defineProtocolImpls(consolidatedProtocols);
   defineRuntimeStatistics();
   defineTimeZoneCommand();
   defineTraceSessions();

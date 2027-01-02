@@ -4,9 +4,11 @@ defmodule Hologram.Test.StdlibSuiteTest do
   import Hologram.Test.StdlibSuite
 
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Stdlib.ConsolidatedProtocol
   alias Hologram.Test.Fixtures.Stdlib.Evaluated
   alias Hologram.Test.Fixtures.Stdlib.FirstByName
   alias Hologram.Test.Fixtures.Stdlib.Helper
+  alias Hologram.Test.Fixtures.Stdlib.ListedStruct
   alias Hologram.Test.Fixtures.Stdlib.Required
   alias Hologram.Test.Fixtures.Stdlib.SecondByName
   alias Hologram.Test.Fixtures.Stdlib.SkippedCases
@@ -17,6 +19,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
   @moduletag :skip_on_windows
   @moduletag :tmp_dir
 
+  @consolidated_protocol_path Path.join(@fixtures_dir, "stdlib/consolidated_protocol_cases.exs")
   @elixir_path Path.join(@fixtures_dir, "stdlib/ex_unit_cases.exs")
   @protocol_path Path.join(@fixtures_dir, "stdlib/protocol_cases.exs")
   @skipped_path Path.join(@fixtures_dir, "stdlib/skipped_cases.exs")
@@ -176,6 +179,26 @@ defmodule Hologram.Test.StdlibSuiteTest do
 
       # The suite defines a protocol of its own too.
       assert File.ls!(dir) == ["Elixir.String.Chars.beam"]
+    end
+
+    test "consolidates a protocol the suite consolidates itself, with the types it gave", %{
+      beam_dir: beam_dir
+    } do
+      suite = compile_elixir!(@consolidated_protocol_path, beam_dir)
+      on_exit(fn -> unload(suite) end)
+
+      assert suite.consolidated_protocols == [ConsolidatedProtocol]
+
+      dir = Path.join(beam_dir, "consolidated")
+      beam_path = Path.join(dir, "#{ConsolidatedProtocol}.beam")
+
+      assert to_string(Reflection.list_consolidated_beams()[ConsolidatedProtocol]) == beam_path
+
+      # The suite implements the protocol for another struct too.
+      assert consolidated_types(beam_path) == [ListedStruct]
+
+      # The suite defines and implements a protocol it doesn't consolidate too.
+      assert File.ls!(dir) == ["#{ConsolidatedProtocol}.beam"]
     end
 
     test "makes no dir for a suite that implements no protocols", %{beam_dir: beam_dir} do
