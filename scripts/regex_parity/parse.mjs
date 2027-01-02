@@ -4,8 +4,9 @@
 // per pattern, in the file's order:
 //   - {"ast":"<text>","matches":[...]}: the pattern compiled. The text is the compact JSON form of
 //     its parsed regex, from RegexCompiler.encodeAst/1. The matches hold one item per subject of the
-//     entry: null for no match, "crash" when matching threw, or a list with the [start,length] of the
-//     whole match and then of each group, in bytes, with [-1,0] for an unset group
+//     entry: null for no match, "match_limit" or "match_limit_recursion" when matching reached that
+//     limit, "crash" when it threw or failed in another way, or a list with the [start,length] of
+//     the whole match and then of each group, in bytes, with [-1,0] for an unset group
 //   - {"error":[message,position]}: the engine rejected the pattern, with PCRE2's message and byte
 //     position
 //   - {"crash":"<message>"}: something other than a parse error was thrown
@@ -14,11 +15,15 @@
 //
 //   node scripts/regex_parity/parse.mjs <pattern file> <property names file> <Unicode data file>
 //
-// The pattern file is a JSON array of [source, options] or [source, options, subjects] entries.
-// Options are :re atom names, like ["unicode","extended"], and "newline:cr" and the like stand for
-// {newline,cr}. Subjects are the strings to match the pattern against. With "unicode" the pattern
-// and its subjects are UTF-8, otherwise each of their code points is one byte. A pattern that turns
-// UTF on with a start option, without "unicode", takes ASCII subjects only.
+// The pattern file is a JSON array of [source, options], [source, options, subjects] or
+// [source, options, subjects, run options] entries. Options are :re atom names, like
+// ["unicode","extended"], and "newline:cr" and the like stand for {newline,cr}. Subjects are the
+// strings to match the pattern against. With "unicode" the pattern and its subjects are UTF-8,
+// otherwise each of their code points is one byte. A pattern that turns UTF on with a start option,
+// without "unicode", takes ASCII subjects only.
+//
+// Run options are an object, and {"match_limit": <number>} is the only one. A match that reaches the
+// default limit takes seconds, so a pattern with such a match gets a lower limit in its entry.
 //
 // The property names file is a JS module with the names \p{...} takes on the server as its default
 // export, the literal from Hologram.Compiler.RegexUnicode.names_literal/0.
@@ -56,8 +61,8 @@ ERTS.pcre2Version = "10.48 2026-08-31";
 
 const entries = JSON.parse(readFileSync(process.argv[2], "utf8"));
 
-for (const [source, options, subjects = []] of entries) {
-  console.log(JSON.stringify(result(source, options, subjects)));
+for (const [source, options, subjects = [], runOptions = {}] of entries) {
+  console.log(JSON.stringify(result(source, options, subjects, runOptions)));
 }
 
 function binaryOf(source, unicode) {
@@ -78,15 +83,19 @@ function compileOpts(options) {
   );
 }
 
-function matchResult(compiled, subject) {
+function matchResult(compiled, subject, runOptions) {
   try {
     // The engine takes these two compile options as run options
     const match = RegexEngine.match(compiled, subject, {
       anchored: compiled.opts.anchored === true,
       firstline: compiled.opts.firstline === true,
+      matchLimit: runOptions.match_limit,
+      reportErrors: true,
     });
 
     if (match === null) return null;
+    if (match.limitError !== undefined) return match.limitError;
+    if (match.internalError === true) return "crash";
 
     const offsetMap = RegexEngine.textOffsetMap(subject);
 
@@ -107,7 +116,7 @@ function matchResult(compiled, subject) {
   }
 }
 
-function result(source, options, subjects) {
+function result(source, options, subjects, runOptions) {
   const opts = compileOpts(options);
 
   try {
@@ -126,7 +135,9 @@ function result(source, options, subjects) {
 
     return {
       ast: RegexCompiler.encodeAst(ast),
-      matches: subjects.map((subject) => matchResult(compiled, subject)),
+      matches: subjects.map((subject) =>
+        matchResult(compiled, subject, runOptions),
+      ),
     };
   } catch (error) {
     return {crash: String(error?.stack ?? error)};
