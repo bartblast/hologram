@@ -6360,30 +6360,32 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "lists every port that uses the class, directly or through other functions" do
       erlang_js_dir = Path.join(Reflection.root_dir(), "assets/js/erlang")
 
-      file_ports_js =
-        erlang_js_dir
-        |> Path.join("file.mjs")
-        |> File.read!()
-        |> StringUtils.normalize_newlines()
-
       ported_functions =
-        ~r"// Start ([a-z_]+)/(\d+)\n"
-        |> Regex.scan(file_ports_js, capture: :all_but_first)
-        |> Enum.map(fn [name, arity] ->
-          {:file, String.to_existing_atom(name), String.to_integer(arity)}
-        end)
+        for module <- [:file, :prim_file],
+            ports_js =
+              erlang_js_dir
+              |> Path.join("#{module}.mjs")
+              |> File.read!()
+              |> StringUtils.normalize_newlines(),
+            [name, arity] <-
+              Regex.scan(~r"// Start ([a-z0-9_]+)/(\d+)\n", ports_js, capture: :all_but_first) do
+          {module, String.to_existing_atom(name), String.to_integer(arity)}
+        end
 
       functions_naming_class =
-        Enum.filter(ported_functions, fn {:file, name, arity} ->
-          js = Compiler.get_erlang_function_js(:file, name, arity, erlang_js_dir)
+        Enum.filter(ported_functions, fn {module, name, arity} ->
+          js = Compiler.get_erlang_function_js(module, name, arity, erlang_js_dir)
           js =~ "ERTS.fileSystem"
         end)
+
+      # It runs the functions of a file that the class opened, and doesn't name the class.
+      functions_using_class_directly = [{:prim_file, :_while_busy, 2} | functions_naming_class]
 
       callers_by_function = Enum.group_by(erlang_mfa_edges(), &elem(&1, 1), &elem(&1, 0))
 
       # Each round adds the callers of what the round before added, until none is new.
       functions_using_class =
-        functions_naming_class
+        functions_using_class_directly
         |> Stream.iterate(fn functions ->
           callers = Enum.flat_map(functions, &Map.get(callers_by_function, &1, []))
           Enum.uniq(functions ++ callers)
@@ -6403,7 +6405,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert Enum.sort(ports_using_class) == file_system_mfas()
     end
 
-    # The test above reads the ports of the file module only.
+    # The test above reads the ports of the file and prim_file modules only.
     test "no other JavaScript file uses the class" do
       js_dir = Path.join(Reflection.root_dir(), "assets/js")
 
@@ -6416,7 +6418,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         end)
         |> Enum.map(&Path.relative_to(&1, js_dir))
 
-      assert files_naming_class == ["erlang/file.mjs"]
+      assert files_naming_class == ["erlang/file.mjs", "erlang/prim_file.mjs"]
     end
 
     test "lists only ports that wait for a promise" do
@@ -16656,7 +16658,12 @@ defmodule Hologram.Compiler.CallGraphTest do
              {:file, :read_link_info, 2},
              {:file, :set_cwd, 1},
              {:file, :write_file, 2},
-             {:file, :write_file, 3}
+             {:file, :write_file, 3},
+             {:prim_file, :open_nif, 2},
+             {:prim_file, :pread_nif, 3},
+             {:prim_file, :read_handle_info_nif, 1},
+             {:prim_file, :read_nif, 2},
+             {:prim_file, :seek_nif, 3}
            ]
   end
 end

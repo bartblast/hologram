@@ -1089,6 +1089,29 @@ defmodule Hologram.Compiler.CallGraph do
     {{:prim_buffer, :unlock, 1}, {:prim_buffer, :_get_buffer, 1}},
     {{:prim_buffer, :write, 2}, {:prim_buffer, :_enqueue_pending, 1}},
     {{:prim_buffer, :write, 2}, {:prim_buffer, :_get_buffer, 1}},
+    {{:prim_file, :advise_nif, 4}, {:prim_file, :_range_error, 1}},
+    {{:prim_file, :advise_nif, 4}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :allocate_nif, 3}, {:prim_file, :_range_error, 1}},
+    {{:prim_file, :allocate_nif, 3}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :close_nif, 1}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :open_nif, 2}, {:prim_file, :_open_file, 2}},
+    {{:prim_file, :pread_nif, 3}, {:prim_file, :_range_error, 1}},
+    {{:prim_file, :pread_nif, 3}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :pread_nif, 3}, {:prim_file, :_while_busy, 2}},
+    {{:prim_file, :pwrite_nif, 3}, {:prim_file, :_range_error, 1}},
+    {{:prim_file, :pwrite_nif, 3}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :pwrite_nif, 3}, {:prim_file, :_write_error, 1}},
+    {{:prim_file, :read_handle_info_nif, 1}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :read_handle_info_nif, 1}, {:prim_file, :_while_busy, 2}},
+    {{:prim_file, :read_nif, 2}, {:prim_file, :_range_error, 1}},
+    {{:prim_file, :read_nif, 2}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :read_nif, 2}, {:prim_file, :_while_busy, 2}},
+    {{:prim_file, :seek_nif, 3}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :seek_nif, 3}, {:prim_file, :_while_busy, 2}},
+    {{:prim_file, :sync_nif, 2}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :truncate_nif, 1}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :write_nif, 2}, {:prim_file, :_use_file, 4}},
+    {{:prim_file, :write_nif, 2}, {:prim_file, :_write_error, 1}},
     {{:rand, :uniform, 0}, {:rand, :uniform_s, 1}},
     {{:rand, :uniform, 1}, {:rand, :uniform_s, 2}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
@@ -1182,9 +1205,9 @@ defmodule Hologram.Compiler.CallGraph do
     {:syntax_colors, {:io, :_format_ansi_fragment, 1}}
   ]
 
-  # The ported functions that use the class for the client's files (see file_system.mjs), directly
-  # or through a helper. A page or a chunk that holds one loads the script with the class (see
-  # Hologram.Compiler.put_file_system_chunk/1).
+  # The ported functions that use the class for the client's files (see file_system.mjs), directly,
+  # through a helper, or through a file that the class opened. A page or a chunk that holds one loads the
+  # script with the class (see Hologram.Compiler.put_file_system_chunk/1).
   @file_system_mfas [
     {:file, :del_dir, 1},
     {:file, :delete, 1},
@@ -1200,7 +1223,12 @@ defmodule Hologram.Compiler.CallGraph do
     {:file, :read_link_info, 2},
     {:file, :set_cwd, 1},
     {:file, :write_file, 2},
-    {:file, :write_file, 3}
+    {:file, :write_file, 3},
+    {:prim_file, :open_nif, 2},
+    {:prim_file, :pread_nif, 3},
+    {:prim_file, :read_handle_info_nif, 1},
+    {:prim_file, :read_nif, 2},
+    {:prim_file, :seek_nif, 3}
   ]
 
   # Ported functions, Erlang and Elixir ones, that wait for a promise, like the ones that read a
