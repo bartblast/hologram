@@ -17,8 +17,9 @@ defmodule :hologram_kernel do
   # global_name_server answers the calls that functions of :global send it, like the one of
   # :global.sync/0. The global names and locks aren't in it (see :hologram_global_name_server). OTP runs
   # it under kernel_sup too, the client on its own.
-  # elixir_config is Elixir's server that runs changes of its settings one at a time, and the functions
-  # that trap signals. Elixir runs it under a supervisor of its own, the client without one.
+  # elixir_sup is the top supervisor of the elixir application. PartitionSupervisor starts a registry
+  # under it. elixir_config is Elixir's server that runs changes of its settings one at a time, and the
+  # functions that trap signals. Elixir runs it under elixir_sup, the client on its own.
   #
   # Each server is its own parent, as OTP makes a process that is started without a link. A server of
   # OTP's ends when its parent sends it an exit signal, even a normal one, so no process of the page can
@@ -32,22 +33,24 @@ defmodule :hologram_kernel do
   @behaviour :supervisor
 
   # The spec of :supervisor.init/1 leaves out the action that the function returns after the state.
-  @dialyzer {:nowarn_function, run: 0}
+  @dialyzer {:nowarn_function, run: 2}
 
-  # The strategy of OTP's kernel_sup, without the processes OTP starts under it: a browser has no use
-  # for them. OTP adds the ones it starts on demand, like timer_server.
+  # A supervisor has no children at first. The client runs the servers it needs on their own, and a
+  # browser has no use for the other processes that OTP and Elixir start under theirs. They add the ones
+  # they start on demand, like timer_server.
   @impl :supervisor
-  def init([]) do
-    {:ok, {%{strategy: :one_for_all, intensity: 0, period: 1}, []}}
+  def init(flags) do
+    {:ok, {flags, []}}
   end
 
   @doc """
-  Makes the running process, already registered as kernel_sup, the supervisor. Never returns.
+  Makes the running process, already registered with the given name, a supervisor with the given flags.
+  Never returns.
   """
-  @spec run() :: no_return
-  def run do
-    name = {:local, :kernel_sup}
-    {:ok, state, action} = :supervisor.init({name, :hologram_kernel, []})
+  @spec run(atom, :supervisor.sup_flags()) :: no_return
+  def run(registered_name, flags) do
+    name = {:local, registered_name}
+    {:ok, state, action} = :supervisor.init({name, :hologram_kernel, flags})
 
     :gen_server.enter_loop(:supervisor, [], state, name, action)
   end
@@ -62,6 +65,19 @@ defmodule :hologram_kernel do
     args = [:elixir_config, [], [], {:local, :elixir_config}]
 
     :proc_lib.init_p(self(), [], :gen_server, :enter_loop, args)
+  end
+
+  @doc """
+  The first function of the elixir_sup process: runs the supervisor as a process that proc_lib
+  started, with itself as its parent.
+  """
+  @spec start_elixir_sup() :: no_return
+  def start_elixir_sup do
+    # The flags of Elixir's own. They aren't in init/1, as a function that names a server makes a page
+    # ship the one that starts it, so the code of each supervisor would bring the other one.
+    flags = %{strategy: :one_for_one, intensity: 3, period: 10}
+
+    :proc_lib.init_p(self(), [], :hologram_kernel, :run, [:elixir_sup, flags])
   end
 
   @doc """
@@ -94,6 +110,9 @@ defmodule :hologram_kernel do
   """
   @spec start_kernel_sup() :: no_return
   def start_kernel_sup do
-    :proc_lib.init_p(self(), [], :hologram_kernel, :run, [])
+    # The flags of OTP's own.
+    flags = %{strategy: :one_for_all, intensity: 0, period: 1}
+
+    :proc_lib.init_p(self(), [], :hologram_kernel, :run, [:kernel_sup, flags])
   end
 end

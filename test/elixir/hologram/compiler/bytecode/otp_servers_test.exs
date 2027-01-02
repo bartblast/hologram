@@ -1161,6 +1161,100 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     end
   end
 
+  # The expected results are written out instead of taken from the BEAM, whose own elixir_sup has
+  # children and ends the whole node when it ends.
+  describe "elixir_sup" do
+    @elixir_sup_modules [:hologram_kernel, :supervisor]
+
+    # Runs f/0 of an Erlang module with the given code, which is also a gen_server that start_link/0
+    # starts, and these helpers:
+    # - child_pids/0 gives the IDs and PIDs of elixir_sup's children
+    # - start_child/1 starts the server under elixir_sup with the given ID
+    defp run_js_with_elixir_sup(module, code, tmp_dir) do
+      source = """
+      -module(#{module}).
+      -behaviour(gen_server).
+      -export([f/0, start_link/0, init/1, handle_call/3, handle_cast/2]).
+      #{code}
+      child_pids() -> [{Id, Pid} || {Id, Pid, _, _} <- supervisor:which_children(elixir_sup)].
+      start_child(Id) ->
+        supervisor:start_child(elixir_sup, \#{id => Id, start => {#{module}, start_link, []}}).
+      start_link() -> gen_server:start_link(#{module}, [], []).
+      init([]) -> {ok, nil}.
+      handle_call(ping, _From, State) -> {reply, pong, State}.
+      handle_cast(_Msg, State) -> {noreply, State}.
+      """
+
+      source
+      |> compile_erlang()
+      |> run_js_with_otp([f: []], tmp_dir, otp_modules: @elixir_sup_modules)
+    end
+
+    test "has no children at first, and is the same process each time", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        Before = lists:member(elixir_sup, registered()),
+        Children = child_pids(),
+        Pid = whereis(elixir_sup),
+        ChildrenAgain = child_pids(),
+        Info = process_info(Pid, [registered_name, trap_exit, links]),
+        {Before, Children, ChildrenAgain, whereis(elixir_sup) =:= Pid, Info}.
+      """
+
+      info = [registered_name: :elixir_sup, trap_exit: true, links: []]
+
+      assert run_js_with_elixir_sup(:otp_servers_test_elixir_sup, code, tmp_dir) ==
+               [ok: {false, [], [], true, info}]
+    end
+
+    test "exit signals don't end it", %{tmp_dir: tmp_dir} do
+      ask = "[] = supervisor:which_children(elixir_sup)"
+
+      assert_outlives_exit_signals(:elixir_sup, ask, tmp_dir, @elixir_sup_modules)
+    end
+
+    test "keeps a child started under it", %{tmp_dir: tmp_dir} do
+      code = """
+      f() ->
+        {ok, Child} = start_child(my_child),
+        {child_pids() =:= [{my_child, Child}], gen_server:call(Child, ping, infinity)}.
+      """
+
+      assert run_js_with_elixir_sup(:otp_servers_test_elixir_sup_child, code, tmp_dir) ==
+               [ok: {true, :pong}]
+    end
+
+    # It restarts a child up to 3 times in 10 seconds, and ends with the next crash.
+    test "restarts only the child that crashed, and ends when it crashes too often", %{
+      tmp_dir: tmp_dir
+    } do
+      code = """
+      f() ->
+        {ok, Child1} = start_child(1),
+        {ok, Child2} = start_child(2),
+        Pid = whereis(elixir_sup),
+        Restarted = [crash(1) || _ <- [a, b, c]],
+        [{1, NewChild1}, {2, KeptChild2}] = lists:sort(child_pids()),
+        Answer = gen_server:call(NewChild1, ping, infinity),
+        Kept = {NewChild1 =/= Child1, KeptChild2 =:= Child2, whereis(elixir_sup) =:= Pid},
+        Ref = monitor(process, Pid),
+        exit(NewChild1, kill),
+        Reason = receive {'DOWN', Ref, process, Pid, R} -> R end,
+        {Restarted, Answer, Kept, Reason, child_pids(), whereis(elixir_sup) =:= Pid}.
+      crash(Id) ->
+        {Id, Child} = lists:keyfind(Id, 1, child_pids()),
+        Ref = monitor(process, Child),
+        exit(Child, kill),
+        receive {'DOWN', Ref, process, Child, killed} -> ok end,
+        {Id, NewChild} = lists:keyfind(Id, 1, child_pids()),
+        is_pid(NewChild) andalso NewChild =/= Child.
+      """
+
+      assert run_js_with_elixir_sup(:otp_servers_test_elixir_sup_restarts, code, tmp_dir) ==
+               [ok: {[true, true, true], :pong, {true, true, true}, :shutdown, [], false}]
+    end
+  end
+
   # The expected results are written out instead of taken from the BEAM, whose own erl_signal_server
   # has OTP's erl_signal_handler.
   describe "erl_signal_server" do
