@@ -11,8 +11,8 @@ defmodule Hologram.Conformance.ERTS.BinarySuiteTest do
       failing: [
         {"needs a port, and the client has none", [:bad_terms, :copy_terms, :ordering, :terms]},
         {"needs a file of the suite, which the page doesn't have", [:more_bad_terms]},
-        {"reads a process's binaries with process_info/2, which the client can't do yet " <>
-           "(#2312)", [:gc_test]},
+        {"expects the reference-counted binaries of a process, which the client doesn't have",
+         [:gc_test]},
         {"traces a process, which the client can't do yet (#2329)", [:error_after_yield]},
         {"starts another node, which the client can't do",
          [:bad_binary_to_term_2, :local_ext, :t2b_deterministic]}

@@ -4,7 +4,7 @@ defmodule Hologram.Conformance.ERTS.GcSuiteTest do
   test "gc_SUITE", %{tmp_dir: tmp_dir} do
     assert_suite_passes({:erts, "gc_SUITE"}, tmp_dir,
       failing: [
-        {"asks for details of a process that the client doesn't have yet (#2312)",
+        {"asks for details of a process that the client doesn't have yet (#3346)",
          [:max_heap_size]},
         {"traces processes, which the client can't do yet (#2329)",
          [:gc_dirty_exec_proc, :minor_major_gc_option_async, :minor_major_gc_option_self]}

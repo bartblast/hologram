@@ -28,20 +28,17 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
            ]},
           {"trace processes or calls, which the client can't do yet (#2329)",
            [
+             :delete_large_tab,
              :exit_large_table_owner,
              :exit_many_large_table_owner,
              :exit_many_many_tables_owner,
              :exit_many_tables_owner,
              :insert_trap_delete,
              :insert_trap_rename,
+             :select_mbuf_trapping,
              :t_delete_all_objects_trap,
              :t_match_spec_run
            ]},
-          {"ask for the priority of a process with process_info/2, which the client can't do yet " <>
-             "(#2312), and past that trace the process, which it can't do yet either (#2329)",
-           [:delete_large_tab, :select_mbuf_trapping]},
-          {"asks for the binaries of a process with process_info/2, which the client can't do yet " <>
-             "(#2312)", [:types]},
           {"expects the addresses and the reference counts of the binaries in a table, which the " <>
              "client doesn't have", [:info]},
           {"expect the memory the BEAM's own tables take", [:memory, :write_concurrency]},
@@ -49,6 +46,7 @@ defmodule Hologram.Conformance.OTP.EtsSuiteTest do
              "ets:info/2 always gives 256 of them", [:smp_insert]},
           {"expects a reference that only a deleted object held to be garbage collected, which the " <>
              "client can't tell", [:compress_magic_ref]},
+          {"needs a port, and the client has none", [:types]},
           {"starts another node, which the client can't do",
            [:test_delete_table_while_size_snapshot]},
           {"needs names that collide in the BEAM's own table of names", [:meta_wb]}
