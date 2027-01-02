@@ -2,12 +2,10 @@
 
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 import {putRiskyLength} from "../../../../assets/js/erts/regex/regex_risky_length.mjs";
-
-defineRuntimeGlobals();
 
 const DEFAULT_SETTINGS = {newlineType: "lf", ucp: false, unicode: false};
 

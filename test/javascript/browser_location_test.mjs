@@ -1,17 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  ownUrl,
-  registerWebApis,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, ownUrl, registerWebApis, sinon} from "./support/helpers.mjs";
 
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("BrowserLocation", () => {

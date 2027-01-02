@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import RegexOffsetMap from "../../../../assets/js/erts/regex/regex_offset_map.mjs";
-
-defineRuntimeGlobals();
 
 // a: 1 byte / 1 UTF-16 unit, é: 2 bytes / 1 unit, €: 3 bytes / 1 unit, 😀: 4 bytes / 2 units
 const text = "aé€😀";

@@ -5,14 +5,11 @@ import {
   assertBoxedError,
   buildFunctionClauseErrorMsg,
   defineFunctionFixture,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/application_test.exs

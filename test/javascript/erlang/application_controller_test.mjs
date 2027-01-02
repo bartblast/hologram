@@ -5,7 +5,6 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   buildArgumentErrorMsg,
-  defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -14,8 +13,6 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const app = Type.atom("my_app");
 const key = Type.atom("my_key");

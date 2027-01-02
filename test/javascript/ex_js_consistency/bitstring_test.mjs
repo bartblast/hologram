@@ -4,13 +4,10 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/bitstring_test.exs

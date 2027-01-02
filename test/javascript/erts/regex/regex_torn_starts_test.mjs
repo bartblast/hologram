@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 // The parser calls putTornStarts(), which puts the start option in front.
 const skips = (source, opts = {unicode: true}) =>

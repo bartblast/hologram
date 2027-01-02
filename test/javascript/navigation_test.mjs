@@ -3,7 +3,6 @@
 import {
   assert,
   clearIdentityTracker,
-  defineRuntimeGlobals,
   ownUrl,
   registerWebApis,
   sinon,
@@ -45,7 +44,6 @@ import Type from "../../assets/js/type.mjs";
 
 import {defineModule7Fixture} from "./support/fixtures/hologram/module_7.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 defineModule7Fixture();
 

@@ -1,15 +1,9 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  hideFormProperties,
-} from "../support/helpers.mjs";
+import {assert, hideFormProperties} from "../support/helpers.mjs";
 
 import ScrollEvent from "../../../assets/js/events/scroll_event.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("ScrollEvent", () => {
   it("buildEventParam()", () => {

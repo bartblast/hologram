@@ -21,7 +21,6 @@ import FDBObjectStore from "../../assets/node_modules/fake-indexeddb/build/esm/F
 
 import {
   assert,
-  defineRuntimeGlobals,
   registerWebApis,
   sinon,
   waitForEventLoop,
@@ -41,7 +40,6 @@ import Type from "../../assets/js/type.mjs";
 
 // registerWebApis puts sessionStorage on the global, which is where Logger writes - and every path
 // through this module that gives up on storage says so through Logger.
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("Durability", () => {

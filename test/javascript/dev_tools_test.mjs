@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  JSDOM,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, JSDOM, sinon} from "./support/helpers.mjs";
 
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -19,8 +14,6 @@ import PageTransition from "../../assets/js/page_transition.mjs";
 import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
 import Type from "../../assets/js/type.mjs";
 import UncaughtErrorOverlay from "../../assets/js/uncaught_error_overlay.mjs";
-
-defineRuntimeGlobals();
 
 const OVERLAY_ID = "hologram-live-reload-error-overlay";
 

@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import MouseEvent from "../../../assets/js/events/mouse_event.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("MouseEvent", () => {
   it("buildEventParam()", () => {

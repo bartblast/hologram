@@ -1,14 +1,8 @@
 "use strict";
 
-import {
-  assert,
-  DEEP_NESTING,
-  defineRuntimeGlobals,
-} from "../../support/helpers.mjs";
+import {assert, DEEP_NESTING} from "../../support/helpers.mjs";
 
 import {runSteps} from "../../../../assets/js/erts/regex/regex_steps.mjs";
-
-defineRuntimeGlobals();
 
 function* countDown(count) {
   return count === 0 ? 0 : 1 + (yield countDown(count - 1));

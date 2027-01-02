@@ -3,7 +3,6 @@
 import {
   assert,
   assertBoxedStrictEqual,
-  defineRuntimeGlobals,
   initComponentRegistryEntry,
   registerWebApis,
   setDataLayer,
@@ -41,8 +40,6 @@ import SubscriptionReceiptRegistry from "../../assets/js/subscription_receipt_re
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Without this the file passes only when something else in the run has installed sessionStorage
 // first: every handler here that logs - a resync, a reload notice, a stream dying inside the

@@ -3,7 +3,6 @@
 import {
   assert,
   assertRaisedLater,
-  defineRuntimeGlobals,
   errorsRaisedLater,
   sinon,
 } from "./support/helpers.mjs";
@@ -13,8 +12,6 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
-
-defineRuntimeGlobals();
 
 describe("ScriptRegistry", () => {
   const deps = {dep: "dep"};

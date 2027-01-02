@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import AwaitedReplies from "../../assets/js/awaited_replies.mjs";
-
-defineRuntimeGlobals();
 
 describe("AwaitedReplies", () => {
   describe("add()", () => {

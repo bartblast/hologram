@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
-
-defineRuntimeGlobals();
 
 describe("TrustedTypes", () => {
   let createdPolicies;

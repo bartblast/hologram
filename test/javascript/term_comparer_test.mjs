@@ -1,17 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  DEEP_NESTING,
-  deepTermFixture,
-  defineRuntimeGlobals,
-} from "./support/helpers.mjs";
+import {assert, DEEP_NESTING, deepTermFixture} from "./support/helpers.mjs";
 
 import createTermComparer from "../../assets/js/term_comparer.mjs";
 import {MAX_DEPTH} from "../../assets/js/deep_walk.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atom = Type.atom;
 const integer = Type.integer;

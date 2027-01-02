@@ -4,7 +4,6 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
-  defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
@@ -20,8 +19,6 @@ import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs
 import Model from "../../../../assets/js/model.mjs";
 import Type from "../../../../assets/js/type.mjs";
 import Utils from "../../../../assets/js/utils.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // The tests mirroring the Elixir tests of Hologram.Entity.generate_id/0 are NOT in this file.

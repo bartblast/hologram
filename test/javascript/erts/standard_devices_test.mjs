@@ -5,7 +5,6 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   assertConsoleErrorReported,
-  defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -15,8 +14,6 @@ import HologramInterpreterError from "../../../assets/js/errors/interpreter_erro
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atom = Type.atom;
 const bin = Type.bitstring;

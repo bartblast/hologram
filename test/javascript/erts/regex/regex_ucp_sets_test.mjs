@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {isReadWithUcp} from "../../../../assets/js/erts/regex/regex_ucp_sets.mjs";
-
-defineRuntimeGlobals();
 
 const withUcp = (...ascii) => ({ascii, ucp: true});
 

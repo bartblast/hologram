@@ -20,7 +20,6 @@ import {
   DEEP_TERM_SHAPES,
   deepTermFixture,
   defineFunctionFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
   sinon,
 } from "./support/helpers.mjs";
@@ -38,8 +37,6 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import ProcessExit from "../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Numbers at and past both safe limits, equal integers and floats, and terms of other types.
 function orderingTermsFixture() {

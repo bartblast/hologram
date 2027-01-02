@@ -4,7 +4,6 @@ import {
   assert,
   assertTermRefused,
   buildArgumentErrorMsg,
-  defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
@@ -12,8 +11,6 @@ import {
 import * as Elixir_Inspect_Port from "../../../../assets/js/elixir/inspect/port.mjs";
 import NodeTable from "../../../../assets/js/erts/node_table.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/port_test.exs

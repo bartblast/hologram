@@ -4,7 +4,6 @@ import {
   assert,
   assertBoxedError,
   defineInspectFixture,
-  defineRuntimeGlobals,
   inspectOptsFixture,
   nativeRecordFixture,
   raiseWithFrames,
@@ -18,8 +17,6 @@ import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Inspector from "../../../../assets/js/inspector.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const MODULE_1 =
   "Hologram.Test.Fixtures.ExJsConsistency.Elixir.Inspect.Any.Module1";

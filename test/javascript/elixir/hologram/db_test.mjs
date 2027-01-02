@@ -8,7 +8,6 @@ import {
   buildCantWaitHereErrorMsg,
   clauseFunFixture,
   contextFixture,
-  defineRuntimeGlobals,
   runInProcess,
   sinon,
 } from "../../support/helpers.mjs";
@@ -34,8 +33,6 @@ import QuerySpelling from "../../../../assets/js/query_spelling.mjs";
 import Scheduler from "../../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../../assets/js/type.mjs";
 import Utils from "../../../../assets/js/utils.mjs";
-
-defineRuntimeGlobals();
 
 // Mirrors what test/elixir/hologram/db_test.exs asks of read/1 and read/2, against the client's
 // own database rather than Postgres. The refusals are the server's, word for word.

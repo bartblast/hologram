@@ -9,7 +9,6 @@ import {
   buildMultiArgumentErrorMsg,
   clauseFunFixture,
   contextFixture,
-  defineRuntimeGlobals,
   sinon,
   waitingFunFixture,
 } from "../support/helpers.mjs";
@@ -20,8 +19,6 @@ import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/erlang_error_test.exs

@@ -3,7 +3,6 @@
 import {
   assert,
   clearIdentityTracker,
-  defineRuntimeGlobals,
   errorsRaisedLater,
   ownUrl,
   registerWebApis,
@@ -50,7 +49,6 @@ import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
 import UncaughtErrors from "../../assets/js/uncaught_errors.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 const cid1 = Type.bitstring("my_component_1");

@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {foldClassOperations} from "../../../../assets/js/erts/regex/regex_class_folding.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 const everything = (to) => ({
   type: "class",

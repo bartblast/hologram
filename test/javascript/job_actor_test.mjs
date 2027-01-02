@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Batches from "../../assets/js/batches.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -12,8 +12,6 @@ import * as ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/
 import Model from "../../assets/js/model.mjs";
 import QueryKernel from "../../assets/js/query_kernel.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Mirrors test/elixir/hologram/job_actor_test.exs: a job's actor read the ways any relationship is,
 // in queries, rules and derived fields, and from the user entity type through an inverse. The model

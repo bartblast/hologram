@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import {setFlagsFromString} from "node:v8";
 import {runInNewContext} from "node:vm";
@@ -15,8 +15,6 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
 import {UNICODE_LITERALS} from "../support/unicode_runs.mjs";
-
-defineRuntimeGlobals();
 
 ERTS.unicodeLiterals = UNICODE_LITERALS;
 

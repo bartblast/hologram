@@ -1,15 +1,9 @@
-import {
-  assert,
-  assertBoxedError,
-  defineRuntimeGlobals,
-} from "../support/helpers.mjs";
+import {assert, assertBoxedError} from "../support/helpers.mjs";
 
 import * as Elixir_Code from "../../../assets/js/elixir/code.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Mirrors the clause heads the compiler emits for the ported function, which
 // the runtime script registers when the bundle loads.

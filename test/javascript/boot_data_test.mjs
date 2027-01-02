@@ -2,12 +2,7 @@
 
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis, sinon} from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
@@ -16,7 +11,6 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("BootData", () => {

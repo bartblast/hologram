@@ -1,17 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  collectGarbage,
-  defineRuntimeGlobals,
-  resetNodeTable,
-} from "../support/helpers.mjs";
+import {assert, collectGarbage, resetNodeTable} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import RegexPatternRegistry from "../../../assets/js/erts/regex_pattern_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const ref1 = Type.reference(
   ERTS.nodeTable.CLIENT_NODE,

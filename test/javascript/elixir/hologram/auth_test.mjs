@@ -5,7 +5,6 @@ import {
   assertBatchLimit,
   assertBoxedError,
   assertWriteRefusedInProcess,
-  defineRuntimeGlobals,
   sinon,
 } from "../../support/helpers.mjs";
 
@@ -28,8 +27,6 @@ import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
 import Type from "../../../../assets/js/type.mjs";
 import Utils from "../../../../assets/js/utils.mjs";
-
-defineRuntimeGlobals();
 
 // Client-only: it reads the grants and rules of the client's own database and model. The server's side is covered
 // by policy/evaluator_test.exs, auth_test.exs and auth/role_grant_test.exs in test/elixir/hologram/.

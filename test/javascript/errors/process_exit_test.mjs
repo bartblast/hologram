@@ -1,13 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {assert, sinon} from "../support/helpers.mjs";
 
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("ProcessExit", () => {
   const reason = Type.tuple([Type.atom("shutdown"), Type.integer(1)]);

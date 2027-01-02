@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import FlatMap from "../../../assets/js/persistent_map/flat_map.mjs";
 import PersistentMap from "../../../assets/js/persistent_map/persistent_map.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const atom = Type.atom;
 const float = Type.float;

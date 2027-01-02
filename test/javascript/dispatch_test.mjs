@@ -4,7 +4,6 @@ import {
   assert,
   assertBoxedError,
   buildArgumentErrorMsg,
-  defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -13,8 +12,6 @@ import Type from "../../assets/js/type.mjs";
 
 const defaultTarget = Type.bitstring("my_default_target");
 const eventParam = "my_event_param";
-
-defineRuntimeGlobals();
 
 describe("Dispatch", () => {
   describe("fromSpecDom()", () => {

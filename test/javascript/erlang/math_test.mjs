@@ -4,13 +4,10 @@ import {
   assert,
   assertBoxedError,
   buildArgumentErrorMsg,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Math from "../../../assets/js/erlang/math.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/math_test.exs

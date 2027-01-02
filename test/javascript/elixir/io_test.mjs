@@ -8,7 +8,6 @@ import {
   clauseFunFixture,
   contextFixture,
   defineInspectFixture,
-  defineRuntimeGlobals,
   sinon,
   waitingFunFixture,
 } from "../support/helpers.mjs";
@@ -22,8 +21,6 @@ import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 import WaitingCall from "../../../assets/js/erts/waiting_call.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/io_test.exs

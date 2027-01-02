@@ -5,7 +5,6 @@ import {
   assertBoxedError,
   assertBoxedFalse,
   assertBoxedTrue,
-  defineRuntimeGlobals,
   freeze,
   nativeRecordFixture,
 } from "../support/helpers.mjs";
@@ -13,8 +12,6 @@ import {
 import Erlang_Records from "../../../assets/js/erlang/records.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/records_test.exs

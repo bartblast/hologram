@@ -8,7 +8,6 @@ import FDBKeyRange from "../../assets/node_modules/fake-indexeddb/build/esm/FDBK
 import {
   assert,
   componentRegistryEntryFixture,
-  defineRuntimeGlobals,
   registerWebApis,
   runWaitingTurn,
   sinon,
@@ -54,7 +53,6 @@ import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
 import Writes from "../../assets/js/writes.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 // Takes the sender wake-up a handshake's pair leaves for the stream's answer, which a later test

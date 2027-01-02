@@ -28,8 +28,6 @@ import {defineModule5Fixture} from "./fixtures/router/helpers/module_5.mjs";
 import {defineModule6Fixture} from "./fixtures/router/helpers/module_6.mjs";
 import {defineModule7Fixture} from "./fixtures/router/helpers/module_7.mjs";
 
-defineRuntimeGlobals();
-
 defineModule1Fixture();
 defineModule2Fixture();
 defineModule5Fixture();

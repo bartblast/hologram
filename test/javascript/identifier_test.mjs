@@ -1,16 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  assertBoxedError,
-  defineRuntimeGlobals,
-} from "./support/helpers.mjs";
+import {assert, assertBoxedError} from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import Identifier from "../../assets/js/identifier.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const expectation = "a thing must be an identifier";
 

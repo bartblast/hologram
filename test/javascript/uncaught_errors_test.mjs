@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  setDevTools,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, setDevTools, sinon} from "./support/helpers.mjs";
 
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import DevTools from "../../assets/js/dev_tools.mjs";
@@ -16,8 +11,6 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import JsError from "../../assets/js/errors/js_error.mjs";
 import Type from "../../assets/js/type.mjs";
 import UncaughtErrors from "../../assets/js/uncaught_errors.mjs";
-
-defineRuntimeGlobals();
 
 describe("UncaughtErrors", () => {
   describe("handle()", () => {

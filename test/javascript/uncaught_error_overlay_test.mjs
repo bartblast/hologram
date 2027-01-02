@@ -1,14 +1,12 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
 import ErrorOverlay from "../../assets/js/error_overlay.mjs";
 import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import Type from "../../assets/js/type.mjs";
 import UncaughtErrorOverlay from "../../assets/js/uncaught_error_overlay.mjs";
-
-defineRuntimeGlobals();
 
 const OVERLAY_ID = "hologram-uncaught-error-overlay";
 

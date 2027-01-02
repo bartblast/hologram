@@ -1,16 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  encodedSubscriptionReceiptKey,
-} from "./support/helpers.mjs";
+import {assert, encodedSubscriptionReceiptKey} from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import SubscriptionReceiptRegistry from "../../assets/js/subscription_receipt_registry.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("SubscriptionReceiptRegistry", () => {
   const receipt = (channel, cid, token) =>

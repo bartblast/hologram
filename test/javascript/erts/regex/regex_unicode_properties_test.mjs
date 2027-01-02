@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {buildRegexUnicode} from "../../support/regex_unicode.mjs";
 
@@ -11,8 +11,6 @@ import {
   unicodePropertySource,
   unicodeSetSource,
 } from "../../../../assets/js/erts/regex/regex_unicode_properties.mjs";
-
-defineRuntimeGlobals();
 
 const defaultData = ERTS.regexUnicode;
 

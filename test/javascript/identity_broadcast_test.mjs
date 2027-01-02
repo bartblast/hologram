@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import Client from "../../assets/js/client.mjs";
 import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
-
-defineRuntimeGlobals();
 
 class FakeBroadcastChannel {
   static instances = [];

@@ -6,7 +6,6 @@ import {
   countDecodeCalls,
   DEEP_NESTING,
   deepIolistFixture,
-  defineRuntimeGlobals,
   sinon,
 } from "../../support/helpers.mjs";
 
@@ -20,8 +19,6 @@ import RegexCompiler from "../../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../../assets/js/erts/regex/regex_engine.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const match = (source, subject, opts = {}, runOpts = {}) =>
   RegexEngine.match(RegexCompiler.compile(source, opts), subject, runOpts);

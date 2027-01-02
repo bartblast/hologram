@@ -5,7 +5,6 @@ import {
   assert,
   compileInScriptElement,
   compileInTestRealm,
-  defineRuntimeGlobals,
 } from "./support/helpers.mjs";
 
 import {VirtualConsole} from "../../assets/node_modules/jsdom/lib/api.js";
@@ -13,8 +12,6 @@ import {VirtualConsole} from "../../assets/node_modules/jsdom/lib/api.js";
 import App from "../../assets/js/app.mjs";
 import ScriptEvaluator from "../../assets/js/script_evaluator.mjs";
 import TrustedTypes from "../../assets/js/trusted_types.mjs";
-
-defineRuntimeGlobals();
 
 // The real compile runs the code in a script element, which needs a document that runs scripts.
 // Its results come from jsdom's own realm, so the cases here compare primitives only.

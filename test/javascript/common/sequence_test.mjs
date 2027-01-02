@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import Sequence from "../../../assets/js/common/sequence.mjs";
-
-defineRuntimeGlobals();
 
 describe("Sequence", () => {
   it("next()", () => {

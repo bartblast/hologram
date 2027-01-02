@@ -2,12 +2,7 @@
 
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  sinon,
-  waitForEventLoop,
-} from "../support/helpers.mjs";
+import {assert, sinon, waitForEventLoop} from "../support/helpers.mjs";
 
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -16,8 +11,6 @@ import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Serializer from "../../../assets/js/serializer.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("Threads", () => {
   const originalHandlers = Threads.handlers;

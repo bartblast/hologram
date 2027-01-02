@@ -7,7 +7,6 @@ import {
   assertBoxedStrictEqual,
   assertBoxedTrue,
   contextFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
 } from "../support/helpers.mjs";
 
@@ -15,8 +14,6 @@ import Erlang_Erts_Debug from "../../../assets/js/erlang/erts_debug.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HashMap from "../../../assets/js/persistent_map/hash_map.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erts_debug_test.exs

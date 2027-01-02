@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import Erlang_Logger from "../../../assets/js/erlang/logger.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Client-only: log_remote/4 is private on the server and sends the message to another node, so this test
 // has no Elixir consistency test. The module's compiled functions are tested in

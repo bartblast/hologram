@@ -9,7 +9,6 @@ import {
   contextFixture,
   deepTermFixture,
   defineFunctionFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
   setDataLayer,
   sinon,
@@ -34,8 +33,6 @@ import Renderer from "../../assets/js/renderer.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // The containers a value is searched in for a query or a placeholder, and "mix", which goes through
 // them in turn. A fun isn't searched, so it isn't one of them.

@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -16,8 +16,6 @@ import PageMount from "../../assets/js/page_mount.mjs";
 import PagePrefetch from "../../assets/js/page_prefetch.mjs";
 import Type from "../../assets/js/type.mjs";
 import UiEvents from "../../assets/js/ui_events.mjs";
-
-defineRuntimeGlobals();
 
 const cid1 = Type.bitstring("my_component_1");
 const module7 = Type.alias("Hologram.Test.Fixtures.Module7");

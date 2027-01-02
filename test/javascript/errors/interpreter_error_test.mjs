@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
-
-defineRuntimeGlobals();
 
 describe("HologramInterpreterError", () => {
   it("throw", () => {

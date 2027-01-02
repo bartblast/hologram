@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import StringOrder from "../../assets/js/string_order.mjs";
-
-defineRuntimeGlobals();
 
 describe("StringOrder", () => {
   describe("compare()", () => {

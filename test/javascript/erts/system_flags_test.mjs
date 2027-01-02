@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import SystemFlags from "../../../assets/js/erts/system_flags.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const maxHeapSize = Type.map([
   [Type.atom("size"), Type.integer(0)],

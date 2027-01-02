@@ -6,7 +6,6 @@ import {
   buildFunctionClauseErrorMsg,
   clauseFunFixture,
   contextFixture,
-  defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -17,8 +16,6 @@ import Interpreter from "../../../assets/js/interpreter.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import * as Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Printing a name that the compiler generated asks the tokenizer about it.
 ERTS.unicodeLiterals = UNICODE_LITERALS;

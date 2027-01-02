@@ -1,15 +1,8 @@
 "use strict";
 
-import {
-  assert,
-  DEEP_NESTING,
-  defineRuntimeGlobals,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, DEEP_NESTING, sinon} from "./support/helpers.mjs";
 
 import Utils from "../../assets/js/utils.mjs";
-
-defineRuntimeGlobals();
 
 describe("Utils", () => {
   describe("chunkArray()", () => {

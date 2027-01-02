@@ -3,15 +3,12 @@
 import {
   assert,
   contextFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import MemorySize from "../../assets/js/memory_size.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const FLOAT_SIZE = 32;
 

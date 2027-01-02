@@ -1,13 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../../support/helpers.mjs";
+import {assert, sinon} from "../../support/helpers.mjs";
 
 import {
   casedCodePoints,
   caseVariants,
 } from "../../../../assets/js/erts/regex/regex_case_folding.mjs";
-
-defineRuntimeGlobals();
 
 describe("casedCodePoints()", () => {
   it("returns the code points of the range that have case variants", () => {

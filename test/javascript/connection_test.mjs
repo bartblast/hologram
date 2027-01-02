@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis, sinon} from "./support/helpers.mjs";
 
 import Connection from "../../assets/js/connection.mjs";
 import GlobalRegistry from "../../assets/js/global_registry.mjs";
@@ -13,7 +8,6 @@ import Serializer from "../../assets/js/serializer.mjs";
 import Type from "../../assets/js/type.mjs";
 import Utils from "../../assets/js/utils.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("Connection", () => {

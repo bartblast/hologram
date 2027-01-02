@@ -10,7 +10,6 @@ import {
   clauseFunFixture,
   componentRegistryEntryFixture,
   contextFixture,
-  defineRuntimeGlobals,
   hideFormProperties,
   initComponentRegistryEntry,
   sinon,
@@ -146,8 +145,6 @@ import UiEvents from "../../assets/js/ui_events.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
 
 import {init} from "../../assets/js/vendor/snabbdom/build/index.js";
-
-defineRuntimeGlobals();
 
 // The entry with the given props put in its struct, as a render puts them.
 function entryWithProps(entry, props) {

@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "./support/helpers.mjs";
+import {assert, sinon} from "./support/helpers.mjs";
 
 import PerformanceTimer from "../../assets/js/performance_timer.mjs";
-
-defineRuntimeGlobals();
 
 describe("PerformanceTimer", () => {
   let performanceNowStub;

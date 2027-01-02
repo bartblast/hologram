@@ -5,7 +5,6 @@ import {
   assertBatchLimit,
   assertBoxedError,
   assertWriteRefusedInProcess,
-  defineRuntimeGlobals,
   sinon,
 } from "../../support/helpers.mjs";
 
@@ -18,8 +17,6 @@ import * as Elixir_Hologram_Query_Stage from "../../../../assets/js/elixir/holog
 import LocalDatabase from "../../../../assets/js/local_database.mjs";
 import Model from "../../../../assets/js/model.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Mirrors the create describes of test/elixir/hologram/job_create_test.exs and the cancel ones of
 // job_cancel_test.exs, as far as this tier goes: there is no worker here, so what a job DOES is not

@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import RegexAnalyzer, {
   patternCaseless,
@@ -9,8 +9,6 @@ import RegexAnalyzer, {
 } from "../../../../assets/js/erts/regex/regex_analyzer.mjs";
 
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 const buildGroupMap = (source, opts = {}) =>
   RegexAnalyzer.buildGroupMap(RegexParser.parse(source, opts));

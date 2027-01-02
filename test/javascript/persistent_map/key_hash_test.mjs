@@ -5,7 +5,6 @@ import {
   contextFixture,
   DEEP_TERM_SHAPES,
   deepTermFixture,
-  defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
 } from "../support/helpers.mjs";
@@ -14,8 +13,6 @@ import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import KeyHash from "../../../assets/js/persistent_map/key_hash.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const context = contextFixture();
 

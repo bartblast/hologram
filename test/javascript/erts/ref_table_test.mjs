@@ -1,16 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  collectGarbage,
-  defineRuntimeGlobals,
-} from "../support/helpers.mjs";
+import {assert, collectGarbage} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import RefTable from "../../../assets/js/erts/ref_table.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Each call returns a new ref object, equal to the other ones with the same number.
 function buildRef(number) {

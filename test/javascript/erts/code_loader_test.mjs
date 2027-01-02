@@ -4,7 +4,6 @@ import {
   assert,
   assertBoxedError,
   contextFixture,
-  defineRuntimeGlobals,
   loadVersion,
   sinon,
 } from "../support/helpers.mjs";
@@ -23,8 +22,6 @@ import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const NAME = "code_loader_test_module";
 const OTHER_NAME = "code_loader_test_other_module";

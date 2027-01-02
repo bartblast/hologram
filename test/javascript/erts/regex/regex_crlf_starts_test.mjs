@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {putCrlfStarts} from "../../../../assets/js/erts/regex/regex_crlf_starts.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 // The parser calls putCrlfStarts(), which puts the start option in front.
 const hasOption = (option, source, opts) => {

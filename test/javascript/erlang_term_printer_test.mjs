@@ -5,7 +5,6 @@ import {
   contextFixture,
   DEEP_NESTING,
   deepTermFixture,
-  defineRuntimeGlobals,
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
@@ -15,8 +14,6 @@ import HologramInterpreterError from "../../assets/js/errors/interpreter_error.m
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // Unless a test says otherwise, every expected string is what Elixir 1.20 on OTP 29 prints for the
 // same term: inspect(record), which is :io_lib.format("~p", [record]).

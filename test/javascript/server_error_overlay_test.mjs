@@ -1,16 +1,10 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis, sinon} from "./support/helpers.mjs";
 
 import ErrorOverlay from "../../assets/js/error_overlay.mjs";
 import ServerErrorOverlay from "../../assets/js/server_error_overlay.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 const OVERLAY_ID = "hologram-server-error-overlay";

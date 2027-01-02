@@ -8,7 +8,6 @@ import {
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   collectGarbage,
-  defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -19,8 +18,6 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/re_test.exs

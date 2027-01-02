@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
@@ -11,8 +11,6 @@ import PageAnswers from "../../assets/js/page_answers.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
-
-defineRuntimeGlobals();
 
 describe("PageAnswers", () => {
   const COMMENT = "MyApp.Comment";

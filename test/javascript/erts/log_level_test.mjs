@@ -1,15 +1,13 @@
 /* eslint-disable hologram/no-term-field-access -- the MemoryStorage module object, not terms */
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import LogLevel from "../../../assets/js/erts/log_level.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import SharedState from "../../../assets/js/erts/shared_state.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("LogLevel", () => {
   describe("install()", () => {

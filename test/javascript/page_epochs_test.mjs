@@ -1,14 +1,9 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis} from "./support/helpers.mjs";
 
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("PageEpochs", () => {

@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
+import {assert, sinon} from "../support/helpers.mjs";
 
 import MouseEvent from "../../../assets/js/events/mouse_event.mjs";
 import PointerEvent from "../../../assets/js/events/pointer_event.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("PointerEvent", () => {
   describe("buildEventParam()", () => {

@@ -1,12 +1,10 @@
 /* eslint-disable hologram/no-term-field-access -- the MemoryStorage module object, not terms */
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import MemoryStorage from "../../assets/js/memory_storage.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("MemoryStorage", () => {
   beforeEach(() => {

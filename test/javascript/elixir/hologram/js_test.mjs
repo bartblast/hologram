@@ -10,7 +10,6 @@ import {
   compileInScriptElement,
   compileInTestRealm,
   deepTermFixture,
-  defineRuntimeGlobals,
   hideFormProperties,
   registerWebApis,
   sinon,
@@ -38,7 +37,6 @@ import Scheduler from "../../../../assets/js/erts/scheduler.mjs";
 import ScriptEvaluator from "../../../../assets/js/script_evaluator.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 // Client-only: it calls JavaScript, which the server doesn't run.

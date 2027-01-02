@@ -7,7 +7,6 @@ import {
   boxedErrorMessage,
   clauseFunFixture,
   defineInspectFixture,
-  defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
@@ -24,8 +23,6 @@ import JsError from "../../../assets/js/errors/js_error.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
 import {unbox} from "../../../assets/js/elixir/hologram/js.mjs";
-
-defineRuntimeGlobals();
 
 const myModuleFrame = {
   module: "MyModule",
@@ -100,8 +97,8 @@ describe("HologramBoxedError", () => {
 
   describe("error kind (default)", () => {
     // A test that stands a module up for derivation to find has to take it back
-    // down whatever the outcome, since defineRuntimeGlobals() only fills gaps
-    // and would leave a stray one standing for every test that follows.
+    // down whatever the outcome: nothing else removes it, so a stray one would
+    // stand for every test that follows.
     afterEach(() => {
       delete globalThis.Elixir_MyBlamedType;
     });

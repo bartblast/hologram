@@ -2,12 +2,7 @@
 
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  sinon,
-  waitForEventLoop,
-} from "../support/helpers.mjs";
+import {assert, sinon, waitForEventLoop} from "../support/helpers.mjs";
 
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
@@ -23,8 +18,6 @@ import Serializer from "../../../assets/js/serializer.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("RemoteProcesses", () => {
   const originalHandlers = Threads.handlers;

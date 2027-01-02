@@ -7,7 +7,6 @@ import {
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
-  defineRuntimeGlobals,
   identifierFixtures,
   inspectOptsFixture,
 } from "../../support/helpers.mjs";
@@ -16,8 +15,6 @@ import * as Elixir_Inspect_BitString from "../../../../assets/js/elixir/inspect/
 import Erlang_Maps from "../../../../assets/js/erlang/maps.mjs";
 import InspectAlgebra from "../../../../assets/js/inspect_algebra.mjs";
 import Type from "../../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/elixir/inspect/bit_string_test.exs

@@ -1,16 +1,9 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  hideFormProperties,
-  JSDOM,
-} from "../support/helpers.mjs";
+import {assert, hideFormProperties, JSDOM} from "../support/helpers.mjs";
 
 import SubmitEvent from "../../../assets/js/events/submit_event.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // A formdata listener runs inside the FormData constructor, once the form's entries are in, and can
 // change them or the form. A form-associated custom element can also add entries under any name.

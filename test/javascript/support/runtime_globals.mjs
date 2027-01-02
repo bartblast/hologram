@@ -110,6 +110,9 @@ export function buildMultiArgumentErrorMsg(entries) {
   return `${DEFAULT_ERROR_INFO_REASON}:\n\n${bullets}`;
 }
 
+// The real ScriptEvaluator.compile, which defineRuntimeGlobals replaces with compileInTestRealm.
+export const compileInScriptElement = ScriptEvaluator.compile;
+
 // Compiles code into a function the way ScriptEvaluator.compile does, in the tests' own realm.
 export function compileInTestRealm(code) {
   return new Function("context", "Type", "Interpreter", code);
@@ -524,9 +527,10 @@ function atomTextOfModule(moduleJsName) {
 function defineGlobalModule(moduleJsName, moduleObj) {
   globalThis[moduleJsName] = moduleObj;
 
-  // Every test file defines the modules again, over the same objects, so by the
-  // second one the metadata written here is an own key of the module - and left
-  // in it would name itself as something the module exports.
+  // The modules can be defined more than once, over the same objects, like in the
+  // test of defineRuntimeGlobals(). From the second time on, the metadata written
+  // here is an own key of the module, and left in it would name itself as
+  // something the module exports.
   const exportedKeys = Object.keys(moduleObj).filter(
     (key) => key !== "__exports__",
   );

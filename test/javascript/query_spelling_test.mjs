@@ -1,13 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Model from "../../assets/js/model.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import * as Stage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const count = Stage["count/1"];
 const include = Stage["include/2"];

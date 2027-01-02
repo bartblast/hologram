@@ -4,7 +4,6 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
-  defineRuntimeGlobals,
   sinon,
 } from "./support/helpers.mjs";
 
@@ -14,8 +13,6 @@ import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Model from "../../assets/js/model.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // The boxed forms asserted here are the ones Hologram.Compiler.Bytecode.Constant.encode/1 writes
 // for the same values, which is what a template already reads when the server hands it a row - a

@@ -1,15 +1,9 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  registerWebApis,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, registerWebApis, sinon} from "./support/helpers.mjs";
 
 import BootState from "../../assets/js/boot_state.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("BootState", () => {

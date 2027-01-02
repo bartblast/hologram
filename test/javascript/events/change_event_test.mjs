@@ -1,11 +1,9 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals, JSDOM} from "../support/helpers.mjs";
+import {assert, JSDOM} from "../support/helpers.mjs";
 
 import ChangeEvent from "../../../assets/js/events/change_event.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("ChangeEvent", () => {
   describe("buildEventParam()", () => {

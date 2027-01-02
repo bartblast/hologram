@@ -9,7 +9,6 @@ import {
   assertPortOnceInTrace,
   buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
-  defineRuntimeGlobals,
   raiseWithFrames,
   sinon,
 } from "../support/helpers.mjs";
@@ -20,8 +19,6 @@ import ERTS from "../../../assets/js/erts.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 const del_lock = Erlang_Global["del_lock/2"];
 const re_register_name = Erlang_Global["re_register_name/3"];

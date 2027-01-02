@@ -1,6 +1,6 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
+import {assert} from "../../support/helpers.mjs";
 
 import {readFileSync} from "node:fs";
 
@@ -9,8 +9,6 @@ import RegexAstEncoder from "../../../../assets/js/erts/regex/regex_ast_encoder.
 import RegexAstFormat from "../../../../assets/js/erts/regex/regex_ast_format.mjs";
 import RegexCompiler from "../../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
-
-defineRuntimeGlobals();
 
 const lit = (char) => ({type: "literal", codePoint: char.codePointAt(0)});
 

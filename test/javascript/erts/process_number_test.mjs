@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert} from "../support/helpers.mjs";
 
 import ProcessNumber from "../../../assets/js/erts/process_number.mjs";
-
-defineRuntimeGlobals();
 
 describe("ProcessNumber", () => {
   beforeEach(() => {

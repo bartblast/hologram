@@ -3,7 +3,6 @@
 import {
   assert,
   clearIdentityTracker,
-  defineRuntimeGlobals,
   errorsRaisedLater,
   installOpfs,
   ownUrl,
@@ -46,7 +45,6 @@ import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
 import Vdom from "../../assets/js/vdom.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("BackForward", () => {

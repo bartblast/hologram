@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  collectGarbage,
-  defineRuntimeGlobals,
-  resetNodeTable,
-} from "./support/helpers.mjs";
+import {assert, collectGarbage, resetNodeTable} from "./support/helpers.mjs";
 
 import {buildRegexUnicode} from "./support/regex_unicode.mjs";
 import {UNICODE_LITERALS} from "./support/unicode_runs.mjs";
@@ -18,8 +13,6 @@ import ProcessNumber from "../../assets/js/erts/process_number.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Threads from "../../assets/js/erts/threads.mjs";
 import Type from "../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 ERTS.unicodeLiterals = UNICODE_LITERALS;
 

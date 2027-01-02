@@ -1,12 +1,10 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Model from "../../assets/js/model.mjs";
 import QueryCheck from "../../assets/js/query_check.mjs";
 import derivedModel from "./support/fixtures/derived_model.mjs";
-
-defineRuntimeGlobals();
 
 // Mirrors the server_only_refusal/1 cases of
 // test/elixir/hologram/component/derived/query_check_test.exs.

@@ -1,11 +1,6 @@
 "use strict";
 
-import {
-  assert,
-  deepTermFixture,
-  defineRuntimeGlobals,
-  sinon,
-} from "./support/helpers.mjs";
+import {assert, deepTermFixture, sinon} from "./support/helpers.mjs";
 
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -20,8 +15,6 @@ import Serializer from "../../assets/js/serializer.mjs";
 import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
 import Utils from "../../assets/js/utils.mjs";
-
-defineRuntimeGlobals();
 
 describe("LazyQueries", () => {
   const PROJECT = "MyApp.Project";

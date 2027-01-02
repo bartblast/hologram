@@ -1,10 +1,8 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
-
-defineRuntimeGlobals();
 
 describe("ActionQueue", () => {
   const action1 = "action_1";

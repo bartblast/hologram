@@ -10,7 +10,6 @@ import FDBObjectStore from "../../assets/node_modules/fake-indexeddb/build/esm/F
 
 import {
   assert,
-  defineRuntimeGlobals,
   registerWebApis,
   sinon,
   waitForEventLoop,
@@ -34,7 +33,6 @@ import Tabs from "../../assets/js/tabs.mjs";
 import Type from "../../assets/js/type.mjs";
 import Writes from "../../assets/js/writes.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("Batches", () => {

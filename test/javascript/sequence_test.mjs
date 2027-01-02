@@ -1,11 +1,9 @@
 /* eslint-disable hologram/no-term-field-access -- the Sequence module object, not a term */
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {assert} from "./support/helpers.mjs";
 
 import Sequence from "../../assets/js/sequence.mjs";
-
-defineRuntimeGlobals();
 
 describe("Sequence", () => {
   beforeEach(() => {

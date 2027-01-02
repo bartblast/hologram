@@ -5,14 +5,11 @@ import {
   assertBoxedError,
   assertBoxedFalse,
   assertBoxedTrue,
-  defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
 import Erlang_Net_Kernel from "../../../assets/js/erlang/net_kernel.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/net_kernel_test.exs

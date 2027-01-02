@@ -3,7 +3,6 @@
 import {
   assert,
   clearIdentityTracker,
-  defineRuntimeGlobals,
   registerWebApis,
   setDataLayer,
   sinon,
@@ -18,7 +17,6 @@ import LocalDatabase from "../../assets/js/local_database.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Sse from "../../assets/js/sse.mjs";
 
-defineRuntimeGlobals();
 registerWebApis();
 
 describe("PageUser", () => {

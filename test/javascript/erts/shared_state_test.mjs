@@ -5,7 +5,6 @@
 import {
   assert,
   assertBoxedFalse,
-  defineRuntimeGlobals,
   installOpfs,
   sinon,
   waitForEventLoop,
@@ -23,8 +22,6 @@ import Serializer from "../../../assets/js/serializer.mjs";
 import SharedState from "../../../assets/js/erts/shared_state.mjs";
 import Threads from "../../../assets/js/erts/threads.mjs";
 import Type from "../../../assets/js/type.mjs";
-
-defineRuntimeGlobals();
 
 describe("SharedState", () => {
   const originalHandlers = Threads.handlers;

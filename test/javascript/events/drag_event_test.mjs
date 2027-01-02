@@ -4,7 +4,6 @@ import {File} from "node:buffer";
 
 import {
   assert,
-  defineRuntimeGlobals,
   droppedFile,
   droppedFolder,
   hideFormProperties,
@@ -17,8 +16,6 @@ import DroppedFileRegistry from "../../../assets/js/dropped_file_registry.mjs";
 import FileSystem from "../../../assets/js/file_system.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
-
-defineRuntimeGlobals();
 
 const mouseDetails = [
   [Type.atom("client_x"), Type.float(10)],

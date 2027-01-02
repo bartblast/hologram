@@ -1,14 +1,8 @@
 "use strict";
 
-import {
-  assert,
-  defineRuntimeGlobals,
-  freshAtomName,
-} from "../support/helpers.mjs";
+import {assert, freshAtomName} from "../support/helpers.mjs";
 
 import AtomOrder from "../../../assets/js/persistent_map/atom_order.mjs";
-
-defineRuntimeGlobals();
 
 describe("AtomOrder", () => {
   describe("number()", () => {
