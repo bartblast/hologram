@@ -52,14 +52,14 @@ defmodule HologramFeatureTests.LinkedProcessesTest do
     |> assert_text("Linked processes destination title")
   end
 
-  # Keeps the warnings about processes that aren't linked to a component, for the test to read.
+  # Keeps the warnings about processes that no link to a component pauses, for the test to read.
   defp record_unlinked_warnings(session) do
     execute_script(session, """
     globalThis.__unlinkedWarnings = [];
     const warn = console.warn;
 
     console.warn = (...args) => {
-      if (String(args[0]).startsWith("Hologram: a process that isn't linked")) {
+      if (String(args[0]).startsWith("Hologram: a process keeps running")) {
         globalThis.__unlinkedWarnings.push(args);
       }
 
@@ -118,7 +118,7 @@ defmodule HologramFeatureTests.LinkedProcessesTest do
     |> await_more_counts("unlinked")
     |> assert_script_result("return globalThis.__unlinkedWarnings;", [
       [
-        "Hologram: a process that isn't linked to a component keeps running after its page has been left, and dispatched an action. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:",
+        "Hologram: a process keeps running and dispatched an action after its page has been left, since it isn't linked to a component of the page in a way that pauses it. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:",
         ":show_count"
       ]
     ])

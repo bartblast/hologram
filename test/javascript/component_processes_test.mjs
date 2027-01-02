@@ -211,6 +211,47 @@ describe("ComponentProcesses", () => {
     });
   });
 
+  describe("hasLive()", () => {
+    it("is true when a component of the page has a live process", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      ComponentProcesses.take(1, cid2, module1);
+      Scheduler.stopResident(process, Type.atom("shutdown"));
+
+      assert.isTrue(ComponentProcesses.hasLive(1));
+    });
+
+    it("is true for the epoch of the page's restore", () => {
+      ComponentProcesses.take(1, cid1, module1);
+      PendingActions.restore(2, PendingActions.list(1));
+
+      assert.isTrue(ComponentProcesses.hasLive(2));
+    });
+
+    it("is false when the only process was retired during its action", async () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      const promise = runWaitingTurn(process);
+      ComponentProcesses.retire(1, cid1);
+
+      assert.isFalse(ComponentProcesses.hasLive(1));
+
+      Scheduler.send(process.pid, Type.atom("go_on"));
+      await promise;
+    });
+
+    it("is false when the page's processes have ended", () => {
+      const process = ComponentProcesses.take(1, cid1, module1);
+      Scheduler.stopResident(process, Type.atom("shutdown"));
+
+      assert.isFalse(ComponentProcesses.hasLive(1));
+    });
+
+    it("is false when only a component of another page has a process", () => {
+      ComponentProcesses.take(1, cid1, module1);
+
+      assert.isFalse(ComponentProcesses.hasLive(2));
+    });
+  });
+
   describe("isLinked()", () => {
     let process, spawned;
 

@@ -70,8 +70,8 @@ export default class ActionScheduler {
   //
   // The process is the spawned one whose own code dispatched the action, or null when there is none, as
   // for an action's code and for a callback JavaScript calls. On a left page such a process most likely
-  // runs because nobody linked it to a component, which gets a warning of its own, whatever happens to
-  // the action.
+  // runs because no link to a component pauses it, which gets a warning of its own, whatever happens to
+  // the action (see ActionRunner.warnUnlessLinked).
   static dispatchFromProcess(action, origin, process = null) {
     const {actorKeyChanges} = origin;
     const latestEpoch = PageEpochs.latest();

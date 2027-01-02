@@ -624,7 +624,7 @@ describe("ActionScheduler", () => {
 
     describe("given the process that dispatched the action", () => {
       const unlinkedMessage =
-        "Hologram: a process that isn't linked to a component keeps running after its page has been left, and dispatched an action. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:";
+        "Hologram: a process keeps running and dispatched an action after its page has been left, since it isn't linked to a component of the page in a way that pauses it. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:";
 
       const spawn = () => {
         const process = Scheduler.spawn(
@@ -637,7 +637,7 @@ describe("ActionScheduler", () => {
         return process;
       };
 
-      let process;
+      let process, resident;
 
       beforeEach(() => {
         ComponentProcesses.reset();
@@ -645,6 +645,9 @@ describe("ActionScheduler", () => {
         ERTS.scheduler = Scheduler;
 
         process = spawn();
+
+        resident = ComponentProcesses.take(0, cid1, Type.alias("MyComponent"));
+
         restorableSnapshotsStub.returns([{}]);
       });
 
@@ -700,17 +703,38 @@ describe("ActionScheduler", () => {
       });
 
       it("doesn't warn for a process linked to a component of the page", () => {
-        const resident = ComponentProcesses.take(
-          0,
-          cid1,
-          Type.alias("MyComponent"),
-        );
-
         Scheduler.link(resident, process);
         leavePage();
 
         ActionScheduler.dispatchFromProcess(action1, origin, process);
 
+        sinon.assert.notCalled(warnStub);
+      });
+
+      it("warns for a process that traps exits and was linked after its start", () => {
+        Scheduler.setTrapExit(process, true);
+        Scheduler.link(resident, process);
+        leavePage();
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        sinon.assert.calledOnceWithExactly(
+          warnStub,
+          unlinkedMessage,
+          ":action_1",
+        );
+      });
+
+      it("doesn't warn for a linked process that shuts down after the page's processes have ended", () => {
+        process.parent = resident.pid;
+        Scheduler.setTrapExit(process, true);
+        Scheduler.link(resident, process);
+        leavePage();
+        ComponentProcesses.retireAll();
+
+        ActionScheduler.dispatchFromProcess(action1, origin, process);
+
+        assert.isNull(process.exitReason);
         sinon.assert.notCalled(warnStub);
       });
 

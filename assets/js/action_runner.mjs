@@ -55,7 +55,7 @@ export default class ActionRunner {
   // The origins of the processes that were told that their actions get dropped (see #warnDropped).
   static #warnedOrigins = new WeakSet();
 
-  // The processes that were told that they aren't linked to a component (see warnUnlessLinked).
+  // The processes that were told that no link to a component pauses them (see warnUnlessLinked).
   static #warnedProcesses = new WeakSet();
 
   // Drops a scheduled action of a page that has been left, with the warning, unless a snapshot in
@@ -442,14 +442,17 @@ export default class ActionRunner {
   }
 
   // Says that the process, which dispatched the action after its page, the one of the given epoch, was
-  // left, runs on because it isn't linked to a component of the page. Only once for each process, since
-  // it can go on dispatching actions for as long as it runs. Says nothing when the process is linked: it
-  // goes on only for an action that is under way then.
+  // left, runs on because it isn't linked to a component of the page in the way that pauses it. Only once
+  // for each process, since it can go on dispatching actions for as long as it runs. Says nothing when the
+  // process is linked that way: it goes on only for an action that is under way then. Says nothing either
+  // once the page's component processes have ended, since a linked process that traps exits outlives them
+  // for its shutdown, with its link gone.
   // Deps: [:maps.get/2]
   static warnUnlessLinked(action, epoch, process) {
-    // Checked first, since the other check goes over all the page's processes.
+    // Checked first, since the other checks go over the page's processes.
     if (
       $.#warnedProcesses.has(process) ||
+      !ComponentProcesses.hasLive(epoch) ||
       ComponentProcesses.isLinked(epoch, process)
     ) {
       return;
@@ -458,7 +461,7 @@ export default class ActionRunner {
     $.#warnedProcesses.add(process);
 
     console.warn(
-      "Hologram: a process that isn't linked to a component keeps running after its page has been left, and dispatched an action. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:",
+      "Hologram: a process keeps running and dispatched an action after its page has been left, since it isn't linked to a component of the page in a way that pauses it. To pause it while the page is left, start it in an action with spawn_link or start_link. The action:",
       Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
     );
   }
