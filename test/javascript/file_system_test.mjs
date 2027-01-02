@@ -895,6 +895,25 @@ describe("FileSystem", () => {
       assert.deepStrictEqual(await FileSystem.readFile(path), error("eio"));
     });
 
+    it("a file that changed after Chrome gave the File is read from a new one", async () => {
+      const files = [
+        unreadableFile("notes.txt", "note", "NotReadableError"),
+        file("notes.txt", "changed"),
+      ];
+
+      const entry = droppedFile(file("notes.txt", "note"));
+      entry.file = (resolve) => resolve(files.shift());
+
+      DroppedFileRegistry.put("id_1", entry);
+
+      assert.deepStrictEqual(
+        await FileSystem.readFile(`${DROPS}/id_1/notes.txt`),
+        text("changed"),
+      );
+
+      assert.lengthOf(files, 0);
+    });
+
     it("listing a folder doesn't read its files", async () => {
       const deleted = unreadableFile("a.png", "aa", "AbortError");
       DroppedFileRegistry.put("id_2", droppedFolder("photos", [deleted]));

@@ -317,7 +317,7 @@ export default class FileSystem {
   }
 
   // Gives the content of a file as a whole, never a part of an old and a part of a new one (see
-  // #readCurrent()).
+  // #readCurrent() and #readDroppedNow()).
   static readFile(path) {
     const absolutePath = $.#absolutePath(path);
 
@@ -326,7 +326,7 @@ export default class FileSystem {
 
       const buffer =
         names[1] === $.#DROPS_NAME
-          ? await $.#readDroppedFile(await handle.getFile())
+          ? await $.#readDroppedNow(handle, $.#readDroppedFile)
           : await $.#readCurrent(absolutePath, handle, (file) =>
               file.arrayBuffer(),
             );
